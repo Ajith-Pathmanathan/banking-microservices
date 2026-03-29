@@ -1,0 +1,1733 @@
+# Account Service
+
+## Overview
+
+The Account Service manages the lifecycle of bank accounts. It handles account creation, status management, KYC verification, and account settings. This service owns the business logic around accounts but delegates balance management to the Ledger Service.
+
+> **Tech Choice: Spring Boot (Kotlin/Java)**
+> 
+> Account Service is built with Spring Boot because:
+> - Complex business rules for account types and KYC levels
+> - Rich validation requirements benefit from Jakarta Validation
+> - Strong ORM support for complex account relationships
+> - Integration with external KYC providers
+> - Flexible account type configurations
+
+---
+
+## Responsibilities
+
+| Responsibility | Description |
+|----------------|-------------|
+| **Account Creation** | Open new accounts with proper validation |
+| **Account Types** | Manage different account types (checking, savings, etc.) |
+| **Account Status** | Handle active, frozen, closed states |
+| **KYC Management** | Track verification levels and requirements |
+| **Account Settings** | Preferences, limits, notifications |
+| **Account Closure** | Handle account closure workflow |
+| **Account Linking** | Link multiple accounts for a user |
+| **Beneficiaries** | Manage saved beneficiaries/payees |
+
+---
+
+## Tech Stack
+
+| Component | Technology |
+|-----------|------------|
+| **Language** | Java 21+ |
+| **Framework** | Spring Boot 3.2+ |
+| **Database** | PostgreSQL 15 |
+| **ORM** | Spring Data JPA / Hibernate |
+| **Cache** | Redis (Spring Data Redis) |
+| **Validation** | Jakarta Validation |
+| **API Docs** | SpringDoc OpenAPI |
+| **gRPC** | grpc-spring-boot-starter |
+| **Migrations** | Flyway |
+| **Lombok** | For boilerplate reduction |
+
+---
+
+## Database Schema
+
+```sql
+-- Account types configuration
+CREATE TABLE account_types (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code VARCHAR(50) UNIQUE NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    description TEXT,
+    currency VARCHAR(3) NOT NULL DEFAULT 'USD',
+    
+    -- Features
+    interest_bearing BOOLEAN DEFAULT FALSE,
+    interest_rate DECIMAL(5, 4) DEFAULT 0,
+    minimum_balance DECIMAL(19, 4) DEFAULT 0,
+    monthly_fee DECIMAL(19, 4) DEFAULT 0,
+    
+    -- Limits
+    daily_transfer_limit DECIMAL(19, 4),
+    monthly_transfer_limit DECIMAL(19, 4),
+    single_transfer_limit DECIMAL(19, 4),
+    
+    -- Requirements
+    min_kyc_level VARCHAR(20) DEFAULT 'basic',
+    min_age INT DEFAULT 18,
+    
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+INSERT INTO account_types (code, name, currency, daily_transfer_limit, monthly_transfer_limit) VALUES
+    ('checking', 'Checking Account', 'USD', 10000, 50000),
+    ('savings', 'Savings Account', 'USD', 5000, 25000),
+    ('premium_checking', 'Premium Checking', 'USD', 50000, 200000),
+    ('business', 'Business Account', 'USD', 100000, 500000);
+
+-- Accounts
+CREATE TABLE accounts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_number VARCHAR(20) UNIQUE NOT NULL,
+    user_id UUID NOT NULL,  -- Reference to IAM Service
+    account_type_id UUID NOT NULL REFERENCES account_types(id),
+    
+    -- Display info
+    nickname VARCHAR(100),
+    
+    -- Status
+    status VARCHAR(20) NOT NULL DEFAULT 'pending_activation',
+    -- pending_activation, active, frozen, dormant, closing, closed
+    status_reason TEXT,
+    status_changed_at TIMESTAMP WITH TIME ZONE,
+    status_changed_by UUID,
+    
+    -- Dates
+    opened_at TIMESTAMP WITH TIME ZONE,
+    closed_at TIMESTAMP WITH TIME ZONE,
+    last_activity_at TIMESTAMP WITH TIME ZONE,
+    
+    -- Settings
+    settings JSONB DEFAULT '{}',
+    
+    -- Flags
+    is_primary BOOLEAN DEFAULT FALSE,
+    overdraft_enabled BOOLEAN DEFAULT FALSE,
+    overdraft_limit DECIMAL(19, 4) DEFAULT 0,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_accounts_user ON accounts(user_id);
+CREATE INDEX idx_accounts_number ON accounts(account_number);
+CREATE INDEX idx_accounts_status ON accounts(status);
+CREATE INDEX idx_accounts_type ON accounts(account_type_id);
+
+-- Account number sequence
+CREATE SEQUENCE account_number_seq START 1000000000;
+
+-- Beneficiaries (saved payees)
+CREATE TABLE beneficiaries (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    
+    -- Beneficiary info
+    name VARCHAR(200) NOT NULL,
+    nickname VARCHAR(100),
+    
+    -- Internal beneficiary
+    account_id UUID REFERENCES accounts(id),
+    
+    -- External beneficiary
+    bank_name VARCHAR(200),
+    routing_number VARCHAR(20),
+    account_number_encrypted VARCHAR(255),
+    account_type VARCHAR(20), -- checking, savings
+    
+    beneficiary_type VARCHAR(20) NOT NULL,
+    -- internal, domestic_ach, wire, international
+    
+    -- Verification
+    is_verified BOOLEAN DEFAULT FALSE,
+    verified_at TIMESTAMP WITH TIME ZONE,
+    
+    -- Usage tracking
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    use_count INT DEFAULT 0,
+    
+    status VARCHAR(20) DEFAULT 'active',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_beneficiaries_user ON beneficiaries(user_id);
+
+-- Account documents (for KYC)
+CREATE TABLE account_documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id UUID NOT NULL REFERENCES accounts(id),
+    user_id UUID NOT NULL,
+    
+    document_type VARCHAR(50) NOT NULL,
+    -- identity_proof, address_proof, tax_document
+    document_name VARCHAR(255),
+    file_path VARCHAR(500),
+    file_size INT,
+    mime_type VARCHAR(100),
+    
+    verification_status VARCHAR(20) DEFAULT 'pending',
+    -- pending, verified, rejected
+    verified_at TIMESTAMP WITH TIME ZONE,
+    verified_by UUID,
+    rejection_reason TEXT,
+    
+    expires_at DATE,
+    
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_documents_account ON account_documents(account_id);
+
+-- Account activity log
+CREATE TABLE account_activity_log (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id UUID NOT NULL REFERENCES accounts(id),
+    activity_type VARCHAR(50) NOT NULL,
+    -- status_change, settings_update, document_upload, etc.
+    description TEXT,
+    old_value JSONB,
+    new_value JSONB,
+    performed_by UUID,
+    ip_address INET,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX idx_activity_account ON account_activity_log(account_id);
+CREATE INDEX idx_activity_created ON account_activity_log(created_at);
+
+-- Joint account holders
+CREATE TABLE account_holders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id UUID NOT NULL REFERENCES accounts(id),
+    user_id UUID NOT NULL,
+    role VARCHAR(20) NOT NULL DEFAULT 'holder',
+    -- primary, holder, authorized_user
+    permissions JSONB DEFAULT '{"view": true, "transact": true, "manage": false}',
+    added_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    added_by UUID,
+    
+    UNIQUE(account_id, user_id)
+);
+
+CREATE INDEX idx_holders_account ON account_holders(account_id);
+CREATE INDEX idx_holders_user ON account_holders(user_id);
+```
+
+---
+
+## REST API Specification
+
+### Base URL
+```
+https://api.yourbank.com/v1
+```
+
+### Account Endpoints
+
+#### POST /accounts
+Create a new account.
+
+**Request:**
+```json
+{
+  "account_type": "checking",
+  "nickname": "My Main Account",
+  "currency": "USD",
+  "is_primary": true
+}
+```
+
+**Response (201 Created):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "account_number": "1234567890",
+    "account_type": {
+      "code": "checking",
+      "name": "Checking Account"
+    },
+    "nickname": "My Main Account",
+    "currency": "USD",
+    "status": "pending_activation",
+    "is_primary": true,
+    "balance": {
+      "available": "0.00",
+      "pending": "0.00",
+      "total": "0.00"
+    },
+    "created_at": "2024-01-15T10:30:00Z"
+  },
+  "meta": {
+    "message": "Account created. Please complete verification to activate."
+  }
+}
+```
+
+**Error Responses:**
+| Status | Code | Description |
+|--------|------|-------------|
+| 400 | INVALID_ACCOUNT_TYPE | Account type doesn't exist |
+| 403 | KYC_REQUIRED | User needs higher KYC level |
+| 409 | MAX_ACCOUNTS_REACHED | Maximum accounts limit reached |
+| 422 | AGE_REQUIREMENT | User doesn't meet age requirement |
+
+---
+
+#### GET /accounts
+List user's accounts.
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "accounts": [
+      {
+        "account_id": "acc_123456789",
+        "account_number": "****7890",
+        "account_type": {
+          "code": "checking",
+          "name": "Checking Account"
+        },
+        "nickname": "My Main Account",
+        "currency": "USD",
+        "status": "active",
+        "is_primary": true,
+        "balance": {
+          "available": "1500.00",
+          "pending": "100.00",
+          "total": "1600.00"
+        },
+        "opened_at": "2024-01-15T10:30:00Z"
+      },
+      {
+        "account_id": "acc_987654321",
+        "account_number": "****4321",
+        "account_type": {
+          "code": "savings",
+          "name": "Savings Account"
+        },
+        "nickname": "Emergency Fund",
+        "currency": "USD",
+        "status": "active",
+        "is_primary": false,
+        "balance": {
+          "available": "5000.00",
+          "pending": "0.00",
+          "total": "5000.00"
+        },
+        "opened_at": "2024-01-20T14:00:00Z"
+      }
+    ]
+  }
+}
+```
+
+---
+
+#### GET /accounts/{account_id}
+Get account details.
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "account_number": "1234567890",
+    "account_type": {
+      "code": "checking",
+      "name": "Checking Account",
+      "features": {
+        "interest_bearing": false,
+        "minimum_balance": "0.00",
+        "monthly_fee": "0.00"
+      }
+    },
+    "nickname": "My Main Account",
+    "currency": "USD",
+    "status": "active",
+    "is_primary": true,
+    "balance": {
+      "available": "1500.00",
+      "pending": "100.00",
+      "hold": "50.00",
+      "total": "1650.00"
+    },
+    "limits": {
+      "daily_transfer": {
+        "limit": "10000.00",
+        "used": "500.00",
+        "remaining": "9500.00"
+      },
+      "monthly_transfer": {
+        "limit": "50000.00",
+        "used": "2000.00",
+        "remaining": "48000.00"
+      }
+    },
+    "settings": {
+      "notifications": {
+        "low_balance_alert": true,
+        "low_balance_threshold": "100.00",
+        "transaction_alerts": true
+      }
+    },
+    "overdraft": {
+      "enabled": false,
+      "limit": "0.00"
+    },
+    "opened_at": "2024-01-15T10:30:00Z",
+    "last_activity_at": "2024-01-20T15:30:00Z"
+  }
+}
+```
+
+---
+
+#### PATCH /accounts/{account_id}
+Update account settings.
+
+**Request:**
+```json
+{
+  "nickname": "Primary Checking",
+  "settings": {
+    "notifications": {
+      "low_balance_alert": true,
+      "low_balance_threshold": "200.00"
+    }
+  }
+}
+```
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "nickname": "Primary Checking",
+    "settings": {
+      "notifications": {
+        "low_balance_alert": true,
+        "low_balance_threshold": "200.00",
+        "transaction_alerts": true
+      }
+    },
+    "updated_at": "2024-01-20T16:00:00Z"
+  }
+}
+```
+
+---
+
+#### POST /accounts/{account_id}/activate
+Activate a pending account.
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "status": "active",
+    "activated_at": "2024-01-15T10:35:00Z"
+  }
+}
+```
+
+---
+
+#### POST /accounts/{account_id}/freeze
+Freeze an account (admin or compliance).
+
+**Request:**
+```json
+{
+  "reason": "Suspicious activity detected"
+}
+```
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "status": "frozen",
+    "status_reason": "Suspicious activity detected",
+    "frozen_at": "2024-01-20T10:00:00Z"
+  }
+}
+```
+
+---
+
+#### POST /accounts/{account_id}/close
+Request account closure.
+
+**Request:**
+```json
+{
+  "reason": "No longer needed",
+  "transfer_remaining_to": "acc_987654321"
+}
+```
+
+**Response (202 Accepted):**
+```json
+{
+  "data": {
+    "account_id": "acc_123456789",
+    "status": "closing",
+    "remaining_balance": "150.00",
+    "transfer_to": "acc_987654321",
+    "estimated_closure": "2024-01-22T00:00:00Z",
+    "message": "Account will be closed after pending transactions settle"
+  }
+}
+```
+
+---
+
+### Beneficiary Endpoints
+
+#### POST /beneficiaries
+Add a new beneficiary.
+
+**Request:**
+```json
+{
+  "name": "Jane Doe",
+  "nickname": "Jane",
+  "beneficiary_type": "internal",
+  "account_id": "acc_987654321"
+}
+```
+
+**Response (201 Created):**
+```json
+{
+  "data": {
+    "beneficiary_id": "ben_123456789",
+    "name": "Jane Doe",
+    "nickname": "Jane",
+    "beneficiary_type": "internal",
+    "account": {
+      "account_id": "acc_987654321",
+      "account_number": "****4321"
+    },
+    "is_verified": true,
+    "created_at": "2024-01-15T10:30:00Z"
+  }
+}
+```
+
+**External Beneficiary Request:**
+```json
+{
+  "name": "External Vendor",
+  "nickname": "Vendor",
+  "beneficiary_type": "domestic_ach",
+  "bank_name": "Chase Bank",
+  "routing_number": "021000021",
+  "account_number": "123456789",
+  "account_type": "checking"
+}
+```
+
+---
+
+#### GET /beneficiaries
+List beneficiaries.
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "beneficiaries": [
+      {
+        "beneficiary_id": "ben_123456789",
+        "name": "Jane Doe",
+        "nickname": "Jane",
+        "beneficiary_type": "internal",
+        "account": {
+          "account_id": "acc_987654321",
+          "account_number": "****4321"
+        },
+        "is_verified": true,
+        "last_used_at": "2024-01-18T14:00:00Z",
+        "use_count": 5
+      },
+      {
+        "beneficiary_id": "ben_987654321",
+        "name": "External Vendor",
+        "nickname": "Vendor",
+        "beneficiary_type": "domestic_ach",
+        "bank_name": "Chase Bank",
+        "account_number": "****6789",
+        "is_verified": true,
+        "last_used_at": "2024-01-10T09:00:00Z",
+        "use_count": 2
+      }
+    ]
+  }
+}
+```
+
+---
+
+#### DELETE /beneficiaries/{beneficiary_id}
+Remove a beneficiary.
+
+**Response (204 No Content)**
+
+---
+
+### Account Types Endpoint
+
+#### GET /account-types
+List available account types.
+
+**Response (200 OK):**
+```json
+{
+  "data": {
+    "account_types": [
+      {
+        "code": "checking",
+        "name": "Checking Account",
+        "description": "Everyday banking with no minimum balance",
+        "currency": "USD",
+        "features": {
+          "interest_bearing": false,
+          "minimum_balance": "0.00",
+          "monthly_fee": "0.00"
+        },
+        "limits": {
+          "daily_transfer": "10000.00",
+          "monthly_transfer": "50000.00"
+        },
+        "requirements": {
+          "min_kyc_level": "basic",
+          "min_age": 18
+        }
+      },
+      {
+        "code": "savings",
+        "name": "Savings Account",
+        "description": "Earn interest on your savings",
+        "currency": "USD",
+        "features": {
+          "interest_bearing": true,
+          "interest_rate": "0.0250",
+          "minimum_balance": "100.00",
+          "monthly_fee": "0.00"
+        },
+        "limits": {
+          "daily_transfer": "5000.00",
+          "monthly_transfer": "25000.00"
+        },
+        "requirements": {
+          "min_kyc_level": "basic",
+          "min_age": 18
+        }
+      }
+    ]
+  }
+}
+```
+
+---
+
+## gRPC Service Definition
+
+```protobuf
+// account/v1/account.proto
+syntax = "proto3";
+
+package account.v1;
+
+option java_package = "com.yourbank.account.grpc";
+option java_outer_classname = "AccountProto";
+option java_multiple_files = true;
+
+import "google/protobuf/timestamp.proto";
+
+service AccountService {
+  // Get account by ID
+  rpc GetAccount(GetAccountRequest) returns (GetAccountResponse);
+  
+  // Get accounts by user ID
+  rpc GetUserAccounts(GetUserAccountsRequest) returns (GetUserAccountsResponse);
+  
+  // Validate account ownership
+  rpc ValidateOwnership(ValidateOwnershipRequest) returns (ValidateOwnershipResponse);
+  
+  // Create account (internal)
+  rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
+  
+  // Update account status
+  rpc UpdateAccountStatus(UpdateAccountStatusRequest) returns (UpdateAccountStatusResponse);
+}
+
+message Account {
+  string id = 1;
+  string account_number = 2;
+  string user_id = 3;
+  string account_type = 4;
+  string nickname = 5;
+  string currency = 6;
+  string status = 7;
+  bool is_primary = 8;
+  google.protobuf.Timestamp opened_at = 9;
+}
+
+message GetAccountRequest {
+  string account_id = 1;
+}
+
+message GetAccountResponse {
+  Account account = 1;
+}
+
+message GetUserAccountsRequest {
+  string user_id = 1;
+  string status = 2;  // Optional filter
+}
+
+message GetUserAccountsResponse {
+  repeated Account accounts = 1;
+}
+
+message ValidateOwnershipRequest {
+  string account_id = 1;
+  string user_id = 2;
+}
+
+message ValidateOwnershipResponse {
+  bool is_owner = 1;
+  string role = 2;  // primary, holder, authorized_user
+  repeated string permissions = 3;
+}
+
+message CreateAccountRequest {
+  string user_id = 1;
+  string account_type = 2;
+  string currency = 3;
+  string nickname = 4;
+}
+
+message CreateAccountResponse {
+  Account account = 1;
+}
+
+message UpdateAccountStatusRequest {
+  string account_id = 1;
+  string new_status = 2;
+  string reason = 3;
+  string updated_by = 4;
+}
+
+message UpdateAccountStatusResponse {
+  Account account = 1;
+}
+```
+
+---
+
+## Java Implementation Examples
+
+### Account Entity
+
+```java
+// domain/entity/Account.java
+package com.yourbank.account.domain.entity;
+
+import com.yourbank.account.domain.enums.AccountStatus;
+import jakarta.persistence.*;
+import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+@Entity
+@Table(name = "accounts")
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class Account {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "account_number", unique = true, nullable = false)
+    private String accountNumber;
+
+    @Column(name = "user_id", nullable = false)
+    private UUID userId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "account_type_id", nullable = false)
+    private AccountType accountType;
+
+    @Column
+    private String nickname;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    @Builder.Default
+    private AccountStatus status = AccountStatus.PENDING_ACTIVATION;
+
+    @Column(name = "status_reason")
+    private String statusReason;
+
+    @Column(name = "status_changed_at")
+    private Instant statusChangedAt;
+
+    @Column(name = "is_primary")
+    @Builder.Default
+    private Boolean isPrimary = false;
+
+    @Column(name = "overdraft_enabled")
+    @Builder.Default
+    private Boolean overdraftEnabled = false;
+
+    @Column(name = "overdraft_limit")
+    @Builder.Default
+    private BigDecimal overdraftLimit = BigDecimal.ZERO;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    @Builder.Default
+    private AccountSettings settings = new AccountSettings();
+
+    @Column(name = "opened_at")
+    private Instant openedAt;
+
+    @Column(name = "closed_at")
+    private Instant closedAt;
+
+    @Column(name = "last_activity_at")
+    private Instant lastActivityAt;
+
+    @Column(name = "created_at")
+    @Builder.Default
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "updated_at")
+    @Builder.Default
+    private Instant updatedAt = Instant.now();
+
+    @PreUpdate
+    public void preUpdate() {
+        this.updatedAt = Instant.now();
+    }
+}
+```
+
+### Account Status Enum
+
+```java
+// domain/enums/AccountStatus.java
+package com.yourbank.account.domain.enums;
+
+public enum AccountStatus {
+    PENDING_ACTIVATION,
+    ACTIVE,
+    FROZEN,
+    DORMANT,
+    CLOSING,
+    CLOSED
+}
+```
+
+### Account Settings (JSONB)
+
+```java
+// domain/entity/AccountSettings.java
+package com.yourbank.account.domain.entity;
+
+import lombok.*;
+import java.math.BigDecimal;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class AccountSettings {
+    
+    @Builder.Default
+    private NotificationSettings notifications = new NotificationSettings();
+}
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+class NotificationSettings {
+    
+    @Builder.Default
+    private Boolean lowBalanceAlert = true;
+    
+    @Builder.Default
+    private BigDecimal lowBalanceThreshold = new BigDecimal("100.00");
+    
+    @Builder.Default
+    private Boolean transactionAlerts = true;
+}
+```
+
+### Account Repository
+
+```java
+// repository/AccountRepository.java
+package com.yourbank.account.repository;
+
+import com.yourbank.account.domain.entity.Account;
+import com.yourbank.account.domain.enums.AccountStatus;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface AccountRepository extends JpaRepository<Account, UUID> {
+
+    Optional<Account> findByAccountNumber(String accountNumber);
+
+    List<Account> findByUserId(UUID userId);
+
+    List<Account> findByUserIdAndStatus(UUID userId, AccountStatus status);
+
+    long countByUserId(UUID userId);
+
+    @Query("SELECT a FROM Account a WHERE a.userId = :userId AND a.isPrimary = true")
+    Optional<Account> findPrimaryAccountByUserId(UUID userId);
+
+    boolean existsByAccountNumber(String accountNumber);
+}
+```
+
+### Account Service
+
+```java
+// service/AccountService.java
+package com.yourbank.account.service;
+
+import com.yourbank.account.domain.entity.Account;
+import com.yourbank.account.domain.entity.AccountType;
+import com.yourbank.account.domain.enums.AccountStatus;
+import com.yourbank.account.dto.request.CreateAccountRequest;
+import com.yourbank.account.dto.response.AccountDetailResponse;
+import com.yourbank.account.dto.response.AccountResponse;
+import com.yourbank.account.exception.*;
+import com.yourbank.account.grpc.client.IamGrpcClient;
+import com.yourbank.account.grpc.client.LedgerGrpcClient;
+import com.yourbank.account.kafka.AccountEventProducer;
+import com.yourbank.account.repository.AccountRepository;
+import com.yourbank.account.repository.AccountTypeRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@Transactional
+@RequiredArgsConstructor
+@Slf4j
+public class AccountService {
+
+    private static final int MAX_ACCOUNTS_PER_USER = 10;
+
+    private final AccountRepository accountRepository;
+    private final AccountTypeRepository accountTypeRepository;
+    private final LedgerGrpcClient ledgerClient;
+    private final IamGrpcClient iamClient;
+    private final AccountEventProducer eventProducer;
+    private final AccountNumberGenerator accountNumberGenerator;
+
+    public AccountResponse createAccount(UUID userId, CreateAccountRequest request) {
+        // Get user and validate KYC
+        var user = iamClient.getUser(userId);
+
+        // Get account type
+        AccountType accountType = accountTypeRepository.findByCode(request.getAccountType())
+                .orElseThrow(() -> new AccountTypeNotFoundException(request.getAccountType()));
+
+        // Validate KYC level
+        if (!isKycSufficient(user.getKycLevel(), accountType.getMinKycLevel())) {
+            throw new InsufficientKycException(accountType.getMinKycLevel(), user.getKycLevel());
+        }
+
+        // Check account limits
+        long existingCount = accountRepository.countByUserId(userId);
+        if (existingCount >= MAX_ACCOUNTS_PER_USER) {
+            throw new MaxAccountsReachedException();
+        }
+
+        // Generate account number
+        String accountNumber = accountNumberGenerator.generate();
+
+        // Create account
+        Account account = Account.builder()
+                .accountNumber(accountNumber)
+                .userId(userId)
+                .accountType(accountType)
+                .nickname(request.getNickname())
+                .isPrimary(request.getIsPrimary() != null ? request.getIsPrimary() : (existingCount == 0))
+                .build();
+
+        Account savedAccount = accountRepository.save(account);
+
+        // Create ledger account
+        ledgerClient.createAccount(savedAccount.getId(), accountType.getCurrency());
+
+        // Publish event
+        eventProducer.publishAccountCreated(savedAccount);
+
+        log.info("Account created: {} for user: {}", savedAccount.getId(), userId);
+
+        return AccountResponse.from(savedAccount);
+    }
+
+    public AccountResponse activateAccount(UUID accountId) {
+        Account account = getAccountOrThrow(accountId);
+
+        if (account.getStatus() != AccountStatus.PENDING_ACTIVATION) {
+            throw new InvalidAccountStateException(
+                    account.getStatus(),
+                    AccountStatus.PENDING_ACTIVATION
+            );
+        }
+
+        account.setStatus(AccountStatus.ACTIVE);
+        account.setStatusChangedAt(Instant.now());
+        account.setOpenedAt(Instant.now());
+
+        Account savedAccount = accountRepository.save(account);
+
+        eventProducer.publishAccountActivated(savedAccount);
+
+        return AccountResponse.from(savedAccount);
+    }
+
+    public AccountResponse freezeAccount(UUID accountId, String reason, UUID frozenBy) {
+        Account account = getAccountOrThrow(accountId);
+
+        if (account.getStatus() == AccountStatus.CLOSED) {
+            throw new InvalidAccountStateException("Cannot freeze a closed account");
+        }
+
+        account.setStatus(AccountStatus.FROZEN);
+        account.setStatusReason(reason);
+        account.setStatusChangedAt(Instant.now());
+
+        Account savedAccount = accountRepository.save(account);
+
+        // Log activity
+        logActivity(accountId, "status_change", frozenBy, reason);
+
+        eventProducer.publishAccountFrozen(savedAccount, reason);
+
+        return AccountResponse.from(savedAccount);
+    }
+
+    @Transactional(readOnly = true)
+    public AccountDetailResponse getAccountWithBalance(UUID accountId) {
+        Account account = getAccountOrThrow(accountId);
+
+        // Get balance from ledger
+        var balance = ledgerClient.getBalance(accountId);
+
+        // Get limits usage
+        var limitsUsage = getLimitsUsage(account);
+
+        return AccountDetailResponse.from(account, balance, limitsUsage);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AccountResponse> getUserAccounts(UUID userId) {
+        return accountRepository.findByUserId(userId)
+                .stream()
+                .map(AccountResponse::from)
+                .toList();
+    }
+
+    public void validateOwnership(UUID accountId, UUID userId) {
+        Account account = getAccountOrThrow(accountId);
+        if (!account.getUserId().equals(userId)) {
+            throw new AccountNotOwnedException(accountId, userId);
+        }
+    }
+
+    private Account getAccountOrThrow(UUID accountId) {
+        return accountRepository.findById(accountId)
+                .orElseThrow(() -> new AccountNotFoundException(accountId));
+    }
+
+    private boolean isKycSufficient(String userKycLevel, String requiredKycLevel) {
+        // Implementation to compare KYC levels
+        return true; // Simplified
+    }
+
+    private void logActivity(UUID accountId, String activityType, UUID performedBy, String description) {
+        // Log to account_activity_log table
+    }
+
+    private LimitsUsage getLimitsUsage(Account account) {
+        // Get limits usage from transaction service
+        return new LimitsUsage();
+    }
+}
+```
+
+### Account Controller
+
+```java
+// controller/AccountController.java
+package com.yourbank.account.controller;
+
+import com.yourbank.account.dto.request.CloseAccountRequest;
+import com.yourbank.account.dto.request.CreateAccountRequest;
+import com.yourbank.account.dto.request.UpdateAccountRequest;
+import com.yourbank.account.dto.response.*;
+import com.yourbank.account.security.AuthContext;
+import com.yourbank.account.service.AccountService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/v1/accounts")
+@RequiredArgsConstructor
+@Tag(name = "Accounts", description = "Account management endpoints")
+public class AccountController {
+
+    private final AccountService accountService;
+    private final AuthContext authContext;
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Create a new account")
+    public ApiResponse<AccountResponse> createAccount(
+            @Valid @RequestBody CreateAccountRequest request
+    ) {
+        UUID userId = authContext.currentUserId();
+        AccountResponse account = accountService.createAccount(userId, request);
+        return ApiResponse.success(account, "Account created successfully");
+    }
+
+    @GetMapping
+    @Operation(summary = "List user's accounts")
+    public ApiResponse<AccountListResponse> listAccounts() {
+        UUID userId = authContext.currentUserId();
+        var accounts = accountService.getUserAccounts(userId);
+        return ApiResponse.success(new AccountListResponse(accounts));
+    }
+
+    @GetMapping("/{accountId}")
+    @Operation(summary = "Get account details")
+    public ApiResponse<AccountDetailResponse> getAccount(
+            @PathVariable UUID accountId
+    ) {
+        UUID userId = authContext.currentUserId();
+        accountService.validateOwnership(accountId, userId);
+        AccountDetailResponse account = accountService.getAccountWithBalance(accountId);
+        return ApiResponse.success(account);
+    }
+
+    @PatchMapping("/{accountId}")
+    @Operation(summary = "Update account settings")
+    public ApiResponse<AccountResponse> updateAccount(
+            @PathVariable UUID accountId,
+            @Valid @RequestBody UpdateAccountRequest request
+    ) {
+        UUID userId = authContext.currentUserId();
+        accountService.validateOwnership(accountId, userId);
+        AccountResponse account = accountService.updateAccount(accountId, request);
+        return ApiResponse.success(account);
+    }
+
+    @PostMapping("/{accountId}/activate")
+    @Operation(summary = "Activate a pending account")
+    public ApiResponse<AccountResponse> activateAccount(
+            @PathVariable UUID accountId
+    ) {
+        UUID userId = authContext.currentUserId();
+        accountService.validateOwnership(accountId, userId);
+        AccountResponse account = accountService.activateAccount(accountId);
+        return ApiResponse.success(account);
+    }
+
+    @PostMapping("/{accountId}/freeze")
+    @Operation(summary = "Freeze an account")
+    public ApiResponse<AccountResponse> freezeAccount(
+            @PathVariable UUID accountId,
+            @Valid @RequestBody FreezeAccountRequest request
+    ) {
+        UUID userId = authContext.currentUserId();
+        // Typically requires admin role
+        AccountResponse account = accountService.freezeAccount(accountId, request.getReason(), userId);
+        return ApiResponse.success(account);
+    }
+
+    @PostMapping("/{accountId}/close")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Request account closure")
+    public ApiResponse<AccountClosureResponse> closeAccount(
+            @PathVariable UUID accountId,
+            @Valid @RequestBody CloseAccountRequest request
+    ) {
+        UUID userId = authContext.currentUserId();
+        accountService.validateOwnership(accountId, userId);
+        AccountClosureResponse response = accountService.initiateAccountClosure(accountId, request);
+        return ApiResponse.success(response);
+    }
+}
+```
+
+### DTOs
+
+```java
+// dto/request/CreateAccountRequest.java
+package com.yourbank.account.dto.request;
+
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+@Data
+public class CreateAccountRequest {
+
+    @NotBlank(message = "Account type is required")
+    private String accountType;
+
+    @Size(max = 100, message = "Nickname must be at most 100 characters")
+    private String nickname;
+
+    private String currency;
+
+    private Boolean isPrimary;
+}
+
+// dto/response/AccountResponse.java
+package com.yourbank.account.dto.response;
+
+import com.yourbank.account.domain.entity.Account;
+import com.yourbank.account.domain.enums.AccountStatus;
+import lombok.Builder;
+import lombok.Data;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Data
+@Builder
+public class AccountResponse {
+
+    private UUID accountId;
+    private String accountNumber;
+    private AccountTypeDto accountType;
+    private String nickname;
+    private String currency;
+    private AccountStatus status;
+    private Boolean isPrimary;
+    private Instant createdAt;
+    private Instant openedAt;
+
+    public static AccountResponse from(Account account) {
+        return AccountResponse.builder()
+                .accountId(account.getId())
+                .accountNumber(maskAccountNumber(account.getAccountNumber()))
+                .accountType(AccountTypeDto.from(account.getAccountType()))
+                .nickname(account.getNickname())
+                .currency(account.getAccountType().getCurrency())
+                .status(account.getStatus())
+                .isPrimary(account.getIsPrimary())
+                .createdAt(account.getCreatedAt())
+                .openedAt(account.getOpenedAt())
+                .build();
+    }
+
+    private static String maskAccountNumber(String accountNumber) {
+        if (accountNumber == null || accountNumber.length() < 4) {
+            return "****";
+        }
+        return "****" + accountNumber.substring(accountNumber.length() - 4);
+    }
+}
+
+// dto/response/ApiResponse.java
+package com.yourbank.account.dto.response;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.Builder;
+import lombok.Data;
+
+import java.time.Instant;
+
+@Data
+@Builder
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public class ApiResponse<T> {
+
+    private T data;
+    private Meta meta;
+
+    @Data
+    @Builder
+    public static class Meta {
+        private String requestId;
+        private String message;
+        private Instant timestamp;
+    }
+
+    public static <T> ApiResponse<T> success(T data) {
+        return ApiResponse.<T>builder()
+                .data(data)
+                .meta(Meta.builder()
+                        .timestamp(Instant.now())
+                        .build())
+                .build();
+    }
+
+    public static <T> ApiResponse<T> success(T data, String message) {
+        return ApiResponse.<T>builder()
+                .data(data)
+                .meta(Meta.builder()
+                        .message(message)
+                        .timestamp(Instant.now())
+                        .build())
+                .build();
+    }
+}
+```
+
+### Exception Handling
+
+```java
+// exception/AccountNotFoundException.java
+package com.yourbank.account.exception;
+
+import java.util.UUID;
+
+public class AccountNotFoundException extends RuntimeException {
+    public AccountNotFoundException(UUID accountId) {
+        super("Account not found: " + accountId);
+    }
+}
+
+// exception/GlobalExceptionHandler.java
+package com.yourbank.account.exception;
+
+import com.yourbank.account.dto.response.ErrorResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+@Slf4j
+public class GlobalExceptionHandler {
+
+    @ExceptionHandler(AccountNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleAccountNotFound(AccountNotFoundException ex) {
+        log.warn("Account not found: {}", ex.getMessage());
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(ErrorResponse.of("ACCOUNT_NOT_FOUND", ex.getMessage()));
+    }
+
+    @ExceptionHandler(InsufficientKycException.class)
+    public ResponseEntity<ErrorResponse> handleInsufficientKyc(InsufficientKycException ex) {
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(ErrorResponse.of("KYC_REQUIRED", ex.getMessage()));
+    }
+
+    @ExceptionHandler(MaxAccountsReachedException.class)
+    public ResponseEntity<ErrorResponse> handleMaxAccountsReached(MaxAccountsReachedException ex) {
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ErrorResponse.of("MAX_ACCOUNTS_REACHED", "Maximum number of accounts reached"));
+    }
+
+    @ExceptionHandler(InvalidAccountStateException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidState(InvalidAccountStateException ex) {
+        return ResponseEntity
+                .status(HttpStatus.UNPROCESSABLE_ENTITY)
+                .body(ErrorResponse.of("INVALID_ACCOUNT_STATE", ex.getMessage()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex) {
+        String message = ex.getBindingResult().getFieldErrors().stream()
+                .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .findFirst()
+                .orElse("Validation failed");
+        return ResponseEntity
+                .status(HttpStatus.BAD_REQUEST)
+                .body(ErrorResponse.of("VALIDATION_ERROR", message));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorResponse> handleGeneral(Exception ex) {
+        log.error("Unexpected error", ex);
+        return ResponseEntity
+                .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ErrorResponse.of("INTERNAL_ERROR", "An unexpected error occurred"));
+    }
+}
+```
+
+### Kafka Event Producer
+
+```java
+// kafka/AccountEventProducer.java
+package com.yourbank.account.kafka;
+
+import com.yourbank.account.domain.entity.Account;
+import com.yourbank.account.kafka.event.AccountCreatedEvent;
+import com.yourbank.account.kafka.event.AccountFrozenEvent;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.stereotype.Component;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class AccountEventProducer {
+
+    private static final String TOPIC = "banking.account.events";
+
+    private final KafkaTemplate<String, Object> kafkaTemplate;
+
+    public void publishAccountCreated(Account account) {
+        var event = AccountCreatedEvent.builder()
+                .eventId(UUID.randomUUID().toString())
+                .eventType("account.created")
+                .timestamp(Instant.now())
+                .accountId(account.getId().toString())
+                .userId(account.getUserId().toString())
+                .accountType(account.getAccountType().getCode())
+                .currency(account.getAccountType().getCurrency())
+                .build();
+
+        kafkaTemplate.send(TOPIC, account.getId().toString(), event)
+                .whenComplete((result, ex) -> {
+                    if (ex != null) {
+                        log.error("Failed to publish account.created event", ex);
+                    } else {
+                        log.info("Published account.created event for account: {}", account.getId());
+                    }
+                });
+    }
+
+    public void publishAccountActivated(Account account) {
+        // Similar implementation
+    }
+
+    public void publishAccountFrozen(Account account, String reason) {
+        var event = AccountFrozenEvent.builder()
+                .eventId(UUID.randomUUID().toString())
+                .eventType("account.frozen")
+                .timestamp(Instant.now())
+                .accountId(account.getId().toString())
+                .reason(reason)
+                .build();
+
+        kafkaTemplate.send(TOPIC, account.getId().toString(), event);
+    }
+}
+```
+
+### Application Configuration
+
+```yaml
+# application.yml
+spring:
+  application:
+    name: account-service
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/accounts_db
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+    show-sql: false
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+server:
+  port: 8002
+
+grpc:
+  server:
+    port: 9002
+  client:
+    ledger-service:
+      address: static://localhost:9003
+      negotiationType: plaintext
+    iam-service:
+      address: static://localhost:9001
+      negotiationType: plaintext
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+```
+
+### build.gradle (Gradle Groovy)
+
+```groovy
+// build.gradle
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.2.0'
+    id 'io.spring.dependency-management' version '1.1.4'
+    id 'com.google.protobuf' version '0.9.4'
+}
+
+group = 'com.yourbank'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+}
+
+configurations {
+    compileOnly {
+        extendsFrom annotationProcessor
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Spring Boot
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    // Database
+    runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.flywaydb:flyway-core'
+
+    // Kafka
+    implementation 'org.springframework.kafka:spring-kafka'
+
+    // gRPC
+    implementation 'net.devh:grpc-spring-boot-starter:2.15.0.RELEASE'
+    implementation 'io.grpc:grpc-protobuf:1.59.0'
+    implementation 'io.grpc:grpc-stub:1.59.0'
+
+    // OpenAPI
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.3.0'
+
+    // Observability
+    implementation 'io.micrometer:micrometer-registry-prometheus'
+
+    // Lombok
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    // Testing
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.testcontainers:postgresql'
+    testImplementation 'org.testcontainers:kafka'
+}
+
+protobuf {
+    protoc {
+        artifact = 'com.google.protobuf:protoc:3.24.0'
+    }
+    plugins {
+        grpc {
+            artifact = 'io.grpc:protoc-gen-grpc-java:1.59.0'
+        }
+    }
+    generateProtoTasks {
+        all()*.plugins {
+            grpc {}
+        }
+    }
+}
+
+test {
+    useJUnitPlatform()
+}
+```
+
+---
+
+## Folder Structure
+
+```
+account-service/
+├── src/
+│   ├── main/
+│   │   ├── java/
+│   │   │   └── com/yourbank/account/
+│   │   │       ├── AccountServiceApplication.java
+│   │   │       ├── config/
+│   │   │       │   ├── SecurityConfig.java
+│   │   │       │   ├── GrpcConfig.java
+│   │   │       │   ├── RedisConfig.java
+│   │   │       │   └── KafkaConfig.java
+│   │   │       ├── domain/
+│   │   │       │   ├── entity/
+│   │   │       │   │   ├── Account.java
+│   │   │       │   │   ├── AccountType.java
+│   │   │       │   │   ├── AccountSettings.java
+│   │   │       │   │   ├── Beneficiary.java
+│   │   │       │   │   └── AccountHolder.java
+│   │   │       │   └── enums/
+│   │   │       │       └── AccountStatus.java
+│   │   │       ├── repository/
+│   │   │       │   ├── AccountRepository.java
+│   │   │       │   ├── AccountTypeRepository.java
+│   │   │       │   └── BeneficiaryRepository.java
+│   │   │       ├── service/
+│   │   │       │   ├── AccountService.java
+│   │   │       │   ├── BeneficiaryService.java
+│   │   │       │   └── AccountNumberGenerator.java
+│   │   │       ├── controller/
+│   │   │       │   ├── AccountController.java
+│   │   │       │   ├── BeneficiaryController.java
+│   │   │       │   └── AccountTypeController.java
+│   │   │       ├── grpc/
+│   │   │       │   ├── AccountGrpcService.java
+│   │   │       │   └── client/
+│   │   │       │       ├── LedgerGrpcClient.java
+│   │   │       │       └── IamGrpcClient.java
+│   │   │       ├── dto/
+│   │   │       │   ├── request/
+│   │   │       │   │   ├── CreateAccountRequest.java
+│   │   │       │   │   ├── UpdateAccountRequest.java
+│   │   │       │   │   └── CloseAccountRequest.java
+│   │   │       │   └── response/
+│   │   │       │       ├── AccountResponse.java
+│   │   │       │       ├── AccountDetailResponse.java
+│   │   │       │       ├── ApiResponse.java
+│   │   │       │       └── ErrorResponse.java
+│   │   │       ├── exception/
+│   │   │       │   ├── AccountNotFoundException.java
+│   │   │       │   ├── AccountTypeNotFoundException.java
+│   │   │       │   ├── InsufficientKycException.java
+│   │   │       │   ├── MaxAccountsReachedException.java
+│   │   │       │   ├── InvalidAccountStateException.java
+│   │   │       │   └── GlobalExceptionHandler.java
+│   │   │       ├── kafka/
+│   │   │       │   ├── AccountEventProducer.java
+│   │   │       │   └── event/
+│   │   │       │       ├── AccountCreatedEvent.java
+│   │   │       │       └── AccountFrozenEvent.java
+│   │   │       └── security/
+│   │   │           └── AuthContext.java
+│   │   ├── proto/
+│   │   │   └── account/v1/
+│   │   │       └── account.proto
+│   │   └── resources/
+│   │       ├── application.yml
+│   │       ├── application-dev.yml
+│   │       ├── application-prod.yml
+│   │       └── db/
+│   │           └── migration/
+│   │               ├── V1__create_account_types.sql
+│   │               ├── V2__create_accounts.sql
+│   │               ├── V3__create_beneficiaries.sql
+│   │               └── V4__create_account_holders.sql
+│   └── test/
+│       └── java/
+│           └── com/yourbank/account/
+│               ├── service/
+│               │   └── AccountServiceTest.java
+│               ├── controller/
+│               │   └── AccountControllerTest.java
+│               └── integration/
+│                   └── AccountIntegrationTest.java
+├── build.gradle
+├── settings.gradle
+├── Dockerfile
+├── docker-compose.yml
+└── README.md
+```
+
+---
+
+## Kafka Events
+
+| Event | Topic | Trigger |
+|-------|-------|---------|
+| account.created | banking.account.events | New account created |
+| account.activated | banking.account.events | Account activated |
+| account.frozen | banking.account.events | Account frozen |
+| account.unfrozen | banking.account.events | Account unfrozen |
+| account.closing | banking.account.events | Closure initiated |
+| account.closed | banking.account.events | Account closed |
+| beneficiary.added | banking.account.events | New beneficiary added |
+
