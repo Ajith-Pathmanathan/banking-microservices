@@ -4,7 +4,7 @@
 
 The Audit Service is the compliance backbone of the banking system. It captures every significant action across all services, provides immutable audit trails, generates compliance reports, and enables real-time monitoring of suspicious activities. This service is critical for regulatory compliance (SOX, PCI-DSS, GDPR, BSA/AML).
 
-> **Tech Choice: Spring Boot (Kotlin)**
+> **Tech Choice: Spring Boot (Java)**
 > 
 > Audit Service is built with Spring Boot because:
 > - Complex reporting and aggregation queries
@@ -36,7 +36,7 @@ The Audit Service is the compliance backbone of the banking system. It captures 
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Kotlin (JDK 21+) |
+| **Language** | Java 21+ |
 | **Framework** | Spring Boot 3.2+ |
 | **Database** | PostgreSQL 15 + TimescaleDB |
 | **Search** | Elasticsearch 8 |
@@ -775,61 +775,53 @@ Start investigation.
 
 ## Event Processing
 
-```kotlin
-// consumer/AuditEventConsumer.kt
+```java
+// kafka/AuditEventConsumer.java
 @Component
-class AuditEventConsumer(
-    private val auditService: AuditService,
-    private val complianceService: ComplianceService,
-    private val patternDetector: PatternDetector,
-    private val riskScorer: RiskScorer
-) {
-    
-    private val logger = LoggerFactory.getLogger(AuditEventConsumer::class.java)
-    
+@RequiredArgsConstructor
+@Slf4j
+public class AuditEventConsumer {
+
+    private final AuditService auditService;
+    private final ComplianceService complianceService;
+    private final PatternDetector patternDetector;
+    private final RiskScorer riskScorer;
+
     @KafkaListener(
         topicPattern = "banking\\..*\\.events",
-        groupId = "audit-service"
+        groupId = "audit-service-cg"
     )
-    fun consumeEvent(record: ConsumerRecord<String, String>) {
+    @Transactional
+    public void consumeEvent(ConsumerRecord<String, EventEnvelope> record,
+                             Acknowledgment ack) {
+        EventEnvelope event = record.value();
         try {
-            val event = objectMapper.readValue(record.value(), BaseEvent::class.java)
-            
-            // 1. Create audit event
-            val auditEvent = auditService.createFromKafkaEvent(
-                event = event,
-                topic = record.topic(),
-                partition = record.partition(),
-                offset = record.offset()
-            )
-            
-            // 2. Calculate risk score
-            val riskScore = riskScorer.score(auditEvent)
-            auditEvent.riskScore = riskScore.score
-            auditEvent.riskFactors = riskScore.factors
-            
-            // 3. Check for compliance triggers
-            val complianceResult = complianceService.checkTriggers(auditEvent)
-            if (complianceResult.requiresCTR) {
-                complianceService.createCTREntry(auditEvent)
-            }
-            if (complianceResult.requiresSAR) {
-                complianceService.flagForSAR(auditEvent)
-            }
-            
-            // 4. Run pattern detection
-            patternDetector.analyze(auditEvent)
-            
-            // 5. Persist
-            auditService.save(auditEvent)
-            
-            // 6. Index in Elasticsearch
-            auditService.index(auditEvent)
-            
-        } catch (e: Exception) {
-            logger.error("Failed to process audit event", e)
-            // Send to DLQ
-            throw e
+            // 1. Build and enrich the audit event
+            AuditEvent auditEvent = auditService.buildFromEvent(event,
+                    record.topic(), record.partition(), record.offset());
+
+            // 2. Risk score
+            RiskScore risk = riskScorer.score(auditEvent);
+            auditEvent.setRiskScore(risk.getScore());
+            auditEvent.setRiskFactors(risk.getFactors());
+            auditEvent.setFlagged(risk.isFlagged());
+
+            // 3. Compliance checks (CTR / SAR)
+            ComplianceResult compliance = complianceService.checkTriggers(auditEvent);
+            if (compliance.isRequiresCtr()) complianceService.createCtrEntry(auditEvent);
+            if (compliance.isRequiresSar()) complianceService.flagForSar(auditEvent);
+
+            // 4. Behavioral pattern detection (async, non-blocking main flow)
+            patternDetector.analyzeAsync(auditEvent);
+
+            // 5. Persist to TimescaleDB + index to Elasticsearch
+            auditService.saveAndIndex(auditEvent);
+
+            ack.acknowledge();
+        } catch (Exception e) {
+            log.error("Failed to process audit event eventId={}: {}",
+                    event.getEventId(), e.getMessage(), e);
+            throw e; // triggers DLQ via Spring Kafka error handler
         }
     }
 }
@@ -839,88 +831,77 @@ class AuditEventConsumer(
 
 ## Risk Scoring
 
-```kotlin
-// service/RiskScorer.kt
+```java
+// service/RiskScorer.java
 @Service
-class RiskScorer(
-    private val userRiskRepository: UserRiskRepository,
-    private val geoService: GeoService
-) {
-    
-    fun score(event: AuditEvent): RiskScore {
-        val factors = mutableListOf<RiskFactor>()
-        var score = 0
-        
-        // Time-based risk (unusual hours)
-        val hour = event.eventTime.atZone(ZoneId.of("UTC")).hour
-        if (hour < 6 || hour > 23) {
-            score += 10
-            factors.add(RiskFactor("UNUSUAL_HOURS", "Activity outside normal hours", 10))
+@RequiredArgsConstructor
+public class RiskScorer {
+
+    private static final Set<String> HIGH_RISK_COUNTRIES =
+            Set.of("KP", "IR", "SY", "CU", "RU");
+    private static final BigDecimal CTR_THRESHOLD = new BigDecimal("10000");
+    private static final BigDecimal ELEVATED_THRESHOLD = new BigDecimal("5000");
+    private static final BigDecimal STRUCTURING_LOWER = new BigDecimal("9000");
+
+    private final GeoService geoService;
+    private final UserRiskRepository userRiskRepository;
+
+    public RiskScore score(AuditEvent event) {
+        List<RiskFactor> factors = new ArrayList<>();
+        int score = 0;
+
+        // Time-based risk (unusual hours 00-06)
+        int hour = event.getEventTime().atZone(ZoneOffset.UTC).getHour();
+        if (hour < 6) {
+            score += 10;
+            factors.add(new RiskFactor("UNUSUAL_HOURS", "Activity outside normal hours", 10));
         }
-        
+
         // Transaction amount risk
-        if (event.eventCategory == "transaction") {
-            val amount = extractAmount(event)
+        if ("transaction".equals(event.getEventCategory())) {
+            BigDecimal amount = extractAmount(event);
             if (amount != null) {
-                when {
-                    amount >= BigDecimal("10000") -> {
-                        score += 30
-                        factors.add(RiskFactor("HIGH_AMOUNT", "Transaction >= $10,000", 30))
-                    }
-                    amount >= BigDecimal("5000") -> {
-                        score += 15
-                        factors.add(RiskFactor("ELEVATED_AMOUNT", "Transaction >= $5,000", 15))
-                    }
+                if (amount.compareTo(CTR_THRESHOLD) >= 0) {
+                    score += 30;
+                    factors.add(new RiskFactor("HIGH_AMOUNT", "Transaction >= $10,000", 30));
+                } else if (amount.compareTo(ELEVATED_THRESHOLD) >= 0) {
+                    score += 15;
+                    factors.add(new RiskFactor("ELEVATED_AMOUNT", "Transaction >= $5,000", 15));
                 }
-                
-                // Just under CTR threshold (structuring indicator)
-                if (amount in BigDecimal("9000")..BigDecimal("9999")) {
-                    score += 25
-                    factors.add(RiskFactor("POSSIBLE_STRUCTURING", 
-                        "Amount just under $10,000 threshold", 25))
+                // Structuring indicator: just under CTR threshold
+                if (amount.compareTo(STRUCTURING_LOWER) >= 0 &&
+                        amount.compareTo(CTR_THRESHOLD) < 0) {
+                    score += 25;
+                    factors.add(new RiskFactor("POSSIBLE_STRUCTURING",
+                            "Amount just under $10,000 threshold", 25));
                 }
             }
         }
-        
-        // New device/location
-        if (event.metadata?.get("is_new_device") == true) {
-            score += 15
-            factors.add(RiskFactor("NEW_DEVICE", "Activity from new device", 15))
+
+        // New device / location signals
+        if (Boolean.TRUE.equals(event.getMetadata().get("is_new_device"))) {
+            score += 15;
+            factors.add(new RiskFactor("NEW_DEVICE", "Activity from new device", 15));
         }
-        
-        if (event.actorLocation != null) {
-            val isNewLocation = geoService.isNewLocation(
-                event.actorId, 
-                event.actorLocation
-            )
-            if (isNewLocation) {
-                score += 20
-                factors.add(RiskFactor("NEW_LOCATION", "Activity from new location", 20))
+        if (event.getActorLocation() != null) {
+            if (geoService.isNewLocation(event.getActorId(), event.getActorLocation())) {
+                score += 20;
+                factors.add(new RiskFactor("NEW_LOCATION", "Activity from new location", 20));
             }
-            
-            // High-risk countries
-            if (HIGH_RISK_COUNTRIES.contains(event.actorLocation.country)) {
-                score += 40
-                factors.add(RiskFactor("HIGH_RISK_COUNTRY", 
-                    "Activity from high-risk country", 40))
+            if (HIGH_RISK_COUNTRIES.contains(event.getActorLocation().getCountry())) {
+                score += 40;
+                factors.add(new RiskFactor("HIGH_RISK_COUNTRY",
+                        "Activity from high-risk country", 40));
             }
         }
-        
-        // User's historical risk profile
-        val userRisk = userRiskRepository.findByUserId(event.actorId)
-        if (userRisk != null) {
-            score += (userRisk.baseRiskScore * 0.1).toInt()
-        }
-        
-        return RiskScore(
-            score = minOf(score, 100),
-            factors = factors,
-            flagged = score >= 50
-        )
-    }
-    
-    companion object {
-        val HIGH_RISK_COUNTRIES = setOf("KP", "IR", "SY", "CU", "RU")
+
+        // Baseline from user's historical risk profile
+        userRiskRepository.findByUserId(event.getActorId())
+                .ifPresent(ur -> factors.add(
+                        new RiskFactor("HISTORICAL_RISK", "User baseline risk", ur.getBaseRiskScore() / 10)));
+
+        int finalScore = Math.min(score, 100);
+        return new RiskScore(finalScore, factors, finalScore >= 50);
     }
 }
 ```
@@ -929,111 +910,84 @@ class RiskScorer(
 
 ## Pattern Detection
 
-```kotlin
-// service/PatternDetector.kt
+```java
+// service/PatternDetector.java
 @Service
-class PatternDetector(
-    private val auditRepository: AuditEventRepository,
-    private val suspiciousActivityService: SuspiciousActivityService,
-    private val redisTemplate: RedisTemplate<String, String>
-) {
-    
-    private val logger = LoggerFactory.getLogger(PatternDetector::class.java)
-    
-    fun analyze(event: AuditEvent) {
-        // Run all pattern checks in parallel
-        runBlocking {
-            listOf(
-                async { checkVelocitySpike(event) },
-                async { checkGeoAnomaly(event) },
-                async { checkStructuring(event) },
-                async { checkRapidAccountChanges(event) }
-            ).awaitAll()
+@RequiredArgsConstructor
+@Slf4j
+public class PatternDetector {
+
+    private static final long VELOCITY_WINDOW_MS = 30 * 60 * 1000L; // 30 min
+    private static final int VELOCITY_MULTIPLIER = 5;
+
+    private final AuditEventRepository auditRepository;
+    private final SuspiciousActivityRepository suspiciousActivityRepository;
+    private final StringRedisTemplate redisTemplate;
+
+    @Async
+    public CompletableFuture<Void> analyzeAsync(AuditEvent event) {
+        // All checks run concurrently via virtual threads (Java 21)
+        CompletableFuture.allOf(
+            CompletableFuture.runAsync(() -> checkVelocitySpike(event)),
+            CompletableFuture.runAsync(() -> checkStructuring(event))
+        ).join();
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private void checkVelocitySpike(AuditEvent event) {
+        if (!"transaction".equals(event.getEventCategory())) return;
+        String userId = event.getActorId();
+        if (userId == null) return;
+
+        String key = "velocity:" + userId;
+        long now = System.currentTimeMillis();
+        long windowStart = now - VELOCITY_WINDOW_MS;
+
+        redisTemplate.opsForZSet().add(key, String.valueOf(now), now);
+        redisTemplate.opsForZSet().removeRangeByScore(key, 0, windowStart);
+        Long count = redisTemplate.opsForZSet().size(key);
+        if (count == null) return;
+
+        if (count > VELOCITY_MULTIPLIER) {
+            SuspiciousActivity activity = SuspiciousActivity.builder()
+                    .patternType("velocity_spike")
+                    .userId(UUID.fromString(userId))
+                    .description("Unusual transaction velocity: " + count + " transactions in 30 minutes")
+                    .riskLevel(count > VELOCITY_MULTIPLIER * 2 ? "critical" : "high")
+                    .riskScore(Math.min((int)(count / VELOCITY_MULTIPLIER * 50), 100))
+                    .build();
+            suspiciousActivityRepository.save(activity);
         }
     }
-    
-    private suspend fun checkVelocitySpike(event: AuditEvent) {
-        if (event.eventCategory != "transaction") return
-        
-        val userId = event.actorId ?: return
-        val key = "velocity:$userId"
-        
-        // Increment transaction count in sliding window
-        val now = System.currentTimeMillis()
-        redisTemplate.opsForZSet().add(key, now.toString(), now.toDouble())
-        redisTemplate.opsForZSet().removeRangeByScore(
-            key, 
-            0.0, 
-            (now - VELOCITY_WINDOW_MS).toDouble()
-        )
-        
-        val count = redisTemplate.opsForZSet().size(key) ?: 0
-        
-        // Get user's normal rate
-        val normalRate = getUserNormalTransactionRate(userId)
-        val threshold = normalRate * VELOCITY_MULTIPLIER
-        
-        if (count > threshold) {
-            suspiciousActivityService.create(
-                SuspiciousActivity(
-                    patternType = "velocity_spike",
-                    userId = UUID.fromString(userId),
-                    description = "Unusual transaction velocity: $count transactions in ${VELOCITY_WINDOW_MS/60000} minutes",
-                    evidence = mapOf(
-                        "transaction_count" to count,
-                        "time_window_minutes" to VELOCITY_WINDOW_MS / 60000,
-                        "normal_rate" to normalRate,
-                        "threshold" to threshold
-                    ),
-                    riskLevel = if (count > threshold * 2) "critical" else "high",
-                    riskScore = minOf((count / threshold * 50).toInt(), 100)
-                )
-            )
+
+    private void checkStructuring(AuditEvent event) {
+        if (!"transaction".equals(event.getEventCategory())) return;
+        String userId = event.getActorId();
+        if (userId == null) return;
+
+        Instant since = Instant.now().minus(24, ChronoUnit.HOURS);
+        List<AuditEvent> recent = auditRepository.findTransactionsByActorInPeriod(userId, since);
+
+        List<AuditEvent> justUnder = recent.stream()
+                .filter(e -> {
+                    BigDecimal amount = extractAmount(e);
+                    return amount != null &&
+                           amount.compareTo(new BigDecimal("8000")) >= 0 &&
+                           amount.compareTo(new BigDecimal("10000")) < 0;
+                })
+                .toList();
+
+        if (justUnder.size() >= 2) {
+            SuspiciousActivity activity = SuspiciousActivity.builder()
+                    .patternType("structuring")
+                    .userId(UUID.fromString(userId))
+                    .description("Possible structuring: " + justUnder.size() +
+                            " transactions just under $10,000 in 24 hours")
+                    .riskLevel("high")
+                    .riskScore(85)
+                    .build();
+            suspiciousActivityRepository.save(activity);
         }
-    }
-    
-    private suspend fun checkStructuring(event: AuditEvent) {
-        if (event.eventCategory != "transaction") return
-        
-        val userId = event.actorId ?: return
-        
-        // Look for multiple transactions just under $10,000 in 24 hours
-        val recentTransactions = auditRepository.findByActorIdAndCategoryAndTimeRange(
-            actorId = userId,
-            category = "transaction",
-            from = Instant.now().minus(24, ChronoUnit.HOURS),
-            to = Instant.now()
-        )
-        
-        val justUnderThreshold = recentTransactions.filter { tx ->
-            val amount = extractAmount(tx)
-            amount != null && amount >= BigDecimal("8000") && amount < BigDecimal("10000")
-        }
-        
-        if (justUnderThreshold.size >= 2) {
-            val totalAmount = justUnderThreshold.sumOf { extractAmount(it) ?: BigDecimal.ZERO }
-            
-            suspiciousActivityService.create(
-                SuspiciousActivity(
-                    patternType = "structuring",
-                    userId = UUID.fromString(userId),
-                    description = "Possible structuring: ${justUnderThreshold.size} transactions just under $10,000 in 24 hours",
-                    evidence = mapOf(
-                        "transaction_count" to justUnderThreshold.size,
-                        "total_amount" to totalAmount.toString(),
-                        "transaction_ids" to justUnderThreshold.map { it.resourceId }
-                    ),
-                    riskLevel = "high",
-                    riskScore = 85,
-                    relatedEvents = justUnderThreshold.map { it.id }
-                )
-            )
-        }
-    }
-    
-    companion object {
-        const val VELOCITY_WINDOW_MS = 30 * 60 * 1000L // 30 minutes
-        const val VELOCITY_MULTIPLIER = 5
     }
 }
 ```
@@ -1042,64 +996,52 @@ class PatternDetector(
 
 ## Compliance Reports
 
-```kotlin
-// service/ComplianceReportService.kt
+```java
+// service/ComplianceReportService.java
 @Service
-class ComplianceReportService(
-    private val auditRepository: AuditEventRepository,
-    private val complianceRepository: ComplianceEventRepository,
-    private val reportGenerator: ReportGenerator
-) {
-    
+@RequiredArgsConstructor
+@Slf4j
+public class ComplianceReportService {
+
+    private final ComplianceEventRepository complianceRepository;
+    private final AuditEventRepository auditRepository;
+    private final ReportGenerator reportGenerator;
+    private final EmailNotificationService emailService;
+
+    @Value("${app.compliance.team-email}")
+    private String complianceTeamEmail;
+
     @Scheduled(cron = "0 0 6 * * *") // Daily at 6 AM
-    fun generateDailyCTRReport() {
-        val yesterday = LocalDate.now().minusDays(1)
-        
-        val pendingCTRs = complianceRepository.findPendingCTRs(yesterday)
-        
-        val report = reportGenerator.generate(
-            templateName = "daily_ctr_summary",
-            data = mapOf(
-                "date" to yesterday,
-                "pending_count" to pendingCTRs.size,
-                "ctrs" to pendingCTRs,
-                "total_amount" to pendingCTRs.sumOf { it.transactionAmount }
-            ),
-            format = ReportFormat.PDF
-        )
-        
-        // Email to compliance team
-        emailService.send(
-            to = config.complianceTeamEmail,
-            subject = "Daily CTR Summary - $yesterday",
-            attachment = report
-        )
+    public void generateDailyCtrReport() {
+        LocalDate yesterday = LocalDate.now().minusDays(1);
+        List<ComplianceEvent> pendingCtrs = complianceRepository.findPendingCtrs(yesterday);
+
+        byte[] report = reportGenerator.generate("daily_ctr_summary",
+                Map.of("date", yesterday, "ctrs", pendingCtrs),
+                ReportFormat.PDF);
+
+        emailService.sendWithAttachment(complianceTeamEmail,
+                "Daily CTR Summary - " + yesterday, report, "ctr_summary.pdf");
+
+        log.info("Generated daily CTR report: {} pending CTRs", pendingCtrs.size());
     }
-    
-    fun generateSARPackage(sarId: UUID): SARPackage {
-        val sar = complianceRepository.findSARById(sarId)
-            ?: throw NotFoundException("SAR not found")
-        
-        // Gather all related events
-        val events = auditRepository.findByResourceId(sar.userId.toString())
-            .filter { it.eventTime >= sar.detectedAt.minus(30, ChronoUnit.DAYS) }
-        
-        // Generate narrative
-        val narrative = generateSARNarrative(sar, events)
-        
-        // Generate supporting documents
-        val transactionList = reportGenerator.generate(
-            templateName = "sar_transaction_list",
-            data = mapOf("events" to events),
-            format = ReportFormat.CSV
-        )
-        
-        return SARPackage(
-            sar = sar,
-            narrative = narrative,
-            supportingDocs = listOf(transactionList),
-            generatedAt = Instant.now()
-        )
+
+    public SarPackage generateSarPackage(UUID sarId) {
+        ComplianceEvent sar = complianceRepository.findById(sarId)
+                .orElseThrow(() -> new NotFoundException("SAR not found: " + sarId));
+
+        Instant since = sar.getCreatedAt().minus(30, ChronoUnit.DAYS);
+        List<AuditEvent> relatedEvents = auditRepository
+                .findByResourceOwnerIdAfter(sar.getUserId().toString(), since);
+
+        byte[] transactionList = reportGenerator.generate("sar_transaction_list",
+                Map.of("events", relatedEvents), ReportFormat.CSV);
+
+        return SarPackage.builder()
+                .sar(sar)
+                .supportingDocuments(List.of(transactionList))
+                .generatedAt(Instant.now())
+                .build();
     }
 }
 ```
@@ -1112,50 +1054,40 @@ class ComplianceReportService(
 audit-service/
 ├── src/
 │   ├── main/
-│   │   ├── kotlin/
+│   │   ├── java/
 │   │   │   └── com/yourbank/audit/
-│   │   │       ├── AuditServiceApplication.kt
+│   │   │       ├── AuditServiceApplication.java
 │   │   │       ├── config/
-│   │   │       │   ├── AppConfig.kt
-│   │   │       │   ├── KafkaConfig.kt
-│   │   │       │   ├── ElasticsearchConfig.kt
-│   │   │       │   └── TimescaleConfig.kt
-│   │   │       ├── domain/
-│   │   │       │   ├── entity/
-│   │   │       │   │   ├── AuditEvent.kt
-│   │   │       │   │   ├── ComplianceEvent.kt
-│   │   │       │   │   ├── LoginAttempt.kt
-│   │   │       │   │   ├── SuspiciousActivity.kt
-│   │   │       │   │   └── DataAccessLog.kt
-│   │   │       │   └── enum/
-│   │   │       │       ├── EventCategory.kt
-│   │   │       │       └── RiskLevel.kt
+│   │   │       │   ├── KafkaConfig.java
+│   │   │       │   ├── ElasticsearchConfig.java
+│   │   │       │   └── AsyncConfig.java
+│   │   │       ├── domain/entity/
+│   │   │       │   ├── AuditEvent.java
+│   │   │       │   ├── ComplianceEvent.java
+│   │   │       │   ├── LoginAttempt.java
+│   │   │       │   └── SuspiciousActivity.java
 │   │   │       ├── repository/
-│   │   │       │   ├── AuditEventRepository.kt
-│   │   │       │   ├── ComplianceRepository.kt
-│   │   │       │   └── SuspiciousActivityRepository.kt
+│   │   │       │   ├── AuditEventRepository.java
+│   │   │       │   ├── ComplianceEventRepository.java
+│   │   │       │   └── SuspiciousActivityRepository.java
+│   │   │       ├── kafka/
+│   │   │       │   └── AuditEventConsumer.java
 │   │   │       ├── service/
-│   │   │       │   ├── AuditService.kt
-│   │   │       │   ├── ComplianceService.kt
-│   │   │       │   ├── RiskScorer.kt
-│   │   │       │   ├── PatternDetector.kt
-│   │   │       │   ├── ReportService.kt
-│   │   │       │   └── RetentionService.kt
-│   │   │       ├── consumer/
-│   │   │       │   └── AuditEventConsumer.kt
-│   │   │       ├── controller/
-│   │   │       │   ├── AuditController.kt
-│   │   │       │   ├── ComplianceController.kt
-│   │   │       │   └── ReportController.kt
+│   │   │       │   ├── AuditService.java
+│   │   │       │   ├── ComplianceService.java
+│   │   │       │   ├── RiskScorer.java
+│   │   │       │   ├── PatternDetector.java
+│   │   │       │   ├── ComplianceReportService.java
+│   │   │       │   └── RetentionService.java
 │   │   │       ├── elasticsearch/
-│   │   │       │   ├── AuditEventDocument.kt
-│   │   │       │   └── AuditSearchService.kt
-│   │   │       ├── report/
-│   │   │       │   ├── ReportGenerator.kt
-│   │   │       │   └── templates/
-│   │   │       └── dto/
-│   │   │           ├── request/
-│   │   │           └── response/
+│   │   │       │   ├── AuditEventDocument.java
+│   │   │       │   └── AuditSearchService.java
+│   │   │       ├── controller/
+│   │   │       │   ├── AuditController.java
+│   │   │       │   ├── ComplianceController.java
+│   │   │       │   └── ReportController.java
+│   │   │       └── report/
+│   │   │           └── ReportGenerator.java
 │   │   └── resources/
 │   │       ├── application.yml
 │   │       ├── templates/
@@ -1163,7 +1095,8 @@ audit-service/
 │   │       │   └── sar_transaction_list.jrxml
 │   │       └── db/migration/
 │   └── test/
-├── build.gradle.kts
+│       └── java/com/yourbank/audit/
+├── pom.xml
 ├── Dockerfile
 └── README.md
 ```

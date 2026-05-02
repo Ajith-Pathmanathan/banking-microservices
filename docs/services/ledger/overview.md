@@ -4,14 +4,14 @@
 
 The Ledger Service is the **heart of the banking system** - the single source of truth for all account balances and financial transactions. It implements double-entry bookkeeping and ensures that every financial operation is atomic, consistent, and auditable.
 
-> **Tech Choice: Go (Golang)**
+> **Tech Choice: Spring Boot (Java)**
 > 
-> The Ledger is built with Go because:
-> - Maximum performance is critical for financial calculations
-> - Low latency for balance checks (sub-millisecond)
-> - Predictable memory usage under high load
-> - Excellent for handling concurrent transactions
-> - No garbage collection pauses during critical operations
+> The Ledger is built with Spring Boot because:
+> - Spring's `@Transactional` with `Isolation.SERIALIZABLE` provides the highest consistency guarantees required for financial data
+> - `java.math.BigDecimal` is the correct type for monetary arithmetic — no floating-point errors
+> - Spring Data JPA with pessimistic locking (`SELECT FOR UPDATE`) prevents balance races under concurrency
+> - Mature ecosystem for Flyway migrations, Resilience4j, and Micrometer observability
+> - Consistent with the rest of the platform (single-language strategy)
 
 ---
 
@@ -34,17 +34,19 @@ The Ledger Service is the **heart of the banking system** - the single source of
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Go 1.22+ |
-| **HTTP Framework** | Gin |
-| **gRPC** | google.golang.org/grpc |
+| **Language** | Java 21+ |
+| **Framework** | Spring Boot 3.2+ |
+| **HTTP** | Spring Web MVC |
+| **gRPC** | grpc-spring-boot-starter |
 | **Database** | PostgreSQL 15 |
-| **ORM/Query** | sqlc (type-safe SQL) |
-| **Migrations** | golang-migrate |
-| **Decimal Math** | shopspring/decimal |
-| **Config** | Viper |
-| **Logging** | Zap |
-| **Metrics** | Prometheus |
-| **Tracing** | OpenTelemetry |
+| **ORM** | Spring Data JPA / Hibernate |
+| **Migrations** | Flyway |
+| **Decimal Math** | `java.math.BigDecimal` (built-in) |
+| **Resilience** | Resilience4j |
+| **Logging** | SLF4J + Logback |
+| **Metrics** | Micrometer + Prometheus |
+| **Tracing** | Micrometer Tracing + OpenTelemetry |
+| **API Docs** | SpringDoc OpenAPI |
 
 ---
 
@@ -175,6 +177,25 @@ CREATE TRIGGER ledger_accounts_updated
     BEFORE UPDATE ON ledger_accounts
     FOR EACH ROW
     EXECUTE FUNCTION update_updated_at();
+
+-- Enforce: available = total - hold - pending (no rounding tolerance > 0.00005)
+CREATE OR REPLACE FUNCTION check_balance_invariant()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF ABS((NEW.total_balance - NEW.hold_balance - NEW.pending_balance) - NEW.available_balance) > 0.00005 THEN
+        RAISE EXCEPTION
+            'Balance invariant violated on account %: available(%) != total(%) - hold(%) - pending(%)',
+            NEW.account_id, NEW.available_balance, NEW.total_balance,
+            NEW.hold_balance, NEW.pending_balance;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER enforce_balance_invariant
+    BEFORE INSERT OR UPDATE ON ledger_accounts
+    FOR EACH ROW
+    EXECUTE FUNCTION check_balance_invariant();
 ```
 
 ---
@@ -732,437 +753,827 @@ message TransferResponse {
 
 ---
 
-## Core Implementation (Go)
+## Core Implementation (Spring Boot / Java)
 
 ### Project Structure
 
 ```
 ledger-service/
-├── cmd/
-│   └── server/
-│       └── main.go                 # Entry point
-├── internal/
-│   ├── config/
-│   │   └── config.go               # Configuration
-│   ├── domain/
-│   │   ├── account.go              # Ledger account entity
-│   │   ├── journal.go              # Journal entry entity
-│   │   ├── hold.go                 # Balance hold entity
-│   │   └── money.go                # Money value object
-│   ├── repository/
-│   │   ├── account.go              # Account repository
-│   │   ├── journal.go              # Journal repository
-│   │   └── hold.go                 # Hold repository
-│   ├── service/
-│   │   ├── ledger.go               # Core ledger service
-│   │   ├── transfer.go             # Transfer orchestration
-│   │   ├── hold.go                 # Hold management
-│   │   └── reconciliation.go       # Reconciliation
-│   ├── handler/
-│   │   ├── rest/
-│   │   │   ├── balance.go          # Balance endpoints
-│   │   │   ├── journal.go          # Journal endpoints
-│   │   │   └── hold.go             # Hold endpoints
-│   │   └── grpc/
-│   │       └── ledger.go           # gRPC service impl
-│   ├── idempotency/
-│   │   └── idempotency.go          # Idempotency handling
-│   └── kafka/
-│       └── producer.go             # Event producer
-├── pkg/
-│   ├── decimal/
-│   │   └── decimal.go              # Safe decimal operations
-│   └── errors/
-│       └── errors.go               # Custom errors
-├── db/
-│   ├── migrations/
-│   │   ├── 001_create_ledger_accounts.up.sql
-│   │   ├── 001_create_ledger_accounts.down.sql
-│   │   └── ...
-│   └── queries/
-│       ├── accounts.sql            # sqlc queries
-│       ├── journals.sql
-│       └── holds.sql
-├── proto/
-│   └── ledger/v1/
-│       └── ledger.proto
-├── gen/                            # Generated code (proto, sqlc)
+├── src/
+│   ├── main/
+│   │   ├── java/
+│   │   │   └── com/yourbank/ledger/
+│   │   │       ├── LedgerServiceApplication.java
+│   │   │       ├── config/
+│   │   │       │   ├── JpaConfig.java
+│   │   │       │   ├── KafkaConfig.java
+│   │   │       │   └── RedisConfig.java
+│   │   │       ├── domain/
+│   │   │       │   ├── entity/
+│   │   │       │   │   ├── LedgerAccount.java
+│   │   │       │   │   ├── JournalEntry.java
+│   │   │       │   │   ├── JournalLine.java
+│   │   │       │   │   └── BalanceHold.java
+│   │   │       │   ├── vo/
+│   │   │       │   │   └── Money.java          # Value Object
+│   │   │       │   └── enums/
+│   │   │       │       ├── EntryType.java
+│   │   │       │       └── HoldStatus.java
+│   │   │       ├── repository/
+│   │   │       │   ├── LedgerAccountRepository.java
+│   │   │       │   ├── JournalEntryRepository.java
+│   │   │       │   ├── JournalLineRepository.java
+│   │   │       │   └── BalanceHoldRepository.java
+│   │   │       ├── service/
+│   │   │       │   ├── LedgerService.java
+│   │   │       │   ├── HoldService.java
+│   │   │       │   └── ReconciliationService.java
+│   │   │       ├── controller/
+│   │   │       │   ├── BalanceController.java
+│   │   │       │   ├── JournalController.java
+│   │   │       │   └── HoldController.java
+│   │   │       ├── grpc/
+│   │   │       │   └── LedgerGrpcService.java
+│   │   │       ├── kafka/
+│   │   │       │   └── LedgerEventProducer.java
+│   │   │       ├── dto/
+│   │   │       │   ├── request/
+│   │   │       │   └── response/
+│   │   │       └── exception/
+│   │   │           ├── InsufficientFundsException.java
+│   │   │           ├── UnbalancedEntryException.java
+│   │   │           └── GlobalExceptionHandler.java
+│   │   ├── proto/
+│   │   │   └── ledger/v1/ledger.proto
+│   │   └── resources/
+│   │       ├── application.yml
+│   │       └── db/migration/
+│   │           ├── V1__create_ledger_accounts.sql
+│   │           ├── V2__create_journal_entries.sql
+│   │           └── V3__create_balance_holds.sql
+│   └── test/
+│       └── java/com/yourbank/ledger/
+│           ├── service/LedgerServiceTest.java
+│           └── integration/LedgerIntegrationTest.java
+├── pom.xml
 ├── Dockerfile
-├── docker-compose.yml
-├── Makefile
 └── README.md
 ```
 
-### Money Type (Safe Decimal Handling)
+### Money Value Object (BigDecimal — Never Use Double/Float for Money)
 
-```go
-// internal/domain/money.go
-package domain
+```java
+// domain/vo/Money.java
+package com.yourbank.ledger.domain.vo;
 
-import (
-    "errors"
-    "github.com/shopspring/decimal"
-)
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Objects;
 
-var (
-    ErrNegativeAmount   = errors.New("amount cannot be negative")
-    ErrCurrencyMismatch = errors.New("currency mismatch")
-    ErrInvalidCurrency  = errors.New("invalid currency code")
-)
+public final class Money {
 
-// Money represents a monetary amount with currency
-type Money struct {
-    Amount   decimal.Decimal
-    Currency string
-}
+    private final BigDecimal amount;
+    private final String currency;
 
-// NewMoney creates a new Money instance
-func NewMoney(amount string, currency string) (Money, error) {
-    d, err := decimal.NewFromString(amount)
-    if err != nil {
-        return Money{}, err
+    private Money(BigDecimal amount, String currency) {
+        this.amount = amount.setScale(4, RoundingMode.HALF_EVEN);
+        this.currency = currency;
     }
-    
-    if d.IsNegative() {
-        return Money{}, ErrNegativeAmount
-    }
-    
-    if len(currency) != 3 {
-        return Money{}, ErrInvalidCurrency
-    }
-    
-    return Money{
-        Amount:   d.Round(4), // 4 decimal places for precision
-        Currency: currency,
-    }, nil
-}
 
-// Add adds two Money values
-func (m Money) Add(other Money) (Money, error) {
-    if m.Currency != other.Currency {
-        return Money{}, ErrCurrencyMismatch
+    public static Money of(BigDecimal amount, String currency) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) < 0) {
+            throw new IllegalArgumentException("Amount cannot be null or negative");
+        }
+        if (currency == null || currency.length() != 3) {
+            throw new IllegalArgumentException("Invalid ISO 4217 currency code");
+        }
+        return new Money(amount, currency);
     }
-    
-    return Money{
-        Amount:   m.Amount.Add(other.Amount),
-        Currency: m.Currency,
-    }, nil
-}
 
-// Subtract subtracts other from m
-func (m Money) Subtract(other Money) (Money, error) {
-    if m.Currency != other.Currency {
-        return Money{}, ErrCurrencyMismatch
+    public static Money of(String amount, String currency) {
+        return of(new BigDecimal(amount), currency);
     }
-    
-    result := m.Amount.Sub(other.Amount)
-    if result.IsNegative() {
-        return Money{}, ErrNegativeAmount
+
+    public Money add(Money other) {
+        assertSameCurrency(other);
+        return new Money(this.amount.add(other.amount), this.currency);
     }
-    
-    return Money{
-        Amount:   result,
-        Currency: m.Currency,
-    }, nil
-}
 
-// IsGreaterThanOrEqual checks if m >= other
-func (m Money) IsGreaterThanOrEqual(other Money) bool {
-    return m.Amount.GreaterThanOrEqual(other.Amount)
-}
+    public Money subtract(Money other) {
+        assertSameCurrency(other);
+        BigDecimal result = this.amount.subtract(other.amount);
+        if (result.compareTo(BigDecimal.ZERO) < 0) {
+            throw new IllegalArgumentException("Subtraction results in negative amount");
+        }
+        return new Money(result, this.currency);
+    }
 
-// String returns the string representation
-func (m Money) String() string {
-    return m.Amount.StringFixed(2)
+    public boolean isGreaterThanOrEqualTo(Money other) {
+        assertSameCurrency(other);
+        return this.amount.compareTo(other.amount) >= 0;
+    }
+
+    private void assertSameCurrency(Money other) {
+        if (!this.currency.equals(other.currency)) {
+            throw new IllegalArgumentException(
+                "Currency mismatch: " + this.currency + " vs " + other.currency);
+        }
+    }
+
+    public BigDecimal getAmount() { return amount; }
+    public String getCurrency() { return currency; }
+
+    @Override
+    public String toString() {
+        return amount.setScale(2, RoundingMode.HALF_EVEN).toPlainString();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Money m)) return false;
+        return amount.compareTo(m.amount) == 0 && currency.equals(m.currency);
+    }
+
+    @Override
+    public int hashCode() { return Objects.hash(amount.stripTrailingZeros(), currency); }
 }
 ```
 
-### Ledger Service Core
+### LedgerAccount Entity
 
-```go
-// internal/service/ledger.go
-package service
+```java
+// domain/entity/LedgerAccount.java
+package com.yourbank.ledger.domain.entity;
 
-import (
-    "context"
-    "fmt"
-    "time"
-    
-    "github.com/google/uuid"
-    "github.com/jackc/pgx/v5"
-    "github.com/jackc/pgx/v5/pgxpool"
-    "go.uber.org/zap"
-    
-    "ledger-service/internal/domain"
-    "ledger-service/internal/repository"
-)
+import jakarta.persistence.*;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
 
-type LedgerService struct {
-    db          *pgxpool.Pool
-    accountRepo *repository.AccountRepository
-    journalRepo *repository.JournalRepository
-    logger      *zap.Logger
+@Entity
+@Table(name = "ledger_accounts")
+public class LedgerAccount {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "account_id", unique = true, nullable = false)
+    private UUID accountId;
+
+    @Column(nullable = false, length = 3)
+    private String currency;
+
+    @Column(name = "available_balance", nullable = false,
+            precision = 19, scale = 4)
+    private BigDecimal availableBalance = BigDecimal.ZERO;
+
+    @Column(name = "pending_balance", nullable = false,
+            precision = 19, scale = 4)
+    private BigDecimal pendingBalance = BigDecimal.ZERO;
+
+    @Column(name = "hold_balance", nullable = false,
+            precision = 19, scale = 4)
+    private BigDecimal holdBalance = BigDecimal.ZERO;
+
+    @Column(name = "total_balance", nullable = false,
+            precision = 19, scale = 4)
+    private BigDecimal totalBalance = BigDecimal.ZERO;
+
+    // Kept for last-resort conflict detection only.
+    // Primary concurrency control is PESSIMISTIC_WRITE in LedgerAccountRepository.
+    // If an OptimisticLockException surfaces here it means a non-locked code path
+    // touched this row — treat it as a bug, not a retryable condition.
+    @Version
+    private Long version;
+
+    @Column(nullable = false)
+    private String status = "active";
+
+    @Column(name = "created_at")
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "updated_at")
+    private Instant updatedAt = Instant.now();
+
+    @PreUpdate
+    void onUpdate() { this.updatedAt = Instant.now(); }
+
+    // getters and setters omitted for brevity
 }
+```
 
-func NewLedgerService(
-    db *pgxpool.Pool,
-    accountRepo *repository.AccountRepository,
-    journalRepo *repository.JournalRepository,
-    logger *zap.Logger,
-) *LedgerService {
-    return &LedgerService{
-        db:          db,
-        accountRepo: accountRepo,
-        journalRepo: journalRepo,
-        logger:      logger,
-    }
-}
+### Ledger Service Core (Spring Boot)
 
-// CreateJournalEntry creates a balanced journal entry atomically
-func (s *LedgerService) CreateJournalEntry(
-    ctx context.Context,
-    idempotencyKey string,
-    entryType string,
-    description string,
-    transactionID string,
-    lines []domain.JournalLineInput,
-    metadata map[string]string,
-) (*domain.JournalEntryResult, error) {
-    // Validate entry is balanced
-    if err := s.validateBalanced(lines); err != nil {
-        return nil, err
-    }
-    
-    var result *domain.JournalEntryResult
-    
-    // Execute in transaction
-    err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{
-        IsoLevel: pgx.Serializable, // Highest isolation for financial data
-    }, func(tx pgx.Tx) error {
-        // Check idempotency
-        existing, err := s.journalRepo.GetByIdempotencyKey(ctx, tx, idempotencyKey)
-        if err == nil {
-            result = existing
-            return nil // Return cached result
-        }
-        
-        // Create journal entry
-        entryID := uuid.New().String()
-        entry := &domain.JournalEntry{
-            ID:             entryID,
-            IdempotencyKey: idempotencyKey,
-            TransactionID:  transactionID,
-            EntryType:      entryType,
-            Description:    description,
-            Status:         "completed",
-            Metadata:       metadata,
-            CreatedAt:      time.Now(),
-        }
-        
-        if err := s.journalRepo.Create(ctx, tx, entry); err != nil {
-            return fmt.Errorf("create journal entry: %w", err)
-        }
-        
-        // Process each line
-        lineResults := make([]domain.JournalLineResult, 0, len(lines))
-        for _, line := range lines {
-            // Get account with lock
-            account, err := s.accountRepo.GetByAccountIDForUpdate(ctx, tx, line.AccountID)
-            if err != nil {
-                return fmt.Errorf("get account %s: %w", line.AccountID, err)
-            }
-            
-            // Calculate new balance
-            var newBalance domain.Money
-            if line.Type == domain.Debit {
-                // Debit decreases balance (for asset accounts)
-                if !account.AvailableBalance.IsGreaterThanOrEqual(line.Amount) {
-                    return fmt.Errorf("insufficient funds in account %s", line.AccountID)
+```java
+// service/LedgerService.java
+package com.yourbank.ledger.service;
+
+import com.yourbank.ledger.domain.entity.*;
+import com.yourbank.ledger.domain.enums.EntryType;
+import com.yourbank.ledger.domain.vo.Money;
+import com.yourbank.ledger.dto.request.*;
+import com.yourbank.ledger.dto.result.*;
+import com.yourbank.ledger.exception.*;
+import com.yourbank.ledger.kafka.LedgerEventProducer;
+import com.yourbank.ledger.repository.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class LedgerService {
+
+    private final LedgerAccountRepository accountRepository;
+    private final JournalEntryRepository journalEntryRepository;
+    private final JournalLineRepository journalLineRepository;
+    private final LedgerEventProducer eventProducer;
+
+    /**
+     * Creates a balanced journal entry atomically.
+     * Uses SERIALIZABLE isolation to prevent phantom reads during multi-account updates.
+     * The idempotency check is wrapped in a try/catch to handle the race where two
+     * concurrent requests both see "key not found" and race to insert.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public JournalEntryResult createJournalEntry(CreateJournalEntryRequest request) {
+        return journalEntryRepository.findByIdempotencyKey(request.getIdempotencyKey())
+            .map(JournalEntryResult::from)
+            .orElseGet(() -> {
+                try {
+                    return doCreateJournalEntry(request);
+                } catch (DataIntegrityViolationException e) {
+                    // Another concurrent request inserted the same idempotency key.
+                    // Re-fetch and return the stored result rather than propagating the error.
+                    return journalEntryRepository.findByIdempotencyKey(request.getIdempotencyKey())
+                        .map(JournalEntryResult::from)
+                        .orElseThrow(() -> new LedgerException("Idempotency key conflict but entry not found", e));
                 }
-                newBalance, _ = account.AvailableBalance.Subtract(line.Amount)
+            });
+    }
+
+    private JournalEntryResult doCreateJournalEntry(CreateJournalEntryRequest request) {
+        validateBalanced(request.getLines());
+
+        JournalEntry entry = new JournalEntry();
+        entry.setIdempotencyKey(request.getIdempotencyKey());
+        entry.setEntryType(request.getEntryType());
+        entry.setDescription(request.getDescription());
+        entry.setTransactionId(request.getTransactionId());
+        entry.setStatus("completed");
+        journalEntryRepository.save(entry);
+
+        for (JournalLineInput line : request.getLines()) {
+            // PESSIMISTIC_WRITE: blocks any concurrent writer for this account row
+            // until our transaction commits. Ensures balance reads are stable.
+            LedgerAccount account = accountRepository
+                .findByAccountIdWithLock(line.getAccountId())
+                .orElseThrow(() -> new AccountNotFoundException(line.getAccountId()));
+
+            Money lineAmount = Money.of(line.getAmount(), line.getCurrency());
+
+            if (line.getType() == EntryType.DEBIT) {
+                Money available = Money.of(account.getAvailableBalance(), account.getCurrency());
+                if (!available.isGreaterThanOrEqualTo(lineAmount)) {
+                    throw new InsufficientFundsException(account.getAccountId(), lineAmount);
+                }
+                // Debit reduces both available AND total by the same delta.
+                account.setAvailableBalance(account.getAvailableBalance().subtract(lineAmount.getAmount()));
+                account.setTotalBalance(account.getTotalBalance().subtract(lineAmount.getAmount()));
             } else {
-                // Credit increases balance
-                newBalance, _ = account.AvailableBalance.Add(line.Amount)
+                // Credit increases both available AND total.
+                account.setAvailableBalance(account.getAvailableBalance().add(lineAmount.getAmount()));
+                account.setTotalBalance(account.getTotalBalance().add(lineAmount.getAmount()));
             }
-            
-            // Update account balance
-            if err := s.accountRepo.UpdateBalance(ctx, tx, account.ID, newBalance, account.Version); err != nil {
-                return fmt.Errorf("update balance: %w", err)
-            }
-            
-            // Create journal line
-            journalLine := &domain.JournalLine{
-                ID:              uuid.New().String(),
-                JournalEntryID:  entryID,
-                LedgerAccountID: account.ID,
-                EntryType:       line.Type,
-                Amount:          line.Amount,
-                BalanceAfter:    newBalance,
-                CreatedAt:       time.Now(),
-            }
-            
-            if err := s.journalRepo.CreateLine(ctx, tx, journalLine); err != nil {
-                return fmt.Errorf("create journal line: %w", err)
-            }
-            
-            lineResults = append(lineResults, domain.JournalLineResult{
-                LineID:       journalLine.ID,
-                AccountID:    line.AccountID,
-                Type:         line.Type,
-                Amount:       line.Amount,
-                BalanceAfter: newBalance,
-            })
-        }
-        
-        result = &domain.JournalEntryResult{
-            JournalEntryID: entryID,
-            Status:         "completed",
-            Lines:          lineResults,
-            CreatedAt:      entry.CreatedAt,
-        }
-        
-        return nil
-    })
-    
-    if err != nil {
-        s.logger.Error("create journal entry failed",
-            zap.String("idempotency_key", idempotencyKey),
-            zap.Error(err))
-        return nil, err
-    }
-    
-    s.logger.Info("journal entry created",
-        zap.String("entry_id", result.JournalEntryID),
-        zap.String("idempotency_key", idempotencyKey))
-    
-    return result, nil
-}
 
-// validateBalanced ensures total debits equal total credits
-func (s *LedgerService) validateBalanced(lines []domain.JournalLineInput) error {
-    var totalDebits, totalCredits domain.Money
-    
-    for _, line := range lines {
-        if line.Type == domain.Debit {
-            totalDebits, _ = totalDebits.Add(line.Amount)
-        } else {
-            totalCredits, _ = totalCredits.Add(line.Amount)
+            accountRepository.save(account);
+
+            JournalLine journalLine = new JournalLine();
+            journalLine.setJournalEntry(entry);
+            journalLine.setLedgerAccount(account);
+            journalLine.setEntryType(line.getType());
+            journalLine.setAmount(lineAmount.getAmount());
+            journalLine.setCurrency(lineAmount.getCurrency());
+            // Snapshot the available balance at the moment this line was written
+            journalLine.setBalanceAfter(account.getAvailableBalance());
+            journalLineRepository.save(journalLine);
+        }
+
+        log.info("Journal entry created: {} idempotencyKey={}", entry.getId(), request.getIdempotencyKey());
+        eventProducer.publishJournalCreated(entry);
+        return JournalEntryResult.from(entry);
+    }
+
+    /**
+     * Reserve outgoing funds before a transfer settles.
+     * Reduces available immediately; total stays unchanged until the debit journal entry runs.
+     * Formula after reserve: available = total - hold - pending (pending increases).
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public void reservePending(UUID accountId, BigDecimal amount, String currency) {
+        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+            .orElseThrow(() -> new AccountNotFoundException(accountId));
+
+        Money available = Money.of(account.getAvailableBalance(), account.getCurrency());
+        Money reserve = Money.of(amount, currency);
+        if (!available.isGreaterThanOrEqualTo(reserve)) {
+            throw new InsufficientFundsException(accountId, reserve);
+        }
+
+        account.setAvailableBalance(account.getAvailableBalance().subtract(amount));
+        account.setPendingBalance(account.getPendingBalance().add(amount));
+        accountRepository.save(account);
+        log.info("Reserved pending {} {} on account {}", amount, currency, accountId);
+    }
+
+    /**
+     * Release a pending reservation without debiting — called on transfer failure/cancel.
+     * Restores available; total was never touched.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public void releasePending(UUID accountId, BigDecimal amount, String currency) {
+        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+            .orElseThrow(() -> new AccountNotFoundException(accountId));
+
+        account.setAvailableBalance(account.getAvailableBalance().add(amount));
+        account.setPendingBalance(account.getPendingBalance().subtract(amount));
+        accountRepository.save(account);
+        log.info("Released pending {} {} on account {}", amount, currency, accountId);
+    }
+
+    /**
+     * Settle a pending reservation: debit total, clear pending.
+     * Called after the actual debit journal entry has been created.
+     * Available was already reduced at reserve time, so it stays unchanged here.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public void settlePending(UUID accountId, BigDecimal amount, String currency) {
+        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+            .orElseThrow(() -> new AccountNotFoundException(accountId));
+
+        account.setTotalBalance(account.getTotalBalance().subtract(amount));
+        account.setPendingBalance(account.getPendingBalance().subtract(amount));
+        accountRepository.save(account);
+        log.info("Settled pending {} {} on account {}", amount, currency, accountId);
+    }
+
+    /**
+     * Convenience method: full internal transfer via paired journal lines.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public JournalEntryResult transfer(TransferRequest request) {
+        return createJournalEntry(CreateJournalEntryRequest.builder()
+            .idempotencyKey(request.getIdempotencyKey())
+            .entryType("transfer")
+            .description(request.getDescription())
+            .transactionId(request.getTransactionId())
+            .lines(List.of(
+                JournalLineInput.debit(request.getFromAccountId(),
+                    request.getAmount(), request.getCurrency()),
+                JournalLineInput.credit(request.getToAccountId(),
+                    request.getAmount(), request.getCurrency())
+            ))
+            .build());
+    }
+
+    private void validateBalanced(List<JournalLineInput> lines) {
+        if (lines == null || lines.isEmpty()) {
+            throw new UnbalancedEntryException("Journal entry must have at least two lines");
+        }
+        String currency = lines.get(0).getCurrency();
+        Money totalDebits = Money.of("0.00", currency);
+        Money totalCredits = Money.of("0.00", currency);
+
+        for (JournalLineInput line : lines) {
+            if (!line.getCurrency().equals(currency)) {
+                throw new CurrencyMismatchException(currency, line.getCurrency());
+            }
+            Money amount = Money.of(line.getAmount(), line.getCurrency());
+            if (line.getType() == EntryType.DEBIT) {
+                totalDebits = totalDebits.add(amount);
+            } else {
+                totalCredits = totalCredits.add(amount);
+            }
+        }
+
+        if (!totalDebits.equals(totalCredits)) {
+            throw new UnbalancedEntryException(totalDebits, totalCredits);
         }
     }
-    
-    if !totalDebits.Amount.Equal(totalCredits.Amount) {
-        return fmt.Errorf("unbalanced entry: debits=%s credits=%s",
-            totalDebits.String(), totalCredits.String())
-    }
-    
-    return nil
-}
-
-// Transfer is a convenience method for simple transfers
-func (s *LedgerService) Transfer(
-    ctx context.Context,
-    idempotencyKey string,
-    fromAccountID string,
-    toAccountID string,
-    amount domain.Money,
-    description string,
-    transactionID string,
-) (*domain.JournalEntryResult, error) {
-    lines := []domain.JournalLineInput{
-        {AccountID: fromAccountID, Type: domain.Debit, Amount: amount},
-        {AccountID: toAccountID, Type: domain.Credit, Amount: amount},
-    }
-    
-    return s.CreateJournalEntry(
-        ctx,
-        idempotencyKey,
-        "transfer",
-        description,
-        transactionID,
-        lines,
-        nil,
-    )
 }
 ```
 
-### Idempotency Middleware
+### LedgerAccountRepository (with Pessimistic Lock)
 
-```go
-// internal/idempotency/idempotency.go
-package idempotency
+```java
+// repository/LedgerAccountRepository.java
+package com.yourbank.ledger.repository;
 
-import (
-    "context"
-    "crypto/sha256"
-    "encoding/hex"
-    "encoding/json"
-    "time"
-    
-    "github.com/redis/go-redis/v9"
-)
+import com.yourbank.ledger.domain.entity.LedgerAccount;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.*;
+import org.springframework.stereotype.Repository;
 
-type IdempotencyStore struct {
-    redis *redis.Client
-    ttl   time.Duration
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface LedgerAccountRepository extends JpaRepository<LedgerAccount, UUID> {
+
+    Optional<LedgerAccount> findByAccountId(UUID accountId);
+
+    // PESSIMISTIC_WRITE locks the row until the transaction commits.
+    // Prevents two concurrent debits from both seeing the same balance.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT la FROM LedgerAccount la WHERE la.accountId = :accountId")
+    Optional<LedgerAccount> findByAccountIdWithLock(UUID accountId);
 }
+```
 
-type CachedResponse struct {
-    StatusCode int             `json:"status_code"`
-    Body       json.RawMessage `json:"body"`
-    CreatedAt  time.Time       `json:"created_at"`
+### HoldService (Spring Boot)
+
+```java
+// service/HoldService.java
+package com.yourbank.ledger.service;
+
+import com.yourbank.ledger.domain.entity.*;
+import com.yourbank.ledger.domain.enums.HoldStatus;
+import com.yourbank.ledger.domain.vo.Money;
+import com.yourbank.ledger.dto.request.*;
+import com.yourbank.ledger.dto.result.*;
+import com.yourbank.ledger.exception.*;
+import com.yourbank.ledger.kafka.LedgerEventProducer;
+import com.yourbank.ledger.repository.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class HoldService {
+
+    private final LedgerAccountRepository accountRepository;
+    private final BalanceHoldRepository holdRepository;
+    private final LedgerService ledgerService;
+    private final LedgerEventProducer eventProducer;
+
+    /**
+     * Place a hold: reduces available_balance and increases hold_balance atomically.
+     * total_balance is NOT changed — holds reserve funds, they don't debit them.
+     * Both ledger_accounts and balance_holds are updated in the same transaction.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public HoldResult placeHold(PlaceHoldRequest request) {
+        LedgerAccount account = accountRepository
+            .findByAccountIdWithLock(request.getAccountId())
+            .orElseThrow(() -> new AccountNotFoundException(request.getAccountId()));
+
+        Money available = Money.of(account.getAvailableBalance(), account.getCurrency());
+        Money holdAmount = Money.of(request.getAmount(), request.getCurrency());
+
+        if (!available.isGreaterThanOrEqualTo(holdAmount)) {
+            throw new InsufficientFundsException(request.getAccountId(), holdAmount);
+        }
+
+        // Update denormalized hold_balance and available_balance together
+        account.setAvailableBalance(account.getAvailableBalance().subtract(holdAmount.getAmount()));
+        account.setHoldBalance(account.getHoldBalance().add(holdAmount.getAmount()));
+        accountRepository.save(account);
+
+        BalanceHold hold = new BalanceHold();
+        hold.setLedgerAccount(account);
+        hold.setHoldType(request.getHoldType());
+        hold.setAmount(holdAmount.getAmount());
+        hold.setCurrency(holdAmount.getCurrency());
+        hold.setReferenceId(request.getReferenceId());
+        hold.setExpiresAt(request.getExpiresAt());
+        hold.setStatus(HoldStatus.ACTIVE);
+        holdRepository.save(hold);
+
+        log.info("Hold placed: {} amount={} account={}", hold.getId(), holdAmount, request.getAccountId());
+        eventProducer.publishHoldCreated(hold, account);
+        return HoldResult.from(hold, account);
+    }
+
+    /**
+     * Release a hold: restores available_balance and decrements hold_balance.
+     * total_balance is NOT changed.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public HoldResult releaseHold(UUID holdId) {
+        BalanceHold hold = holdRepository.findById(holdId)
+            .orElseThrow(() -> new HoldNotFoundException(holdId));
+
+        if (hold.getStatus() != HoldStatus.ACTIVE) {
+            throw new InvalidHoldStateException(holdId, hold.getStatus());
+        }
+
+        LedgerAccount account = accountRepository
+            .findByAccountIdWithLock(hold.getLedgerAccount().getAccountId())
+            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccount().getAccountId()));
+
+        account.setAvailableBalance(account.getAvailableBalance().add(hold.getAmount()));
+        account.setHoldBalance(account.getHoldBalance().subtract(hold.getAmount()));
+        accountRepository.save(account);
+
+        hold.setStatus(HoldStatus.RELEASED);
+        hold.setReleasedAt(Instant.now());
+        holdRepository.save(hold);
+
+        log.info("Hold released: {} account={}", holdId, account.getAccountId());
+        eventProducer.publishHoldReleased(hold, account);
+        return HoldResult.from(hold, account);
+    }
+
+    /**
+     * Capture a hold: create a debit journal entry for capture_amount,
+     * then release any remainder back to available.
+     * This is the only path that reduces total_balance for a hold operation.
+     */
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public CaptureHoldResult captureHold(UUID holdId, BigDecimal captureAmount, String description) {
+        BalanceHold hold = holdRepository.findById(holdId)
+            .orElseThrow(() -> new HoldNotFoundException(holdId));
+
+        if (hold.getStatus() != HoldStatus.ACTIVE) {
+            throw new InvalidHoldStateException(holdId, hold.getStatus());
+        }
+
+        Money held = Money.of(hold.getAmount(), hold.getCurrency());
+        Money capture = Money.of(captureAmount, hold.getCurrency());
+
+        if (!held.isGreaterThanOrEqualTo(capture)) {
+            throw new CapturExceedsHoldException(holdId, capture, held);
+        }
+
+        LedgerAccount account = accountRepository
+            .findByAccountIdWithLock(hold.getLedgerAccount().getAccountId())
+            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccount().getAccountId()));
+
+        BigDecimal remainder = held.getAmount().subtract(captureAmount);
+
+        // Debit the captured amount from total (available was already reduced at hold time)
+        account.setTotalBalance(account.getTotalBalance().subtract(captureAmount));
+        // Reduce hold_balance by the full hold amount
+        account.setHoldBalance(account.getHoldBalance().subtract(held.getAmount()));
+        // Release the remainder back to available
+        account.setAvailableBalance(account.getAvailableBalance().add(remainder));
+        accountRepository.save(account);
+
+        hold.setStatus(HoldStatus.CAPTURED);
+        hold.setReleasedAt(Instant.now());
+        holdRepository.save(hold);
+
+        log.info("Hold captured: {} captureAmount={} released={}", holdId, captureAmount, remainder);
+        eventProducer.publishHoldCaptured(hold, account, captureAmount, remainder);
+        return CaptureHoldResult.from(hold, account, captureAmount, remainder);
+    }
+
+    /**
+     * Scheduled: expire holds past their expiry time.
+     * Runs every 5 minutes. Each expiry goes through releaseHold() to keep
+     * hold_balance and balance_holds in sync within a single transaction.
+     */
+    @Scheduled(fixedDelay = 300_000)
+    public void expireStaleHolds() {
+        List<BalanceHold> expired = holdRepository.findExpiredActiveHolds(Instant.now());
+        log.info("Expiring {} stale holds", expired.size());
+        for (BalanceHold hold : expired) {
+            try {
+                releaseHold(hold.getId());
+                log.info("Expired hold: {}", hold.getId());
+            } catch (Exception e) {
+                log.error("Failed to expire hold {}: {}", hold.getId(), e.getMessage(), e);
+            }
+        }
+    }
 }
+```
 
-func NewIdempotencyStore(redis *redis.Client) *IdempotencyStore {
-    return &IdempotencyStore{
-        redis: redis,
-        ttl:   24 * time.Hour, // Keep for 24 hours
-    }
+Add to `BalanceHoldRepository`:
+
+```java
+// repository/BalanceHoldRepository.java
+@Repository
+public interface BalanceHoldRepository extends JpaRepository<BalanceHold, UUID> {
+
+    List<BalanceHold> findByLedgerAccountAndStatus(LedgerAccount account, HoldStatus status);
+
+    @Query("SELECT h FROM BalanceHold h WHERE h.status = 'ACTIVE' AND h.expiresAt <= :now")
+    List<BalanceHold> findExpiredActiveHolds(@Param("now") Instant now);
 }
+```
 
-func (s *IdempotencyStore) Get(ctx context.Context, key string) (*CachedResponse, error) {
-    data, err := s.redis.Get(ctx, s.hashKey(key)).Bytes()
-    if err == redis.Nil {
-        return nil, nil // Not found
-    }
-    if err != nil {
-        return nil, err
-    }
-    
-    var response CachedResponse
-    if err := json.Unmarshal(data, &response); err != nil {
-        return nil, err
-    }
-    
-    return &response, nil
-}
+### Idempotency Filter (Spring Boot)
 
-func (s *IdempotencyStore) Set(ctx context.Context, key string, statusCode int, body interface{}) error {
-    bodyBytes, err := json.Marshal(body)
-    if err != nil {
-        return err
-    }
-    
-    response := CachedResponse{
-        StatusCode: statusCode,
-        Body:       bodyBytes,
-        CreatedAt:  time.Now(),
-    }
-    
-    data, err := json.Marshal(response)
-    if err != nil {
-        return err
-    }
-    
-    return s.redis.Set(ctx, s.hashKey(key), data, s.ttl).Err()
-}
+```java
+// filter/IdempotencyFilter.java
+package com.yourbank.ledger.filter;
 
-func (s *IdempotencyStore) hashKey(key string) string {
-    hash := sha256.Sum256([]byte(key))
-    return "idempotency:" + hex.EncodeToString(hash[:])
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.*;
+import jakarta.servlet.http.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ContentCachingResponseWrapper;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.Set;
+
+@Component
+@RequiredArgsConstructor
+public class IdempotencyFilter extends OncePerRequestFilter {
+
+    private static final Set<String> IDEMPOTENT_METHODS = Set.of("POST", "PUT", "PATCH");
+    private static final Duration TTL = Duration.ofHours(24);
+
+    private final RedisTemplate<String, String> redisTemplate;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+                                    HttpServletResponse response,
+                                    FilterChain filterChain)
+            throws ServletException, IOException {
+
+        String idempotencyKey = request.getHeader("X-Idempotency-Key");
+
+        if (!IDEMPOTENT_METHODS.contains(request.getMethod())
+                || idempotencyKey == null || idempotencyKey.isBlank()) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        String cacheKey = "idempotency:" + idempotencyKey;
+        String cached = redisTemplate.opsForValue().get(cacheKey);
+
+        if (cached != null) {
+            // Return the cached response — idempotent replay
+            CachedResponse cachedResponse = objectMapper.readValue(cached, CachedResponse.class);
+            response.setStatus(cachedResponse.getStatusCode());
+            response.setContentType("application/json");
+            response.getWriter().write(cachedResponse.getBody());
+            return;
+        }
+
+        ContentCachingResponseWrapper wrappedResponse =
+            new ContentCachingResponseWrapper(response);
+        filterChain.doFilter(request, wrappedResponse);
+
+        // Only cache 2xx and 4xx — client errors are deterministic (same input → same error).
+        // Never cache 5xx: server errors are transient; caching them would permanently
+        // block retries for a valid request.
+        int status = wrappedResponse.getStatus();
+        if (status < 500) {
+            String responseBody = new String(wrappedResponse.getContentAsByteArray());
+            CachedResponse toCache = new CachedResponse(status, responseBody);
+            redisTemplate.opsForValue().set(cacheKey,
+                objectMapper.writeValueAsString(toCache), TTL);
+        }
+
+        wrappedResponse.copyBodyToResponse();
+    }
 }
 ```
 
 ---
+
+## Reconciliation Service
+
+Runs nightly. Recomputes each account's balance from the immutable `journal_lines` audit trail
+and compares it to the denormalized columns in `ledger_accounts`. Any discrepancy is an alert.
+
+```java
+// service/ReconciliationService.java
+package com.yourbank.ledger.service;
+
+import com.yourbank.ledger.repository.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ReconciliationService {
+
+    private final LedgerAccountRepository accountRepository;
+    private final JournalLineRepository journalLineRepository;
+    private final BalanceHoldRepository holdRepository;
+    private final DailyBalanceRepository dailyBalanceRepository;
+    private final ReconciliationAlertPublisher alertPublisher;
+
+    /**
+     * Nightly reconciliation — runs at 01:00 UTC.
+     * Derives expected balances from journal_lines and compares to ledger_accounts.
+     */
+    @Scheduled(cron = "0 0 1 * * *", zone = "UTC")
+    @Transactional(readOnly = true)
+    public void reconcileAllAccounts() {
+        log.info("Starting nightly reconciliation");
+        List<LedgerAccount> accounts = accountRepository.findAll();
+        int discrepancies = 0;
+
+        for (LedgerAccount account : accounts) {
+            try {
+                discrepancies += reconcileAccount(account);
+            } catch (Exception e) {
+                log.error("Reconciliation failed for account {}: {}",
+                    account.getAccountId(), e.getMessage(), e);
+            }
+        }
+
+        log.info("Reconciliation complete. Discrepancies found: {}", discrepancies);
+        snapshotDailyBalances(LocalDate.now().minusDays(1));
+    }
+
+    private int reconcileAccount(LedgerAccount account) {
+        // Recompute total from journal lines (source of truth — immutable)
+        BigDecimal computedTotal = journalLineRepository
+            .computeRunningBalance(account.getId());
+
+        // Recompute active hold total from balance_holds (not the denormalized column)
+        BigDecimal computedHold = holdRepository
+            .sumActiveHolds(account.getId())
+            .orElse(BigDecimal.ZERO);
+
+        // Pending is transient; warn if non-zero holds are present with no hold rows
+        BigDecimal storedTotal = account.getTotalBalance();
+        BigDecimal storedHold  = account.getHoldBalance();
+
+        boolean totalMismatch = computedTotal.subtract(storedTotal).abs()
+            .compareTo(new BigDecimal("0.0001")) > 0;
+        boolean holdMismatch  = computedHold.subtract(storedHold).abs()
+            .compareTo(new BigDecimal("0.0001")) > 0;
+
+        if (totalMismatch || holdMismatch) {
+            log.error(
+                "RECONCILIATION DISCREPANCY account={} stored_total={} computed_total={} " +
+                "stored_hold={} computed_hold={}",
+                account.getAccountId(), storedTotal, computedTotal, storedHold, computedHold
+            );
+            alertPublisher.publishDiscrepancy(account, computedTotal, computedHold);
+            return 1;
+        }
+
+        return 0;
+    }
+
+    private void snapshotDailyBalances(LocalDate date) {
+        // Persist opening/closing balances per account for statement generation
+        accountRepository.findAll().forEach(account -> {
+            BigDecimal closing = account.getTotalBalance();
+            dailyBalanceRepository.upsertSnapshot(account.getId(), date, closing);
+        });
+    }
+}
+```
+
+Add to `JournalLineRepository`:
+```java
+@Query(value = """
+    SELECT COALESCE(
+        SUM(CASE WHEN entry_type = 'credit' THEN amount ELSE -amount END), 0
+    )
+    FROM journal_lines
+    WHERE ledger_account_id = :accountId
+    """, nativeQuery = true)
+BigDecimal computeRunningBalance(@Param("accountId") UUID accountId);
+```
+
+Add to `BalanceHoldRepository`:
+```java
+@Query("SELECT SUM(h.amount) FROM BalanceHold h WHERE h.ledgerAccount.id = :accountId AND h.status = 'ACTIVE'")
+Optional<BigDecimal> sumActiveHolds(@Param("accountId") UUID accountId);
+```
 
 ## Kafka Events
 
@@ -1210,61 +1621,90 @@ func (s *IdempotencyStore) hashKey(key string) string {
 
 ### 1. Race Condition Prevention
 
-```go
-// Use SELECT FOR UPDATE with version check
-UPDATE ledger_accounts 
-SET 
-    available_balance = $1,
-    version = version + 1,
-    updated_at = NOW()
-WHERE id = $2 AND version = $3
-RETURNING version;
+Handled by `PESSIMISTIC_WRITE` lock in `LedgerAccountRepository.findByAccountIdWithLock`.
+The DB trigger `enforce_balance_invariant` is a last-resort catch for any code path
+that bypasses the service layer.
 
-// If no rows affected, another transaction modified the account
+```java
+// If two threads debit the same account concurrently, the second blocks at the DB row lock
+// until the first commits. It then reads the updated balance and proceeds correctly.
+@Lock(LockModeType.PESSIMISTIC_WRITE)
+@Query("SELECT la FROM LedgerAccount la WHERE la.accountId = :accountId")
+Optional<LedgerAccount> findByAccountIdWithLock(UUID accountId);
 ```
 
 ### 2. Prevent Negative Balances
 
-```go
-// Database constraint
-CONSTRAINT positive_available CHECK (available_balance >= 0)
+Three-layer defence: application check → DB constraint → DB trigger invariant.
 
-// Application-level check before any debit
-if !account.AvailableBalance.IsGreaterThanOrEqual(amount) {
-    return ErrInsufficientFunds
+```java
+// Layer 1 — application (LedgerService)
+if (!available.isGreaterThanOrEqualTo(lineAmount)) {
+    throw new InsufficientFundsException(accountId, lineAmount);
 }
+
+// Layer 2 — database constraint
+// CONSTRAINT positive_available CHECK (available_balance >= 0)
+
+// Layer 3 — balance invariant trigger on every INSERT/UPDATE
+// CONSTRAINT: available = total - hold - pending (enforced by trigger)
 ```
 
 ### 3. Currency Validation
 
-```go
-// Never mix currencies in a single entry
-for _, line := range lines {
-    if line.Currency != baseCurrency {
-        return ErrCurrencyMismatch
+Mixed currencies in one journal entry are rejected before any account is touched.
+
+```java
+// LedgerService.validateBalanced()
+for (JournalLineInput line : lines) {
+    if (!line.getCurrency().equals(currency)) {
+        throw new CurrencyMismatchException(currency, line.getCurrency());
     }
 }
 ```
 
 ### 4. Hold Expiration
 
-```go
-// Background job to expire holds
-func (s *HoldService) ExpireHolds(ctx context.Context) error {
-    holds, err := s.holdRepo.GetExpiredHolds(ctx)
-    if err != nil {
-        return err
-    }
-    
-    for _, hold := range holds {
-        if err := s.ReleaseHold(ctx, hold.ID); err != nil {
-            s.logger.Error("failed to expire hold", 
-                zap.String("hold_id", hold.ID),
-                zap.Error(err))
+Handled by `HoldService.expireStaleHolds()` — a `@Scheduled` method that runs every 5 minutes.
+Each expiry calls `releaseHold()` which updates both `balance_holds` and
+`ledger_accounts.hold_balance` in the same transaction, so they can never drift.
+
+```java
+@Scheduled(fixedDelay = 300_000)
+public void expireStaleHolds() {
+    List<BalanceHold> expired = holdRepository.findExpiredActiveHolds(Instant.now());
+    for (BalanceHold hold : expired) {
+        try {
+            releaseHold(hold.getId());
+        } catch (Exception e) {
+            log.error("Failed to expire hold {}: {}", hold.getId(), e.getMessage(), e);
         }
     }
-    
-    return nil
+}
+```
+
+### 5. Pending Balance Lifecycle
+
+`pending_balance` represents outgoing funds reserved but not yet settled.
+
+```
+Initiate transfer  → reservePending(source, amount)   // available ↓, pending ↑, total unchanged
+Transfer settles   → settlePending(source, amount)     // pending ↓, total ↓, available unchanged
+Transfer fails     → releasePending(source, amount)    // pending ↓, available ↑, total unchanged
+```
+
+### 6. Overdraft Guard
+
+When `overdraft_enabled = true` on the account, the available balance floor is
+`-(overdraft_limit)` instead of zero.
+
+```java
+BigDecimal floor = account.isOverdraftEnabled()
+    ? account.getOverdraftLimit().negate()
+    : BigDecimal.ZERO;
+
+if (account.getAvailableBalance().subtract(lineAmount.getAmount()).compareTo(floor) < 0) {
+    throw new InsufficientFundsException(accountId, lineAmount);
 }
 ```
 
@@ -1275,28 +1715,29 @@ func (s *HoldService) ExpireHolds(ctx context.Context) error {
 ### Dockerfile
 
 ```dockerfile
-FROM golang:1.22-alpine AS builder
+# Multi-stage build for minimal production image
+FROM eclipse-temurin:21-jdk-alpine AS builder
 
 WORKDIR /app
+COPY pom.xml .
+COPY src ./src
 
-COPY go.mod go.sum ./
-RUN go mod download
+RUN apk add --no-cache maven && mvn package -DskipTests
 
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /ledger-service ./cmd/server
+FROM eclipse-temurin:21-jre-alpine
 
-FROM alpine:3.19
-
-RUN apk --no-cache add ca-certificates tzdata
+RUN addgroup -S banking && adduser -S ledger -G banking
+USER ledger
 
 WORKDIR /app
-
-COPY --from=builder /ledger-service .
-COPY --from=builder /app/db/migrations ./db/migrations
+COPY --from=builder /app/target/*.jar ledger-service.jar
 
 EXPOSE 8003 9003
 
-CMD ["./ledger-service"]
+ENTRYPOINT ["java", \
+  "-XX:+UseContainerSupport", \
+  "-XX:MaxRAMPercentage=75.0", \
+  "-jar", "ledger-service.jar"]
 ```
 
 ### Kubernetes Manifest
@@ -1321,10 +1762,10 @@ spec:
         - containerPort: 9003  # gRPC
         resources:
           requests:
-            memory: "256Mi"
+            memory: "512Mi"
             cpu: "250m"
           limits:
-            memory: "512Mi"
+            memory: "1Gi"
             cpu: "1000m"
         env:
         - name: DB_HOST
@@ -1334,12 +1775,15 @@ spec:
               key: host
         livenessProbe:
           httpGet:
-            path: /health
+            path: /actuator/health/liveness   # Spring Boot Actuator
             port: 8003
-          initialDelaySeconds: 10
+          initialDelaySeconds: 60             # JVM startup time
+          periodSeconds: 10
         readinessProbe:
-          grpc:
-            port: 9003
-          initialDelaySeconds: 5
+          httpGet:
+            path: /actuator/health/readiness  # Spring Boot Actuator
+            port: 8003
+          initialDelaySeconds: 30
+          periodSeconds: 5
 ```
 

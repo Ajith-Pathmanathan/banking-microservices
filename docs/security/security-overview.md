@@ -70,28 +70,34 @@ Security is built into every component from the start, not added as an afterthou
 
 ### JWT Structure
 
-```go
-// Access Token Claims
-type AccessTokenClaims struct {
-    jwt.RegisteredClaims
-    
+```java
+// security/jwt/BankingTokenClaims.java
+@Data
+@Builder
+public class BankingTokenClaims {
+
+    // Standard claims (from JWT)
+    private String sub;         // userID
+    private String jti;         // unique token ID
+    private Instant iat;
+    private Instant exp;
+
     // User identity
-    UserID    string   `json:"sub"`
-    Email     string   `json:"email"`
-    FirstName string   `json:"first_name"`
-    LastName  string   `json:"last_name"`
-    
+    private String email;
+    private String firstName;
+    private String lastName;
+
     // Authorization
-    Roles       []string `json:"roles"`
-    Permissions []string `json:"permissions"`
-    
+    private List<String> roles;
+    private List<String> permissions;
+
     // Security context
-    KYCLevel        string `json:"kyc_level"`
-    TwoFactorVerified bool   `json:"2fa_verified"`
-    
+    private String kycLevel;
+    private boolean twoFactorVerified;
+
     // Audit
-    SessionID string `json:"session_id"`
-    DeviceID  string `json:"device_id"`
+    private String sessionId;
+    private String deviceId;
 }
 ```
 
@@ -106,35 +112,46 @@ type AccessTokenClaims struct {
 
 ### JWT Signing
 
-```go
-// Use RS256 (asymmetric) for production
-type JWTConfig struct {
-    PrivateKeyPath string        // Only IAM service has this
-    PublicKeyPath  string        // All services have this
-    Issuer         string        // "banking-iam"
-    Audience       []string      // ["banking-api"]
-    AccessTTL      time.Duration // 15 minutes
-    RefreshTTL     time.Duration // 7 days
-}
+```java
+// security/jwt/JwtTokenService.java
+@Service
+@RequiredArgsConstructor
+public class JwtTokenService {
 
-func (s *TokenService) GenerateAccessToken(user *User) (string, error) {
-    claims := AccessTokenClaims{
-        RegisteredClaims: jwt.RegisteredClaims{
-            Issuer:    s.config.Issuer,
-            Subject:   user.ID,
-            Audience:  s.config.Audience,
-            ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.config.AccessTTL)),
-            IssuedAt:  jwt.NewNumericDate(time.Now()),
-            ID:        uuid.New().String(),
-        },
-        Email:       user.Email,
-        Roles:       user.GetRoles(),
-        Permissions: user.GetPermissions(),
-        KYCLevel:    user.KYCLevel,
+    // Use RS256 (asymmetric): only IAM service holds the private key,
+    // all other services verify using the public key
+    private final RSAPrivateKey privateKey;
+    private final RSAPublicKey publicKey;
+
+    @Value("${app.jwt.issuer:banking-iam}")
+    private String issuer;
+
+    @Value("${app.jwt.access-ttl:PT15M}")
+    private Duration accessTtl;
+
+    public String generateAccessToken(User user) {
+        Instant now = Instant.now();
+        return JWT.create()
+                .withIssuer(issuer)
+                .withAudience("banking-api")
+                .withSubject(user.getId().toString())
+                .withJWTId(UUID.randomUUID().toString())
+                .withIssuedAt(now)
+                .withExpiresAt(now.plus(accessTtl))
+                .withClaim("email", user.getEmail())
+                .withClaim("roles", user.getRoleNames())
+                .withClaim("permissions", user.getPermissionNames())
+                .withClaim("kyc_level", user.getKycLevel().name())
+                .withClaim("2fa_verified", user.isTwoFactorVerified())
+                .sign(Algorithm.RSA256(publicKey, privateKey));
     }
-    
-    token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-    return token.SignedString(s.privateKey)
+
+    public DecodedJWT verifyToken(String token) {
+        return JWT.require(Algorithm.RSA256(publicKey, null))
+                .withIssuer(issuer)
+                .build()
+                .verify(token);
+    }
 }
 ```
 
@@ -186,86 +203,44 @@ WHERE r.name = 'user' AND p.name IN (
 
 ### Attribute-Based Access Control (ABAC)
 
-For fine-grained control:
+For fine-grained control, use Spring Security's `@PreAuthorize` with SpEL:
 
-```go
-// policy/policy.go
-type Policy struct {
-    Resource   string
-    Action     string
-    Conditions []Condition
-}
+```java
+// controller/TransactionController.java
+@RestController
+@RequestMapping("/v1/transfers")
+public class TransferController {
 
-type Condition struct {
-    Attribute string
-    Operator  string
-    Value     interface{}
-}
-
-func (e *PolicyEngine) Evaluate(ctx context.Context, req PolicyRequest) bool {
-    policies := e.getPolicies(req.Resource, req.Action)
-    
-    for _, policy := range policies {
-        if e.evaluatePolicy(ctx, policy, req) {
-            return true
-        }
+    @PostMapping
+    @PreAuthorize("hasPermission(#request, 'create')")
+    public ResponseEntity<TransferResponse> createTransfer(
+            @Valid @RequestBody TransferRequest request,
+            @AuthenticationPrincipal BankingUserDetails user) {
+        // Spring Security calls TransferPermissionEvaluator.hasPermission(...)
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(transferService.createTransfer(user.getUserId(), request));
     }
-    
-    return false
-}
 
-// Example: User can only transfer up to their daily limit
-var transferPolicy = Policy{
-    Resource: "transfers",
-    Action:   "create",
-    Conditions: []Condition{
-        {Attribute: "amount", Operator: "lte", Value: "${user.daily_limit}"},
-        {Attribute: "from_account.owner_id", Operator: "eq", Value: "${user.id}"},
-        {Attribute: "user.kyc_level", Operator: "in", Value: []string{"standard", "full"}},
-    },
-}
-```
-
-### Authorization Middleware
-
-```go
-// middleware/authorization.go
-func RequirePermission(permission string) gin.HandlerFunc {
-    return func(c *gin.Context) {
-        claims := GetClaims(c)
-        
-        if !hasPermission(claims.Permissions, permission) {
-            c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-                "error": "Insufficient permissions",
-                "code":  "FORBIDDEN",
-            })
-            return
-        }
-        
-        c.Next()
+    @GetMapping("/{id}")
+    @PreAuthorize("@ownershipGuard.isOwner(#id, authentication)")
+    public ResponseEntity<TransferResponse> getTransfer(@PathVariable UUID id) {
+        return ResponseEntity.ok(transferService.getTransfer(id));
     }
 }
 
-func RequireOwnership(resourceKey string) gin.HandlerFunc {
-    return func(c *gin.Context) {
-        claims := GetClaims(c)
-        resourceOwnerID := c.GetString(resourceKey + "_owner_id")
-        
-        // Allow if user owns the resource OR has 'any' permission
-        if claims.UserID != resourceOwnerID {
-            resource := strings.Split(resourceKey, ":")[0]
-            anyPermission := resource + ":read:any"
-            
-            if !hasPermission(claims.Permissions, anyPermission) {
-                c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-                    "error": "Access denied to this resource",
-                    "code":  "FORBIDDEN",
-                })
-                return
-            }
-        }
-        
-        c.Next()
+// security/OwnershipGuard.java
+@Component("ownershipGuard")
+@RequiredArgsConstructor
+public class OwnershipGuard {
+
+    private final TransactionRepository transactionRepository;
+
+    public boolean isOwner(UUID transactionId, Authentication auth) {
+        BankingUserDetails user = (BankingUserDetails) auth.getPrincipal();
+        return transactionRepository.findById(transactionId)
+                .map(t -> t.getUserId().equals(user.getUserId())
+                        || user.hasPermission("transactions:read:any"))
+                .orElse(false);
     }
 }
 ```
@@ -292,70 +267,53 @@ postgresql:
       encryption: aes-256-gcm
 ```
 
-```go
-// encryption/encryption.go
-package encryption
+```java
+// encryption/FieldEncryptor.java
+@Component
+public class FieldEncryptor {
 
-import (
-    "crypto/aes"
-    "crypto/cipher"
-    "crypto/rand"
-    "encoding/base64"
-)
+    private final SecretKey secretKey; // AES-256 (32 bytes) loaded from Vault
 
-type Encryptor struct {
-    key []byte // 32 bytes for AES-256
-}
+    public FieldEncryptor(@Value("${app.encryption.key}") String base64Key) {
+        byte[] keyBytes = Base64.getDecoder().decode(base64Key);
+        this.secretKey = new SecretKeySpec(keyBytes, "AES");
+    }
 
-func NewEncryptor(key []byte) *Encryptor {
-    return &Encryptor{key: key}
-}
+    public String encrypt(String plaintext) {
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            byte[] nonce = new byte[12]; // 96-bit nonce for GCM
+            new SecureRandom().nextBytes(nonce);
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey,
+                    new GCMParameterSpec(128, nonce)); // 128-bit auth tag
 
-func (e *Encryptor) Encrypt(plaintext string) (string, error) {
-    block, err := aes.NewCipher(e.key)
-    if err != nil {
-        return "", err
-    }
-    
-    gcm, err := cipher.NewGCM(block)
-    if err != nil {
-        return "", err
-    }
-    
-    nonce := make([]byte, gcm.NonceSize())
-    if _, err := rand.Read(nonce); err != nil {
-        return "", err
-    }
-    
-    ciphertext := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
-    return base64.StdEncoding.EncodeToString(ciphertext), nil
-}
+            byte[] ciphertext = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
 
-func (e *Encryptor) Decrypt(ciphertext string) (string, error) {
-    data, err := base64.StdEncoding.DecodeString(ciphertext)
-    if err != nil {
-        return "", err
+            // Prepend nonce to ciphertext for storage: [nonce | ciphertext]
+            byte[] combined = new byte[nonce.length + ciphertext.length];
+            System.arraycopy(nonce, 0, combined, 0, nonce.length);
+            System.arraycopy(ciphertext, 0, combined, nonce.length, ciphertext.length);
+
+            return Base64.getEncoder().encodeToString(combined);
+        } catch (GeneralSecurityException e) {
+            throw new EncryptionException("Encryption failed", e);
+        }
     }
-    
-    block, err := aes.NewCipher(e.key)
-    if err != nil {
-        return "", err
+
+    public String decrypt(String encrypted) {
+        try {
+            byte[] combined = Base64.getDecoder().decode(encrypted);
+            byte[] nonce = Arrays.copyOfRange(combined, 0, 12);
+            byte[] ciphertext = Arrays.copyOfRange(combined, 12, combined.length);
+
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(128, nonce));
+
+            return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
+        } catch (GeneralSecurityException e) {
+            throw new EncryptionException("Decryption failed", e);
+        }
     }
-    
-    gcm, err := cipher.NewGCM(block)
-    if err != nil {
-        return "", err
-    }
-    
-    nonceSize := gcm.NonceSize()
-    nonce, ciphertextBytes := data[:nonceSize], data[nonceSize:]
-    
-    plaintext, err := gcm.Open(nil, nonce, ciphertextBytes, nil)
-    if err != nil {
-        return "", err
-    }
-    
-    return string(plaintext), nil
 }
 ```
 
@@ -375,32 +333,25 @@ tls:
   ca_file: /etc/certs/ca.crt
 ```
 
-```go
-// Internal gRPC with mTLS
-func NewGRPCServer() (*grpc.Server, error) {
-    cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-    if err != nil {
-        return nil, err
-    }
-    
-    certPool := x509.NewCertPool()
-    ca, err := ioutil.ReadFile(caFile)
-    if err != nil {
-        return nil, err
-    }
-    certPool.AppendCertsFromPEM(ca)
-    
-    tlsConfig := &tls.Config{
-        Certificates: []tls.Certificate{cert},
-        ClientCAs:    certPool,
-        ClientAuth:   tls.RequireAndVerifyClientCert,
-        MinVersion:   tls.VersionTLS13,
-    }
-    
-    return grpc.NewServer(
-        grpc.Creds(credentials.NewTLS(tlsConfig)),
-    ), nil
-}
+```yaml
+# application.yml — mTLS for gRPC (grpc-spring-boot-starter)
+grpc:
+  server:
+    port: 9001
+    security:
+      enabled: true
+      certificate-chain: classpath:certs/server.crt
+      private-key: classpath:certs/server.key
+      trust-cert-collection: classpath:certs/ca.crt
+      client-auth: REQUIRE   # RequireAndVerifyClientCert
+  client:
+    ledger-service:
+      address: static://ledger-service:9003
+      negotiation-type: TLS
+      security:
+        certificate-chain: classpath:certs/client.crt
+        private-key: classpath:certs/client.key
+        trust-cert-collection: classpath:certs/ca.crt
 ```
 
 ---
@@ -409,53 +360,38 @@ func NewGRPCServer() (*grpc.Server, error) {
 
 ### Using HashiCorp Vault
 
-```go
-// secrets/vault.go
-package secrets
+Spring Cloud Vault integrates with Vault natively — no manual HTTP calls needed:
 
-import (
-    vault "github.com/hashicorp/vault/api"
-)
+```xml
+<!-- pom.xml -->
+<dependency>
+    <groupId>org.springframework.cloud</groupId>
+    <artifactId>spring-cloud-starter-vault-config</artifactId>
+</dependency>
+```
 
-type VaultClient struct {
-    client *vault.Client
-}
-
-func NewVaultClient(address, token string) (*VaultClient, error) {
-    config := vault.DefaultConfig()
-    config.Address = address
-    
-    client, err := vault.NewClient(config)
-    if err != nil {
-        return nil, err
-    }
-    
-    client.SetToken(token)
-    
-    return &VaultClient{client: client}, nil
-}
-
-func (v *VaultClient) GetDatabaseCredentials(path string) (*DBCredentials, error) {
-    secret, err := v.client.Logical().Read(path)
-    if err != nil {
-        return nil, err
-    }
-    
-    return &DBCredentials{
-        Username: secret.Data["username"].(string),
-        Password: secret.Data["password"].(string),
-    }, nil
-}
-
-func (v *VaultClient) GetEncryptionKey(path string) ([]byte, error) {
-    secret, err := v.client.Logical().Read(path)
-    if err != nil {
-        return nil, err
-    }
-    
-    keyBase64 := secret.Data["key"].(string)
-    return base64.StdEncoding.DecodeString(keyBase64)
-}
+```yaml
+# application.yml
+spring:
+  cloud:
+    vault:
+      host: vault.internal
+      port: 8200
+      scheme: https
+      authentication: KUBERNETES   # Uses K8s service account token
+      kubernetes:
+        role: iam-service
+      kv:
+        enabled: true
+        backend: secret
+        default-context: iam-service
+  # Vault secrets are injected as Spring properties automatically:
+  # secret/iam-service → app.jwt.private-key, app.encryption.key, etc.
+  datasource:
+    # spring-cloud-vault also handles DB credential rotation:
+    url: jdbc:postgresql://postgres:5432/iam_db
+    username: ${spring.datasource.username}  # Rotated by Vault dynamic secrets
+    password: ${spring.datasource.password}
 ```
 
 ### Kubernetes Secrets (with External Secrets Operator)
@@ -494,75 +430,71 @@ spec:
 
 ### Request Validation
 
-```go
-// validation/validators.go
-package validation
+Jakarta Validation (Bean Validation) with custom constraint validators:
 
-import (
-    "regexp"
-    "github.com/go-playground/validator/v10"
-)
-
-var validate *validator.Validate
-
-func init() {
-    validate = validator.New()
-    
-    // Custom validators
-    validate.RegisterValidation("account_number", validateAccountNumber)
-    validate.RegisterValidation("routing_number", validateRoutingNumber)
-    validate.RegisterValidation("safe_string", validateSafeString)
-    validate.RegisterValidation("no_sql_injection", validateNoSQLInjection)
+```java
+// validation/AbaRoutingNumber.java
+@Target({ElementType.FIELD})
+@Retention(RetentionPolicy.RUNTIME)
+@Constraint(validatedBy = AbaRoutingNumberValidator.class)
+public @interface AbaRoutingNumber {
+    String message() default "Invalid ABA routing number";
+    Class<?>[] groups() default {};
+    Class<? extends Payload>[] payload() default {};
 }
 
-func validateAccountNumber(fl validator.FieldLevel) bool {
-    an := fl.Field().String()
-    matched, _ := regexp.MatchString(`^[0-9]{8,17}$`, an)
-    return matched
-}
+// validation/AbaRoutingNumberValidator.java
+public class AbaRoutingNumberValidator
+        implements ConstraintValidator<AbaRoutingNumber, String> {
 
-func validateRoutingNumber(fl validator.FieldLevel) bool {
-    rn := fl.Field().String()
-    if len(rn) != 9 {
-        return false
-    }
-    // ABA routing number checksum validation
-    return validateABAChecksum(rn)
-}
-
-func validateSafeString(fl validator.FieldLevel) bool {
-    s := fl.Field().String()
-    // Block common injection patterns
-    dangerous := []string{"<script", "javascript:", "onerror", "onclick"}
-    for _, d := range dangerous {
-        if strings.Contains(strings.ToLower(s), d) {
-            return false
+    @Override
+    public boolean isValid(String value, ConstraintValidatorContext context) {
+        if (value == null || value.length() != 9 || !value.matches("\\d{9}")) {
+            return false;
         }
+        // ABA checksum: 3*d1 + 7*d2 + d3 + 3*d4 + 7*d5 + d6 + 3*d7 + 7*d8 + d9 must be multiple of 10
+        int[] weights = {3, 7, 1, 3, 7, 1, 3, 7, 1};
+        int sum = 0;
+        for (int i = 0; i < 9; i++) {
+            sum += weights[i] * (value.charAt(i) - '0');
+        }
+        return sum % 10 == 0;
     }
-    return true
 }
 
-// Example usage
-type TransferRequest struct {
-    FromAccountID string `json:"from_account_id" validate:"required,uuid"`
-    ToAccountID   string `json:"to_account_id" validate:"required,uuid"`
-    Amount        string `json:"amount" validate:"required,numeric,gt=0"`
-    Description   string `json:"description" validate:"max=200,safe_string"`
+// dto/request/TransferRequest.java
+@Data
+public class TransferRequest {
+    @NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}")
+    private String fromAccountId;
+
+    @NotBlank @Pattern(regexp = "[0-9a-fA-F-]{36}")
+    private String toAccountId;
+
+    @NotNull @DecimalMin("0.01") @Digits(integer = 15, fraction = 2)
+    private BigDecimal amount;
+
+    @Size(max = 200)
+    @Pattern(regexp = "^[^<>\"';&]*$", message = "Description contains invalid characters")
+    private String description;
 }
 ```
 
 ### SQL Injection Prevention
 
-```go
-// NEVER do this:
-query := fmt.Sprintf("SELECT * FROM users WHERE email = '%s'", email) // VULNERABLE!
+Spring Data JPA / Hibernate parameterizes all queries automatically — raw string interpolation is impossible through the ORM:
 
-// ALWAYS use parameterized queries:
-query := "SELECT * FROM users WHERE email = $1"
-row := db.QueryRow(query, email)
+```java
+// SAFE — Spring Data JPA uses parameterized queries automatically
+Optional<User> findByEmail(String email);
 
-// Or use an ORM like sqlc:
-user, err := queries.GetUserByEmail(ctx, email)
+// SAFE — explicit JPQL with named parameters
+@Query("SELECT u FROM User u WHERE u.email = :email AND u.status = :status")
+Optional<User> findActiveByEmail(@Param("email") String email,
+                                 @Param("status") UserStatus status);
+
+// NEVER bypass the ORM with raw string concatenation:
+// entityManager.createNativeQuery("SELECT * FROM users WHERE email = '" + email + "'") ← VULNERABLE
 ```
 
 ---
@@ -571,92 +503,65 @@ user, err := queries.GetUserByEmail(ctx, email)
 
 ### Implementation
 
-```go
-// ratelimit/ratelimit.go
-package ratelimit
+Sliding window rate limiter using Redis sorted sets:
 
-import (
-    "context"
-    "time"
-    
-    "github.com/redis/go-redis/v9"
-)
+```java
+// filter/RateLimitFilter.java
+@Component
+@Order(2)
+@RequiredArgsConstructor
+@Slf4j
+public class RateLimitFilter extends OncePerRequestFilter {
 
-type RateLimiter struct {
-    redis  *redis.Client
-    config Config
-}
+    private final StringRedisTemplate redisTemplate;
+    private final RateLimitConfig config;
 
-type Config struct {
-    // Per-user limits
-    UserRequestsPerMinute int
-    UserTransfersPerDay   int
-    
-    // Per-IP limits (for unauthenticated)
-    IPRequestsPerMinute int
-    
-    // Per-endpoint limits
-    LoginAttemptsPerMinute int
-    PasswordResetPerHour   int
-}
+    @Override
+    protected void doFilterInternal(HttpServletRequest request,
+                                    HttpServletResponse response,
+                                    FilterChain chain) throws ServletException, IOException {
 
-func (r *RateLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
-    now := time.Now().Unix()
-    windowStart := now - int64(window.Seconds())
-    
-    pipe := r.redis.Pipeline()
-    
-    // Remove old entries
-    pipe.ZRemRangeByScore(ctx, key, "0", fmt.Sprintf("%d", windowStart))
-    
-    // Count current
-    countCmd := pipe.ZCard(ctx, key)
-    
-    // Add current request
-    pipe.ZAdd(ctx, key, redis.Z{Score: float64(now), Member: now})
-    
-    // Set expiry
-    pipe.Expire(ctx, key, window)
-    
-    _, err := pipe.Exec(ctx)
-    if err != nil {
-        return false, err
-    }
-    
-    return countCmd.Val() < int64(limit), nil
-}
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        String key;
+        int limit;
 
-// Middleware
-func RateLimitMiddleware(limiter *RateLimiter) gin.HandlerFunc {
-    return func(c *gin.Context) {
-        var key string
-        var limit int
-        
-        claims, ok := GetClaims(c)
-        if ok {
-            key = "ratelimit:user:" + claims.UserID
-            limit = limiter.config.UserRequestsPerMinute
+        if (auth != null && auth.isAuthenticated() &&
+                auth.getPrincipal() instanceof BankingUserDetails user) {
+            key = "ratelimit:user:" + user.getUserId();
+            limit = config.getUserRequestsPerMinute();
         } else {
-            key = "ratelimit:ip:" + c.ClientIP()
-            limit = limiter.config.IPRequestsPerMinute
+            key = "ratelimit:ip:" + request.getRemoteAddr();
+            limit = config.getIpRequestsPerMinute();
         }
-        
-        allowed, err := limiter.Allow(c.Request.Context(), key, limit, time.Minute)
-        if err != nil {
-            c.AbortWithStatusJSON(500, gin.H{"error": "Rate limit check failed"})
-            return
+
+        if (!allow(key, limit, Duration.ofMinutes(1))) {
+            response.setHeader("Retry-After", "60");
+            response.sendError(HttpStatus.TOO_MANY_REQUESTS.value(),
+                    "Too many requests — rate limit exceeded");
+            return;
         }
-        
-        if !allowed {
-            c.Header("Retry-After", "60")
-            c.AbortWithStatusJSON(429, gin.H{
-                "error": "Too many requests",
-                "code":  "RATE_LIMIT_EXCEEDED",
-            })
-            return
-        }
-        
-        c.Next()
+
+        chain.doFilter(request, response);
+    }
+
+    private boolean allow(String key, int limit, Duration window) {
+        long now = Instant.now().toEpochMilli();
+        long windowStart = now - window.toMillis();
+
+        // Sliding window using sorted set: score = timestamp, member = unique request ID
+        redisTemplate.execute(new SessionCallback<>() {
+            @Override
+            public Object execute(RedisOperations ops) {
+                ops.multi();
+                ops.opsForZSet().removeRangeByScore(key, 0, windowStart);
+                ops.opsForZSet().add(key, UUID.randomUUID().toString(), now);
+                ops.expire(key, window);
+                return ops.exec();
+            }
+        });
+
+        Long count = redisTemplate.opsForZSet().count(key, windowStart, now);
+        return count == null || count <= limit;
     }
 }
 ```
@@ -675,33 +580,33 @@ func RateLimitMiddleware(limiter *RateLimiter) gin.HandlerFunc {
 
 ## Security Headers
 
-```go
-// middleware/security_headers.go
-func SecurityHeaders() gin.HandlerFunc {
-    return func(c *gin.Context) {
-        // Prevent clickjacking
-        c.Header("X-Frame-Options", "DENY")
-        
-        // XSS Protection
-        c.Header("X-Content-Type-Options", "nosniff")
-        c.Header("X-XSS-Protection", "1; mode=block")
-        
-        // Content Security Policy
-        c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'")
-        
-        // HSTS
-        c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        
-        // Prevent MIME sniffing
-        c.Header("X-Content-Type-Options", "nosniff")
-        
-        // Referrer Policy
-        c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
-        
-        // Permissions Policy
-        c.Header("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
-        
-        c.Next()
+Configure security headers in Spring Security's `HttpSecurity`:
+
+```java
+// config/SecurityConfig.java
+@Configuration
+@EnableWebSecurity
+public class SecurityConfig {
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+        http
+            .headers(headers -> headers
+                .frameOptions(HeadersConfigurer.FrameOptionsConfig::deny)
+                .xssProtection(xss -> xss
+                    .headerValue(XXssProtectionHeaderWriter.HeaderValue.ENABLED_MODE_BLOCK))
+                .contentTypeOptions(Customizer.withDefaults())
+                .httpStrictTransportSecurity(hsts -> hsts
+                    .maxAgeInSeconds(31_536_000)
+                    .includeSubDomains(true))
+                .contentSecurityPolicy(csp -> csp
+                    .policyDirectives("default-src 'self'; script-src 'self'"))
+                .referrerPolicy(referrer -> referrer
+                    .policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN))
+                .permissionsPolicy(permissions -> permissions
+                    .policy("geolocation=(), camera=(), microphone=()"))
+            );
+        return http.build();
     }
 }
 ```
@@ -714,52 +619,86 @@ For card data handling:
 
 ### 1. Never Store Full Card Numbers
 
-```go
-// Store only:
-// - Token from payment provider (Stripe, etc.)
-// - Last 4 digits
-// - Card type
+```java
+// domain/entity/StoredCard.java — store only the token, never raw PAN
+@Entity
+@Table(name = "stored_cards")
+@Getter
+@Setter
+@NoArgsConstructor
+public class StoredCard {
 
-type StoredCard struct {
-    Token       string `json:"token"`       // Stripe token
-    LastFour    string `json:"last_four"`   // "4242"
-    Brand       string `json:"brand"`       // "visa"
-    ExpiryMonth int    `json:"exp_month"`
-    ExpiryYear  int    `json:"exp_year"`
+    @Id @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(nullable = false)
+    private String providerToken;   // Stripe/Adyen token — never the actual PAN
+
+    @Column(length = 4, nullable = false)
+    private String lastFour;        // "4242"
+
+    @Column(length = 20)
+    private String brand;           // "visa", "mastercard"
+
+    @Column(name = "exp_month")
+    private Integer expiryMonth;
+
+    @Column(name = "exp_year")
+    private Integer expiryYear;
 }
 ```
 
 ### 2. Use Payment Tokenization
 
-```go
-// Direct card collection goes through Stripe.js (client-side)
-// Server only receives tokens
+```java
+// service/CardPaymentService.java
+// Card data is collected client-side via Stripe.js / Adyen SDK.
+// Server receives only a short-lived token — the raw PAN never reaches our backend.
 
-func (s *PaymentService) ProcessCardPayment(req PaymentRequest) (*Payment, error) {
-    // req.CardToken is from Stripe.js - we never see the actual card number
-    charge, err := s.stripeClient.Charges.New(&stripe.ChargeParams{
-        Amount:   stripe.Int64(req.Amount),
-        Currency: stripe.String("usd"),
-        Source:   &stripe.SourceParams{Token: stripe.String(req.CardToken)},
-    })
-    // ...
+@Service
+@RequiredArgsConstructor
+public class CardPaymentService {
+
+    private final Stripe stripe;
+
+    public PaymentResult processCardPayment(CardPaymentRequest request) {
+        // request.getCardToken() is from Stripe.js — we never see the actual card number
+        ChargeCreateParams params = ChargeCreateParams.builder()
+                .setAmount(request.getAmountInCents())
+                .setCurrency("usd")
+                .setSource(request.getCardToken())
+                .build();
+
+        Charge charge = Charge.create(params);
+        return PaymentResult.fromStripeCharge(charge);
+    }
 }
 ```
 
 ### 3. Log Access to Card Data
 
-```go
-func (s *PaymentService) GetCardDetails(cardID string, accessorID string) (*Card, error) {
-    // Log every access
-    s.auditLogger.Log(AuditEvent{
-        EventType:   "card_data_access",
-        AccessorID:  accessorID,
-        ResourceID:  cardID,
-        AccessTime:  time.Now(),
-        AccessReason: "customer_support_request",
-    })
-    
-    return s.cardRepo.Get(cardID)
+```java
+// service/CardManagementService.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class CardManagementService {
+
+    private final StoredCardRepository cardRepository;
+    private final AuditEventProducer auditProducer;
+
+    public StoredCard getCardDetails(UUID cardId, UUID accessorId, String accessReason) {
+        // Log every access to card data — required by PCI-DSS
+        auditProducer.publish(AuditEvent.builder()
+                .eventType("card_data_access")
+                .resourceId(cardId.toString())
+                .actorId(accessorId.toString())
+                .metadata(Map.of("reason", accessReason))
+                .build());
+
+        return cardRepository.findById(cardId)
+                .orElseThrow(() -> new CardNotFoundException(cardId));
+    }
 }
 ```
 

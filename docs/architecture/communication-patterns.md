@@ -175,7 +175,9 @@ syntax = "proto3";
 
 package ledger.v1;
 
-option go_package = "github.com/yourbank/banking/gen/ledger/v1";
+option java_package = "com.yourbank.ledger.grpc";
+option java_outer_classname = "LedgerProto";
+option java_multiple_files = true;
 
 import "google/protobuf/timestamp.proto";
 
@@ -256,60 +258,60 @@ enum TransactionStatus {
 
 ### gRPC Error Handling
 
-```go
-// Standard gRPC status codes
-import "google.golang.org/grpc/codes"
-import "google.golang.org/grpc/status"
-
-// Example error returns
-return nil, status.Error(codes.NotFound, "account not found")
-return nil, status.Error(codes.InvalidArgument, "amount must be positive")
-return nil, status.Error(codes.FailedPrecondition, "insufficient funds")
-return nil, status.Error(codes.AlreadyExists, "duplicate idempotency key")
-return nil, status.Error(codes.Unavailable, "ledger service unavailable")
+```java
+// Standard gRPC status codes (io.grpc.Status)
+throw Status.NOT_FOUND
+    .withDescription("account not found").asRuntimeException();
+throw Status.INVALID_ARGUMENT
+    .withDescription("amount must be positive").asRuntimeException();
+throw Status.FAILED_PRECONDITION
+    .withDescription("insufficient funds").asRuntimeException();
+throw Status.ALREADY_EXISTS
+    .withDescription("duplicate idempotency key").asRuntimeException();
+throw Status.UNAVAILABLE
+    .withDescription("ledger service unavailable").asRuntimeException();
 ```
 
 ### gRPC Interceptors
 
-```go
-// Server-side interceptors
-func UnaryServerInterceptor() grpc.UnaryServerInterceptor {
-    return func(
-        ctx context.Context,
-        req interface{},
-        info *grpc.UnaryServerInfo,
-        handler grpc.UnaryHandler,
-    ) (interface{}, error) {
-        // 1. Extract request ID
-        requestID := extractRequestID(ctx)
-        
-        // 2. Add to context
-        ctx = context.WithValue(ctx, "request_id", requestID)
-        
-        // 3. Start tracing span
-        span, ctx := opentracing.StartSpanFromContext(ctx, info.FullMethod)
-        defer span.Finish()
-        
-        // 4. Log request
-        log.Info("gRPC request", 
-            "method", info.FullMethod,
-            "request_id", requestID)
-        
-        // 5. Call handler
-        start := time.Now()
-        resp, err := handler(ctx, req)
-        duration := time.Since(start)
-        
-        // 6. Record metrics
-        recordMetrics(info.FullMethod, duration, err)
-        
-        // 7. Log response
-        log.Info("gRPC response",
-            "method", info.FullMethod,
-            "duration_ms", duration.Milliseconds(),
-            "error", err)
-        
-        return resp, err
+```java
+// grpc/interceptor/LoggingInterceptor.java
+@GrpcGlobalServerInterceptor
+@RequiredArgsConstructor
+@Slf4j
+public class LoggingInterceptor implements ServerInterceptor {
+
+    private final MeterRegistry meterRegistry;
+
+    @Override
+    public <Req, Resp> ServerCall.Listener<Req> interceptCall(
+            ServerCall<Req, Resp> call,
+            Metadata headers,
+            ServerCallHandler<Req, Resp> next) {
+
+        String method = call.getMethodDescriptor().getFullMethodName();
+        String requestId = Optional.ofNullable(headers.get(
+                Metadata.Key.of("x-request-id", Metadata.ASCII_STRING_MARSHALLER)
+        )).orElse(UUID.randomUUID().toString());
+
+        long startTime = System.currentTimeMillis();
+        log.info("gRPC request method={} requestId={}", method, requestId);
+
+        return new ForwardingServerCallListener.SimpleForwardingServerCallListener<>(
+                next.startCall(new ForwardingServerCall.SimpleForwardingServerCall<>(call) {
+                    @Override
+                    public void close(Status status, Metadata trailers) {
+                        long duration = System.currentTimeMillis() - startTime;
+                        log.info("gRPC response method={} status={} durationMs={}",
+                                method, status.getCode(), duration);
+                        meterRegistry.timer("grpc.server.requests",
+                                "method", method,
+                                "status", status.getCode().name())
+                                .record(duration, TimeUnit.MILLISECONDS);
+                        super.close(status, trailers);
+                    }
+                }, headers)) {
+        };
     }
 }
 ```
@@ -427,69 +429,78 @@ spec:
 
 ### 1. Always Use Idempotency Keys
 
-```go
+```java
 // Every mutating operation should accept an idempotency key
-type TransferRequest struct {
-    IdempotencyKey string `json:"idempotency_key" validate:"required,uuid"`
-    FromAccountID  string `json:"from_account_id" validate:"required"`
-    ToAccountID    string `json:"to_account_id" validate:"required"`
-    Amount         int64  `json:"amount" validate:"required,gt=0"`
+@Data
+public class TransferRequest {
+    @NotBlank
+    private String idempotencyKey;
+
+    @NotBlank
+    private String fromAccountId;
+
+    @NotBlank
+    private String toAccountId;
+
+    @NotNull @Positive
+    private BigDecimal amount;
 }
 ```
 
 ### 2. Propagate Trace Context
 
-```go
-// Always propagate tracing headers
-func (c *Client) CallLedger(ctx context.Context, req *pb.GetBalanceRequest) (*pb.GetBalanceResponse, error) {
-    // Inject trace context into outgoing request
-    md := metadata.New(map[string]string{})
-    opentracing.GlobalTracer().Inject(
-        opentracing.SpanFromContext(ctx).Context(),
-        opentracing.HTTPHeaders,
-        opentracing.HTTPHeadersCarrier(md),
-    )
-    ctx = metadata.NewOutgoingContext(ctx, md)
-    
-    return c.ledgerClient.GetBalance(ctx, req)
+```java
+// grpc/client/LedgerGrpcClient.java — trace headers propagate automatically
+// via OpenTelemetry's GrpcTelemetry instrumentation configured in GrpcConfig
+
+@GrpcClient("ledger-service")
+private LedgerServiceGrpc.LedgerServiceBlockingStub ledgerStub;
+
+public GetBalanceResponse getBalance(String accountId) {
+    return ledgerStub.getBalance(
+        GetBalanceRequest.newBuilder()
+            .setAccountId(accountId)
+            .build()
+    );
 }
 ```
 
 ### 3. Use Deadlines
 
-```go
-// Always set deadlines on outgoing calls
-ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-defer cancel()
-
-resp, err := client.GetBalance(ctx, req)
-if err != nil {
-    if status.Code(err) == codes.DeadlineExceeded {
-        // Handle timeout
+```java
+// Always set deadlines on outgoing gRPC calls
+try {
+    GetBalanceResponse response = ledgerStub
+        .withDeadlineAfter(5, TimeUnit.SECONDS)
+        .getBalance(request);
+} catch (StatusRuntimeException e) {
+    if (e.getStatus().getCode() == Status.Code.DEADLINE_EXCEEDED) {
+        throw new ServiceTimeoutException("Ledger service timed out");
     }
+    throw e;
 }
 ```
 
 ### 4. Graceful Degradation
 
-```go
+```java
 // Provide fallback when dependencies fail
-func (s *Service) GetAccountWithBalance(ctx context.Context, accountID string) (*Account, error) {
-    account, err := s.accountService.GetAccount(ctx, accountID)
-    if err != nil {
-        return nil, err
-    }
-    
+@Transactional(readOnly = true)
+public AccountWithBalanceResponse getAccountWithBalance(UUID accountId) {
+    Account account = accountRepository.findById(accountId)
+        .orElseThrow(() -> new AccountNotFoundException(accountId));
+
     // Try to get balance, but don't fail if ledger is down
-    balance, err := s.ledgerService.GetBalance(ctx, accountID)
-    if err != nil {
-        log.Warn("Failed to get balance, using cached", "error", err)
-        balance = s.cache.GetCachedBalance(accountID)
-        account.BalanceStale = true
+    Balance balance;
+    try {
+        balance = ledgerClient.getBalance(accountId);
+    } catch (Exception e) {
+        log.warn("Failed to get balance from ledger, using cached value: {}", e.getMessage());
+        balance = balanceCache.getOrDefault(accountId, Balance.zero());
+        return AccountWithBalanceResponse.from(account, balance, true); // stale=true
     }
-    
-    account.Balance = balance
-    return account, nil
+
+    return AccountWithBalanceResponse.from(account, balance, false);
 }
 ```
 

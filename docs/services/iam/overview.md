@@ -995,356 +995,391 @@ public class SecurityConfig {
 
 ---
 
-## Folder Structure (Spring Boot - Kotlin)
+## Folder Structure (Spring Boot - Java)
 
 ```
 iam-service/
 ├── src/
 │   ├── main/
-│   │   ├── kotlin/
+│   │   ├── java/
 │   │   │   └── com/yourbank/iam/
-│   │   │       ├── IamServiceApplication.kt    # Main entry point
+│   │   │       ├── IamServiceApplication.java   # Main entry point
 │   │   │       ├── config/
-│   │   │       │   ├── SecurityConfig.kt       # Spring Security config
-│   │   │       │   ├── JwtConfig.kt            # JWT configuration
-│   │   │       │   ├── RedisConfig.kt          # Redis configuration
-│   │   │       │   └── KafkaConfig.kt          # Kafka producer config
+│   │   │       │   ├── SecurityConfig.java      # Spring Security config
+│   │   │       │   ├── JwtConfig.java           # JWT configuration
+│   │   │       │   ├── RedisConfig.java         # Redis configuration
+│   │   │       │   └── KafkaConfig.java         # Kafka producer config
 │   │   │       ├── domain/
 │   │   │       │   ├── entity/
-│   │   │       │   │   ├── User.kt
-│   │   │       │   │   ├── Role.kt
-│   │   │       │   │   ├── Permission.kt
-│   │   │       │   │   ├── RefreshToken.kt
-│   │   │       │   │   ├── TwoFactorAuth.kt
-│   │   │       │   │   └── UserSession.kt
-│   │   │       │   ├── enum/
-│   │   │       │   │   ├── UserStatus.kt
-│   │   │       │   │   └── KycStatus.kt
-│   │   │       │   └── event/
-│   │   │       │       ├── UserCreatedEvent.kt
-│   │   │       │       └── UserLoginEvent.kt
+│   │   │       │   │   ├── User.java
+│   │   │       │   │   ├── Role.java
+│   │   │       │   │   ├── Permission.java
+│   │   │       │   │   ├── RefreshToken.java
+│   │   │       │   │   ├── TwoFactorAuth.java
+│   │   │       │   │   └── UserSession.java
+│   │   │       │   └── enums/
+│   │   │       │       ├── UserStatus.java
+│   │   │       │       └── KycStatus.java
 │   │   │       ├── repository/
-│   │   │       │   ├── UserRepository.kt
-│   │   │       │   ├── RoleRepository.kt
-│   │   │       │   ├── RefreshTokenRepository.kt
-│   │   │       │   └── SessionRepository.kt
+│   │   │       │   ├── UserRepository.java
+│   │   │       │   ├── RoleRepository.java
+│   │   │       │   ├── RefreshTokenRepository.java
+│   │   │       │   └── SessionRepository.java
 │   │   │       ├── service/
-│   │   │       │   ├── AuthService.kt
-│   │   │       │   ├── UserService.kt
-│   │   │       │   ├── TokenService.kt
-│   │   │       │   ├── TwoFactorService.kt
-│   │   │       │   └── SessionService.kt
+│   │   │       │   ├── AuthService.java
+│   │   │       │   ├── UserService.java
+│   │   │       │   ├── TokenService.java
+│   │   │       │   ├── TwoFactorService.java
+│   │   │       │   └── SessionService.java
 │   │   │       ├── controller/
-│   │   │       │   ├── AuthController.kt
-│   │   │       │   ├── UserController.kt
-│   │   │       │   └── SessionController.kt
+│   │   │       │   ├── AuthController.java
+│   │   │       │   ├── UserController.java
+│   │   │       │   └── SessionController.java
 │   │   │       ├── grpc/
-│   │   │       │   └── IamGrpcService.kt       # gRPC service impl
+│   │   │       │   └── IamGrpcService.java      # gRPC service impl
 │   │   │       ├── dto/
 │   │   │       │   ├── request/
-│   │   │       │   │   ├── LoginRequest.kt
-│   │   │       │   │   ├── RegisterRequest.kt
-│   │   │       │   │   └── ChangePasswordRequest.kt
+│   │   │       │   │   ├── LoginRequest.java
+│   │   │       │   │   ├── RegisterRequest.java
+│   │   │       │   │   └── ChangePasswordRequest.java
 │   │   │       │   └── response/
-│   │   │       │       ├── AuthResponse.kt
-│   │   │       │       └── UserResponse.kt
+│   │   │       │       ├── AuthResponse.java
+│   │   │       │       └── UserResponse.java
 │   │   │       ├── exception/
-│   │   │       │   ├── AuthException.kt
-│   │   │       │   ├── UserNotFoundException.kt
-│   │   │       │   └── GlobalExceptionHandler.kt
+│   │   │       │   ├── AuthException.java
+│   │   │       │   ├── UserNotFoundException.java
+│   │   │       │   └── GlobalExceptionHandler.java
 │   │   │       ├── security/
-│   │   │       │   ├── JwtTokenProvider.kt
-│   │   │       │   ├── JwtAuthenticationFilter.kt
-│   │   │       │   └── CustomUserDetailsService.kt
+│   │   │       │   ├── JwtTokenProvider.java
+│   │   │       │   ├── JwtAuthenticationFilter.java
+│   │   │       │   └── CustomUserDetailsService.java
 │   │   │       ├── kafka/
-│   │   │       │   └── UserEventProducer.kt
+│   │   │       │   └── UserEventProducer.java
 │   │   │       └── util/
-│   │   │           ├── PasswordValidator.kt
-│   │   │           └── TotpUtil.kt
+│   │   │           ├── PasswordValidator.java
+│   │   │           └── TotpUtil.java
 │   │   ├── proto/
 │   │   │   └── iam/v1/iam.proto
 │   │   └── resources/
 │   │       ├── application.yml
 │   │       ├── application-dev.yml
 │   │       ├── application-prod.yml
-│   │       └── db/
-│   │           └── migration/
-│   │               ├── V1__create_users_table.sql
-│   │               ├── V2__create_roles_table.sql
-│   │               └── V3__create_tokens_table.sql
+│   │       └── db/migration/
+│   │           ├── V1__create_users_table.sql
+│   │           ├── V2__create_roles_table.sql
+│   │           └── V3__create_tokens_table.sql
 │   └── test/
-│       └── kotlin/
+│       └── java/
 │           └── com/yourbank/iam/
 │               ├── service/
-│               │   ├── AuthServiceTest.kt
-│               │   └── UserServiceTest.kt
+│               │   ├── AuthServiceTest.java
+│               │   └── UserServiceTest.java
 │               ├── controller/
-│               │   └── AuthControllerTest.kt
+│               │   └── AuthControllerTest.java
 │               └── integration/
-│                   └── AuthIntegrationTest.kt
-├── build.gradle.kts
-├── settings.gradle.kts
+│                   └── AuthIntegrationTest.java
+├── pom.xml
 ├── Dockerfile
-├── docker-compose.yml
 └── README.md
 ```
 
 ### Example: Main Application
 
-```kotlin
-// IamServiceApplication.kt
+```java
+// IamServiceApplication.java
+package com.yourbank.iam;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.cache.annotation.EnableCaching;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
 @SpringBootApplication
 @EnableCaching
 @EnableScheduling
-class IamServiceApplication
-
-fun main(args: Array<String>) {
-    runApplication<IamServiceApplication>(*args)
+public class IamServiceApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(IamServiceApplication.class, args);
+    }
 }
 ```
 
 ### Example: User Entity
 
-```kotlin
-// domain/entity/User.kt
+```java
+// domain/entity/User.java
+package com.yourbank.iam.domain.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+import java.time.Instant;
+import java.util.*;
+
 @Entity
 @Table(name = "users")
-data class User(
+@Getter @Setter
+@NoArgsConstructor
+public class User {
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
-    val id: UUID? = null,
-    
+    private UUID id;
+
     @Column(unique = true, nullable = false)
-    val email: String,
-    
+    private String email;
+
     @Column(name = "email_verified")
-    var emailVerified: Boolean = false,
-    
+    private boolean emailVerified = false;
+
     @Column(name = "phone_number")
-    var phoneNumber: String? = null,
-    
+    private String phoneNumber;
+
     @Column(name = "password_hash", nullable = false)
-    var passwordHash: String,
-    
+    private String passwordHash;
+
     @Column(name = "first_name", nullable = false)
-    var firstName: String,
-    
+    private String firstName;
+
     @Column(name = "last_name", nullable = false)
-    var lastName: String,
-    
+    private String lastName;
+
     @Enumerated(EnumType.STRING)
-    var status: UserStatus = UserStatus.PENDING_VERIFICATION,
-    
+    private UserStatus status = UserStatus.PENDING_VERIFICATION;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "kyc_status")
-    var kycStatus: KycStatus = KycStatus.NONE,
-    
+    private KycStatus kycStatus = KycStatus.NONE;
+
     @Column(name = "failed_login_attempts")
-    var failedLoginAttempts: Int = 0,
-    
+    private int failedLoginAttempts = 0;
+
     @Column(name = "locked_until")
-    var lockedUntil: Instant? = null,
-    
+    private Instant lockedUntil;
+
     @Column(name = "last_login_at")
-    var lastLoginAt: Instant? = null,
-    
+    private Instant lastLoginAt;
+
     @ManyToMany(fetch = FetchType.EAGER)
     @JoinTable(
         name = "user_roles",
-        joinColumns = [JoinColumn(name = "user_id")],
-        inverseJoinColumns = [JoinColumn(name = "role_id")]
+        joinColumns = @JoinColumn(name = "user_id"),
+        inverseJoinColumns = @JoinColumn(name = "role_id")
     )
-    var roles: MutableSet<Role> = mutableSetOf(),
-    
+    private Set<Role> roles = new HashSet<>();
+
     @Column(name = "created_at")
-    val createdAt: Instant = Instant.now(),
-    
+    private Instant createdAt = Instant.now();
+
     @Column(name = "updated_at")
-    var updatedAt: Instant = Instant.now()
-)
+    private Instant updatedAt = Instant.now();
 
-enum class UserStatus {
-    PENDING_VERIFICATION, ACTIVE, SUSPENDED, CLOSED
-}
+    @PreUpdate
+    void onUpdate() { this.updatedAt = Instant.now(); }
 
-enum class KycStatus {
-    NONE, PENDING, VERIFIED, REJECTED
+    public boolean isLocked() {
+        return lockedUntil != null && lockedUntil.isAfter(Instant.now());
+    }
 }
 ```
 
 ### Example: Auth Service
 
-```kotlin
-// service/AuthService.kt
+```java
+// service/AuthService.java
+package com.yourbank.iam.service;
+
+import com.yourbank.iam.domain.entity.User;
+import com.yourbank.iam.dto.request.*;
+import com.yourbank.iam.dto.response.*;
+import com.yourbank.iam.exception.*;
+import com.yourbank.iam.kafka.UserEventProducer;
+import com.yourbank.iam.repository.UserRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.*;
+
+@Slf4j
 @Service
 @Transactional
-class AuthService(
-    private val userRepository: UserRepository,
-    private val passwordEncoder: PasswordEncoder,
-    private val tokenService: TokenService,
-    private val twoFactorService: TwoFactorService,
-    private val eventProducer: UserEventProducer,
-    private val redisTemplate: RedisTemplate<String, String>
-) {
-    private val logger = LoggerFactory.getLogger(AuthService::class.java)
-    
-    fun register(request: RegisterRequest): UserResponse {
-        // Check if email exists
-        if (userRepository.existsByEmail(request.email)) {
-            throw EmailAlreadyExistsException(request.email)
+@RequiredArgsConstructor
+public class AuthService {
+
+    private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final TokenService tokenService;
+    private final TwoFactorService twoFactorService;
+    private final UserEventProducer eventProducer;
+    private final RedisTemplate<String, String> redisTemplate;
+
+    public UserResponse register(RegisterRequest request) {
+        if (userRepository.existsByEmail(request.getEmail())) {
+            throw new EmailAlreadyExistsException(request.getEmail());
         }
-        
-        // Validate password
-        PasswordValidator.validate(request.password)
-        
-        // Create user
-        val user = User(
-            email = request.email.lowercase(),
-            passwordHash = passwordEncoder.encode(request.password),
-            firstName = request.firstName,
-            lastName = request.lastName,
-            phoneNumber = request.phoneNumber
-        )
-        
-        val savedUser = userRepository.save(user)
-        
-        // Publish event
-        eventProducer.publishUserCreated(savedUser)
-        
-        // Send verification email (async)
-        sendVerificationEmail(savedUser)
-        
-        logger.info("User registered: ${savedUser.id}")
-        
-        return UserResponse.from(savedUser)
+
+        User user = new User();
+        user.setEmail(request.getEmail().toLowerCase());
+        user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+        user.setFirstName(request.getFirstName());
+        user.setLastName(request.getLastName());
+        user.setPhoneNumber(request.getPhoneNumber());
+
+        User savedUser = userRepository.save(user);
+
+        // Outbox pattern: event is published within same transaction
+        eventProducer.publishUserCreated(savedUser);
+
+        log.info("User registered: {}", savedUser.getId());
+        return UserResponse.from(savedUser);
     }
-    
-    fun login(request: LoginRequest): AuthResponse {
-        val user = userRepository.findByEmail(request.email.lowercase())
-            ?: throw InvalidCredentialsException()
-        
-        // Check if account is locked
+
+    public AuthResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.getEmail().toLowerCase())
+            .orElseThrow(InvalidCredentialsException::new);
+
         if (user.isLocked()) {
-            throw AccountLockedException(user.lockedUntil!!)
+            throw new AccountLockedException(user.getLockedUntil());
         }
-        
-        // Verify password
-        if (!passwordEncoder.matches(request.password, user.passwordHash)) {
-            handleFailedLogin(user)
-            throw InvalidCredentialsException()
+
+        if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+            handleFailedLogin(user);
+            throw new InvalidCredentialsException();
         }
-        
-        // Check if 2FA is enabled
-        if (twoFactorService.isEnabled(user.id!!)) {
-            val tempToken = tokenService.generateTempToken(user.id)
+
+        if (twoFactorService.isEnabled(user.getId())) {
+            String tempToken = tokenService.generateTempToken(user.getId());
             redisTemplate.opsForValue().set(
-                "2fa:$tempToken", 
-                user.id.toString(),
+                "2fa:" + tempToken,
+                user.getId().toString(),
                 Duration.ofMinutes(5)
-            )
-            return AuthResponse.requires2FA(tempToken)
+            );
+            return AuthResponse.requires2FA(tempToken);
         }
-        
-        // Generate tokens
-        return generateAuthResponse(user)
+
+        return buildAuthResponse(user);
     }
-    
-    private fun generateAuthResponse(user: User): AuthResponse {
-        val accessToken = tokenService.generateAccessToken(user)
-        val refreshToken = tokenService.generateRefreshToken(user)
-        
-        // Update last login
-        user.lastLoginAt = Instant.now()
-        user.failedLoginAttempts = 0
-        userRepository.save(user)
-        
-        // Publish event
-        eventProducer.publishLoginSuccess(user)
-        
-        return AuthResponse(
-            accessToken = accessToken,
-            refreshToken = refreshToken,
-            expiresIn = 900,
-            user = UserResponse.from(user)
-        )
+
+    private AuthResponse buildAuthResponse(User user) {
+        String accessToken = tokenService.generateAccessToken(user);
+        String refreshToken = tokenService.generateRefreshToken(user);
+
+        user.setLastLoginAt(Instant.now());
+        user.setFailedLoginAttempts(0);
+        userRepository.save(user);
+
+        eventProducer.publishLoginSuccess(user);
+
+        return AuthResponse.builder()
+            .accessToken(accessToken)
+            .refreshToken(refreshToken)
+            .expiresIn(900)
+            .user(UserResponse.from(user))
+            .build();
     }
-    
-    private fun handleFailedLogin(user: User) {
-        user.failedLoginAttempts++
-        
-        if (user.failedLoginAttempts >= 5) {
-            user.lockedUntil = Instant.now().plus(Duration.ofMinutes(30))
-            logger.warn("Account locked due to failed attempts: ${user.id}")
+
+    private void handleFailedLogin(User user) {
+        user.setFailedLoginAttempts(user.getFailedLoginAttempts() + 1);
+        if (user.getFailedLoginAttempts() >= 5) {
+            user.setLockedUntil(Instant.now().plus(Duration.ofMinutes(30)));
+            log.warn("Account locked due to failed attempts: {}", user.getId());
         }
-        
-        userRepository.save(user)
-        eventProducer.publishLoginFailed(user)
+        userRepository.save(user);
+        eventProducer.publishLoginFailed(user);
     }
 }
 ```
 
-### Example: build.gradle.kts
+### Example: pom.xml (Maven)
 
-```kotlin
-// build.gradle.kts
-plugins {
-    id("org.springframework.boot") version "3.2.0"
-    id("io.spring.dependency-management") version "1.1.4"
-    kotlin("jvm") version "1.9.21"
-    kotlin("plugin.spring") version "1.9.21"
-    kotlin("plugin.jpa") version "1.9.21"
-    id("com.google.protobuf") version "0.9.4"
-}
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.2.0</version>
+  </parent>
 
-group = "com.yourbank"
-version = "1.0.0"
+  <groupId>com.yourbank</groupId>
+  <artifactId>iam-service</artifactId>
+  <version>1.0.0</version>
 
-java {
-    sourceCompatibility = JavaVersion.VERSION_21
-}
+  <properties>
+    <java.version>21</java.version>
+    <grpc.version>1.60.0</grpc.version>
+  </properties>
 
-dependencies {
-    // Spring Boot
-    implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-data-jpa")
-    implementation("org.springframework.boot:spring-boot-starter-data-redis")
-    implementation("org.springframework.boot:spring-boot-starter-security")
-    implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("org.springframework.boot:spring-boot-starter-actuator")
-    
-    // Kotlin
-    implementation("com.fasterxml.jackson.module:jackson-module-kotlin")
-    implementation("org.jetbrains.kotlin:kotlin-reflect")
-    
-    // Database
-    runtimeOnly("org.postgresql:postgresql")
-    implementation("org.flywaydb:flyway-core")
-    
-    // JWT
-    implementation("io.jsonwebtoken:jjwt-api:0.12.3")
-    runtimeOnly("io.jsonwebtoken:jjwt-impl:0.12.3")
-    runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.12.3")
-    
-    // Kafka
-    implementation("org.springframework.kafka:spring-kafka")
-    
-    // gRPC
-    implementation("net.devh:grpc-spring-boot-starter:2.15.0.RELEASE")
-    implementation("io.grpc:grpc-kotlin-stub:1.4.1")
-    
-    // 2FA
-    implementation("com.warrenstrange:googleauth:1.5.0")
-    
-    // Observability
-    implementation("io.micrometer:micrometer-registry-prometheus")
-    implementation("io.opentelemetry:opentelemetry-api")
-    
-    // Testing
-    testImplementation("org.springframework.boot:spring-boot-starter-test")
-    testImplementation("org.springframework.security:spring-security-test")
-    testImplementation("io.mockk:mockk:1.13.8")
-    testImplementation("org.testcontainers:postgresql")
-    testImplementation("org.testcontainers:kafka")
-}
+  <dependencies>
+    <!-- Spring Boot -->
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-jpa</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-security</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-validation</artifactId></dependency>
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId></dependency>
+
+    <!-- Database -->
+    <dependency><groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId><scope>runtime</scope></dependency>
+    <dependency><groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId></dependency>
+
+    <!-- JWT -->
+    <dependency><groupId>io.jsonwebtoken</groupId>
+      <artifactId>jjwt-api</artifactId><version>0.12.3</version></dependency>
+    <dependency><groupId>io.jsonwebtoken</groupId>
+      <artifactId>jjwt-impl</artifactId><version>0.12.3</version><scope>runtime</scope></dependency>
+    <dependency><groupId>io.jsonwebtoken</groupId>
+      <artifactId>jjwt-jackson</artifactId><version>0.12.3</version><scope>runtime</scope></dependency>
+
+    <!-- Kafka -->
+    <dependency><groupId>org.springframework.kafka</groupId>
+      <artifactId>spring-kafka</artifactId></dependency>
+
+    <!-- gRPC -->
+    <dependency><groupId>net.devh</groupId>
+      <artifactId>grpc-spring-boot-starter</artifactId><version>2.15.0.RELEASE</version></dependency>
+
+    <!-- 2FA (TOTP) -->
+    <dependency><groupId>com.warrenstrange</groupId>
+      <artifactId>googleauth</artifactId><version>1.5.0</version></dependency>
+
+    <!-- Observability -->
+    <dependency><groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId></dependency>
+    <dependency><groupId>io.micrometer</groupId>
+      <artifactId>micrometer-tracing-bridge-otel</artifactId></dependency>
+
+    <!-- Lombok -->
+    <dependency><groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId><optional>true</optional></dependency>
+
+    <!-- OpenAPI docs -->
+    <dependency><groupId>org.springdoc</groupId>
+      <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+      <version>2.3.0</version></dependency>
+
+    <!-- Testing -->
+    <dependency><groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.springframework.security</groupId>
+      <artifactId>spring-security-test</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId><scope>test</scope></dependency>
+    <dependency><groupId>org.testcontainers</groupId>
+      <artifactId>kafka</artifactId><scope>test</scope></dependency>
+  </dependencies>
+</project>
 ```
 

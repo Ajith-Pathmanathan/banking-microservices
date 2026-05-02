@@ -4,14 +4,14 @@
 
 The Notification Service handles all outbound communications to users - push notifications, emails, SMS, and in-app messages. It is event-driven, consuming events from Kafka and delivering notifications through multiple channels based on user preferences.
 
-> **Tech Choice: Go (Golang)**
+> **Tech Choice: Spring Boot (Java)**
 > 
-> Notification Service is built with Go because:
-> - High throughput for processing thousands of notifications/second
-> - Simple, stateless workers that scale horizontally
-> - Efficient handling of concurrent API calls to providers
-> - Low memory footprint for high-volume processing
-> - Excellent for background job processing
+> Notification Service is built with Spring Boot because:
+> - Spring Kafka @KafkaListener provides battle-tested consumer group management
+> - Spring's async executor and virtual threads (Java 21) handle high-throughput delivery workers
+> - Thymeleaf provides powerful HTML email templating with i18n support
+> - Spring Scheduler + Quartz handles scheduled and retry notifications
+> - Consistent tooling across all services in the platform
 
 ---
 
@@ -36,16 +36,17 @@ The Notification Service handles all outbound communications to users - push not
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Go 1.22+ |
-| **Framework** | Gin |
+| **Language** | Java 21+ |
+| **Framework** | Spring Boot 3.2+ |
 | **Database** | PostgreSQL 15 + Redis |
-| **Queue** | Apache Kafka |
+| **ORM** | Spring Data JPA / Hibernate |
+| **Queue** | Apache Kafka (Spring Kafka) |
 | **Push** | Firebase FCM, Apple APNS |
 | **Email** | SendGrid / AWS SES |
 | **SMS** | Twilio / AWS SNS |
-| **Template Engine** | Go templates / MJML |
-| **Scheduler** | go-cron |
-| **Metrics** | Prometheus |
+| **Template Engine** | Thymeleaf + MJML (pre-compiled) |
+| **Scheduler** | Spring Scheduler + Quartz |
+| **Metrics** | Micrometer + Prometheus |
 
 ---
 
@@ -614,210 +615,103 @@ Send notification directly (internal use).
 
 ## Event Processing
 
-```go
-// consumer/event_consumer.go
-package consumer
+```java
+// kafka/NotificationEventConsumer.java
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class NotificationEventConsumer {
 
-import (
-    "context"
-    "encoding/json"
-    
-    "github.com/segmentio/kafka-go"
-)
+    private final NotificationRouter notificationRouter;
+    private final KafkaTemplate<String, Object> dlqTemplate;
 
-type EventConsumer struct {
-    reader          *kafka.Reader
-    notificationSvc *NotificationService
-    logger          *zap.Logger
+    @KafkaListener(
+        topics = {"banking.transaction.events", "banking.user.events",
+                  "banking.account.events", "banking.payment.events"},
+        groupId = "notification-service-cg"
+    )
+    public void onEvent(@Payload EventEnvelope event, Acknowledgment ack) {
+        try {
+            notificationRouter.route(event);
+            ack.acknowledge();
+        } catch (Exception e) {
+            log.error("Failed to process notification event eventId={}: {}",
+                    event.getEventId(), e.getMessage(), e);
+            dlqTemplate.send("banking.dlq.notification.events", event.getEventId(), event);
+            ack.acknowledge();
+        }
+    }
 }
 
-func (c *EventConsumer) Start(ctx context.Context) error {
-    for {
-        select {
-        case <-ctx.Done():
-            return ctx.Err()
-        default:
-            msg, err := c.reader.ReadMessage(ctx)
-            if err != nil {
-                c.logger.Error("Failed to read message", zap.Error(err))
-                continue
+// service/NotificationRouter.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class NotificationRouter {
+
+    private final NotificationTemplateRepository templateRepository;
+    private final NotificationPreferenceRepository preferenceRepository;
+    private final UserDeviceRepository deviceRepository;
+    private final PushNotificationService pushService;
+    private final EmailNotificationService emailService;
+    private final SmsNotificationService smsService;
+    private final InAppNotificationService inAppService;
+    private final TemplateRenderer templateRenderer;
+
+    public void route(EventEnvelope event) {
+        String templateName = resolveTemplateName(event);
+        if (templateName == null) {
+            log.debug("No template for event type: {}", event.getEventType());
+            return;
+        }
+
+        NotificationTemplate template = templateRepository.findByName(templateName)
+                .orElseThrow(() -> new TemplateNotFoundException(templateName));
+
+        UUID userId = extractUserId(event);
+        NotificationPreference prefs = preferenceRepository.findByUserId(userId)
+                .orElse(NotificationPreference.defaults(userId));
+
+        if (prefs.isQuietHours() && !event.isCritical()) {
+            scheduleForLater(event, prefs);
+            return;
+        }
+
+        Map<String, Object> data = buildTemplateData(event);
+        RenderedContent rendered = templateRenderer.render(template, data, prefs.getLocale());
+
+        List<CompletableFuture<Void>> deliveries = new ArrayList<>();
+
+        if (template.isPushEnabled() && prefs.isPushEnabled()) {
+            List<UserDevice> devices = deviceRepository.findActiveByUserId(userId);
+            devices.forEach(device ->
+                deliveries.add(pushService.sendAsync(device, rendered)));
+        }
+        if (template.isEmailEnabled() && prefs.isEmailEnabled()) {
+            deliveries.add(emailService.sendAsync(userId, rendered));
+        }
+        if (template.isSmsEnabled() && prefs.isSmsEnabled()) {
+            deliveries.add(smsService.sendAsync(userId, rendered));
+        }
+        if (template.isInAppEnabled() && prefs.isInAppEnabled()) {
+            deliveries.add(inAppService.storeAsync(userId, rendered));
+        }
+
+        CompletableFuture.allOf(deliveries.toArray(new CompletableFuture[0])).join();
+    }
+
+    private String resolveTemplateName(EventEnvelope event) {
+        return switch (event.getEventType()) {
+            case "user.created"              -> "welcome_email";
+            case "transaction.completed"     -> {
+                String direction = (String) event.getData().get("direction");
+                yield "credit".equals(direction) ? "transfer_received" : "transfer_sent";
             }
-            
-            if err := c.processMessage(ctx, msg); err != nil {
-                c.logger.Error("Failed to process message",
-                    zap.Error(err),
-                    zap.String("topic", msg.Topic),
-                    zap.String("key", string(msg.Key)),
-                )
-            }
-        }
+            case "user.login.new_device"     -> "login_alert";
+            case "account.frozen"            -> "account_frozen_alert";
+            default                          -> null;
+        };
     }
-}
-
-func (c *EventConsumer) processMessage(ctx context.Context, msg kafka.Message) error {
-    var event BaseEvent
-    if err := json.Unmarshal(msg.Value, &event); err != nil {
-        return fmt.Errorf("failed to unmarshal event: %w", err)
-    }
-    
-    // Route to appropriate handler
-    switch event.Type {
-    case "user.created":
-        return c.handleUserCreated(ctx, msg.Value)
-    case "transaction.completed":
-        return c.handleTransactionCompleted(ctx, msg.Value)
-    case "payment.settled":
-        return c.handlePaymentSettled(ctx, msg.Value)
-    case "user.login.new_device":
-        return c.handleNewDeviceLogin(ctx, msg.Value)
-    default:
-        c.logger.Debug("Ignoring unhandled event type", zap.String("type", event.Type))
-        return nil
-    }
-}
-
-func (c *EventConsumer) handleTransactionCompleted(ctx context.Context, data []byte) error {
-    var event TransactionCompletedEvent
-    if err := json.Unmarshal(data, &event); err != nil {
-        return err
-    }
-    
-    // Determine template based on transaction direction
-    var templateName string
-    if event.Payload.Direction == "credit" {
-        templateName = "transfer_received"
-    } else {
-        templateName = "transfer_sent"
-    }
-    
-    // Create notification request
-    req := NotificationRequest{
-        UserID:     event.Payload.UserID,
-        Template:   templateName,
-        EventID:    event.EventID,
-        EventType:  event.Type,
-        Data: map[string]interface{}{
-            "Amount":        formatCurrency(event.Payload.Amount, event.Payload.Currency),
-            "SenderName":    event.Payload.SenderName,
-            "RecipientName": event.Payload.RecipientName,
-            "TransactionID": event.Payload.TransactionID,
-        },
-        Priority: "high",
-        Category: "transaction",
-    }
-    
-    return c.notificationSvc.QueueNotification(ctx, req)
-}
-```
-
----
-
-## Notification Routing
-
-```go
-// service/notification_router.go
-package service
-
-type NotificationRouter struct {
-    templateRepo   *TemplateRepository
-    preferenceRepo *PreferenceRepository
-    deviceRepo     *DeviceRepository
-    
-    pushWorker   *PushWorker
-    emailWorker  *EmailWorker
-    smsWorker    *SmsWorker
-    inAppWorker  *InAppWorker
-}
-
-func (r *NotificationRouter) Route(ctx context.Context, req NotificationRequest) error {
-    // 1. Get template
-    template, err := r.templateRepo.FindByName(ctx, req.Template)
-    if err != nil {
-        return fmt.Errorf("template not found: %w", err)
-    }
-    
-    // 2. Get user preferences
-    prefs, err := r.preferenceRepo.GetByUserID(ctx, req.UserID)
-    if err != nil {
-        // Use defaults if no preferences set
-        prefs = DefaultPreferences()
-    }
-    
-    // 3. Check quiet hours
-    if r.isQuietHours(prefs) && req.Priority != "critical" {
-        // Schedule for end of quiet hours
-        return r.scheduleForLater(ctx, req, prefs.QuietHoursEnd)
-    }
-    
-    // 4. Determine channels based on template + preferences + category
-    channels := r.determineChannels(template, prefs, req.Category)
-    
-    // 5. Render templates
-    rendered, err := r.renderTemplates(template, req.Data, prefs.Locale)
-    if err != nil {
-        return fmt.Errorf("failed to render templates: %w", err)
-    }
-    
-    // 6. Queue to appropriate workers
-    var errs []error
-    
-    if channels.Push {
-        devices, _ := r.deviceRepo.GetActiveByUserID(ctx, req.UserID)
-        for _, device := range devices {
-            notification := PushNotification{
-                UserID:      req.UserID,
-                DeviceToken: device.Token,
-                Platform:    device.Platform,
-                Title:       rendered.PushTitle,
-                Body:        rendered.PushBody,
-                Data:        rendered.PushData,
-                Priority:    req.Priority,
-            }
-            if err := r.pushWorker.Queue(ctx, notification); err != nil {
-                errs = append(errs, err)
-            }
-        }
-    }
-    
-    if channels.Email {
-        email := EmailNotification{
-            UserID:   req.UserID,
-            Subject:  rendered.EmailSubject,
-            BodyHTML: rendered.EmailBodyHTML,
-            BodyText: rendered.EmailBodyText,
-        }
-        if err := r.emailWorker.Queue(ctx, email); err != nil {
-            errs = append(errs, err)
-        }
-    }
-    
-    if channels.SMS && prefs.SMSEnabled {
-        sms := SmsNotification{
-            UserID: req.UserID,
-            Body:   rendered.SmsBody,
-        }
-        if err := r.smsWorker.Queue(ctx, sms); err != nil {
-            errs = append(errs, err)
-        }
-    }
-    
-    if channels.InApp {
-        inApp := InAppNotification{
-            UserID: req.UserID,
-            Title:  rendered.InAppTitle,
-            Body:   rendered.InAppBody,
-            Action: rendered.InAppAction,
-        }
-        if err := r.inAppWorker.Queue(ctx, inApp); err != nil {
-            errs = append(errs, err)
-        }
-    }
-    
-    if len(errs) > 0 {
-        return fmt.Errorf("some channels failed: %v", errs)
-    }
-    
-    return nil
 }
 ```
 
@@ -825,101 +719,46 @@ func (r *NotificationRouter) Route(ctx context.Context, req NotificationRequest)
 
 ## Push Notification Worker
 
-```go
-// worker/push_worker.go
-package worker
+```java
+// service/PushNotificationService.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class PushNotificationService {
 
-type PushWorker struct {
-    fcmClient  *messaging.Client
-    apnsClient *apns2.Client
-    notifRepo  *NotificationRepository
-    logger     *zap.Logger
-}
+    private final FirebaseMessaging firebaseMessaging;   // FCM for Android + Web
+    private final ApnsClient apnsClient;                 // Apple Push Notification Service
+    private final NotificationRepository notificationRepository;
 
-func (w *PushWorker) Process(ctx context.Context, notif PushNotification) error {
-    var (
-        messageID string
-        err       error
-    )
-    
-    switch notif.Platform {
-    case "android":
-        messageID, err = w.sendFCM(ctx, notif)
-    case "ios":
-        messageID, err = w.sendAPNS(ctx, notif)
-    case "web":
-        messageID, err = w.sendWebPush(ctx, notif)
-    default:
-        return fmt.Errorf("unsupported platform: %s", notif.Platform)
-    }
-    
-    // Update notification status
-    status := "sent"
-    if err != nil {
-        status = "failed"
-        w.logger.Error("Push notification failed",
-            zap.String("user_id", notif.UserID),
-            zap.Error(err),
-        )
-    }
-    
-    if err := w.notifRepo.UpdateStatus(ctx, notif.ID, status, messageID); err != nil {
-        w.logger.Error("Failed to update notification status", zap.Error(err))
-    }
-    
-    return err
-}
-
-func (w *PushWorker) sendFCM(ctx context.Context, notif PushNotification) (string, error) {
-    message := &messaging.Message{
-        Token: notif.DeviceToken,
-        Notification: &messaging.Notification{
-            Title: notif.Title,
-            Body:  notif.Body,
-        },
-        Data: notif.Data,
-        Android: &messaging.AndroidConfig{
-            Priority: w.mapPriority(notif.Priority),
-            Notification: &messaging.AndroidNotification{
-                ClickAction: "OPEN_NOTIFICATION",
-                Sound:       "default",
-            },
-        },
-    }
-    
-    return w.fcmClient.Send(ctx, message)
-}
-
-func (w *PushWorker) sendAPNS(ctx context.Context, notif PushNotification) (string, error) {
-    notification := &apns2.Notification{
-        DeviceToken: notif.DeviceToken,
-        Topic:       "com.yourbank.app",
-        Payload: payload.NewPayload().
-            AlertTitle(notif.Title).
-            AlertBody(notif.Body).
-            Sound("default").
-            MutableContent().
-            Custom("data", notif.Data),
-    }
-    
-    if notif.Priority == "critical" {
-        notification.Priority = apns2.PriorityHigh
-    }
-    
-    res, err := w.apnsClient.Push(notification)
-    if err != nil {
-        return "", err
-    }
-    
-    if !res.Sent() {
-        // Handle token invalidation
-        if res.Reason == apns2.ReasonBadDeviceToken {
-            w.handleInvalidToken(ctx, notif.DeviceToken)
+    @Async
+    public CompletableFuture<Void> sendAsync(UserDevice device, RenderedContent rendered) {
+        try {
+            String messageId = switch (device.getPlatform()) {
+                case "android", "web" -> sendFcm(device, rendered);
+                case "ios"            -> sendApns(device, rendered);
+                default -> throw new UnsupportedPlatformException(device.getPlatform());
+            };
+            notificationRepository.updateStatus(device.getId(), "sent", messageId);
+        } catch (Exception e) {
+            log.error("Push failed for device {}: {}", device.getId(), e.getMessage());
+            notificationRepository.updateStatus(device.getId(), "failed", null);
         }
-        return "", fmt.Errorf("APNS error: %s", res.Reason)
+        return CompletableFuture.completedFuture(null);
     }
-    
-    return res.ApnsID, nil
+
+    private String sendFcm(UserDevice device, RenderedContent rendered) throws FirebaseMessagingException {
+        Message message = Message.builder()
+                .setToken(device.getDeviceToken())
+                .setNotification(Notification.builder()
+                        .setTitle(rendered.getPushTitle())
+                        .setBody(rendered.getPushBody())
+                        .build())
+                .setAndroidConfig(AndroidConfig.builder()
+                        .setPriority(AndroidConfig.Priority.HIGH)
+                        .build())
+                .build();
+        return firebaseMessaging.send(message);
+    }
 }
 ```
 
@@ -927,63 +766,50 @@ func (w *PushWorker) sendAPNS(ctx context.Context, notif PushNotification) (stri
 
 ## Email Worker
 
-```go
-// worker/email_worker.go
-package worker
+```java
+// service/EmailNotificationService.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class EmailNotificationService {
 
-type EmailWorker struct {
-    sendgridClient *sendgrid.Client
-    userClient     *UserServiceClient
-    notifRepo      *NotificationRepository
-    logger         *zap.Logger
-}
+    private final SendGrid sendGridClient;
+    private final IamGrpcClient iamClient;
+    private final EmailLogRepository emailLogRepository;
 
-func (w *EmailWorker) Process(ctx context.Context, notif EmailNotification) error {
-    // Get user email
-    user, err := w.userClient.GetUser(ctx, notif.UserID)
-    if err != nil {
-        return fmt.Errorf("failed to get user: %w", err)
+    @Value("${app.email.from:noreply@yourbank.com}")
+    private String fromEmail;
+
+    @Async
+    public CompletableFuture<Void> sendAsync(UUID userId, RenderedContent rendered) {
+        try {
+            var user = iamClient.getUser(userId);
+
+            Email from = new Email(fromEmail, "YourBank");
+            Email to = new Email(user.getEmail(), user.getFullName());
+            Mail mail = new Mail(from, rendered.getEmailSubject(), to,
+                    new Content("text/html", rendered.getEmailBodyHtml()));
+
+            Request request = new Request();
+            request.setMethod(Method.POST);
+            request.setEndpoint("mail/send");
+            request.setBody(mail.build());
+            Response response = sendGridClient.api(request);
+
+            String messageId = response.getHeaders().get("X-Message-Id");
+            emailLogRepository.save(EmailLog.builder()
+                    .userId(userId)
+                    .toEmail(user.getEmail())
+                    .subject(rendered.getEmailSubject())
+                    .provider("sendgrid")
+                    .providerMessageId(messageId)
+                    .status("sent")
+                    .build());
+        } catch (Exception e) {
+            log.error("Email failed for user {}: {}", userId, e.getMessage());
+        }
+        return CompletableFuture.completedFuture(null);
     }
-    
-    from := mail.NewEmail("YourBank", "noreply@yourbank.com")
-    to := mail.NewEmail(user.FullName, user.Email)
-    
-    message := mail.NewSingleEmail(from, notif.Subject, to, notif.BodyText, notif.BodyHTML)
-    
-    // Add tracking
-    message.SetClickTracking(true, true)
-    message.SetOpenTracking(true, "--open-tracking--")
-    
-    // Add categories for analytics
-    message.AddCategories(notif.Category)
-    
-    // Send email
-    response, err := w.sendgridClient.Send(message)
-    if err != nil {
-        return fmt.Errorf("failed to send email: %w", err)
-    }
-    
-    if response.StatusCode >= 400 {
-        return fmt.Errorf("sendgrid error: %s", response.Body)
-    }
-    
-    // Extract message ID from headers
-    messageID := response.Headers["X-Message-Id"][0]
-    
-    // Log email
-    if err := w.notifRepo.LogEmail(ctx, EmailLog{
-        NotificationID: notif.ID,
-        FromEmail:      "noreply@yourbank.com",
-        ToEmail:        user.Email,
-        Subject:        notif.Subject,
-        Provider:       "sendgrid",
-        MessageID:      messageID,
-        Status:         "sent",
-    }); err != nil {
-        w.logger.Error("Failed to log email", zap.Error(err))
-    }
-    
-    return nil
 }
 ```
 
@@ -991,53 +817,48 @@ func (w *EmailWorker) Process(ctx context.Context, notif EmailNotification) erro
 
 ## SMS Worker
 
-```go
-// worker/sms_worker.go
-package worker
+```java
+// service/SmsNotificationService.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class SmsNotificationService {
 
-type SmsWorker struct {
-    twilioClient *twilio.RestClient
-    userClient   *UserServiceClient
-    notifRepo    *NotificationRepository
-    logger       *zap.Logger
-}
+    private final TwilioRestClient twilioClient;
+    private final IamGrpcClient iamClient;
+    private final SmsLogRepository smsLogRepository;
 
-func (w *SmsWorker) Process(ctx context.Context, notif SmsNotification) error {
-    // Get user phone
-    user, err := w.userClient.GetUser(ctx, notif.UserID)
-    if err != nil {
-        return fmt.Errorf("failed to get user: %w", err)
+    @Value("${app.twilio.from-number}")
+    private String fromNumber;
+
+    @Async
+    public CompletableFuture<Void> sendAsync(UUID userId, RenderedContent rendered) {
+        try {
+            var user = iamClient.getUser(userId);
+            if (user.getPhoneNumber() == null || user.getPhoneNumber().isBlank()) {
+                log.warn("User {} has no phone number", userId);
+                return CompletableFuture.completedFuture(null);
+            }
+
+            Message message = Message.creator(
+                    new PhoneNumber(user.getPhoneNumber()),
+                    new PhoneNumber(fromNumber),
+                    rendered.getSmsBody())
+                    .create(twilioClient);
+
+            smsLogRepository.save(SmsLog.builder()
+                    .userId(userId)
+                    .toPhone(user.getPhoneNumber())
+                    .body(rendered.getSmsBody())
+                    .provider("twilio")
+                    .providerMessageId(message.getSid())
+                    .status("sent")
+                    .build());
+        } catch (Exception e) {
+            log.error("SMS failed for user {}: {}", userId, e.getMessage());
+        }
+        return CompletableFuture.completedFuture(null);
     }
-    
-    if user.PhoneNumber == "" {
-        w.logger.Warn("User has no phone number", zap.String("user_id", notif.UserID))
-        return nil
-    }
-    
-    params := &api.CreateMessageParams{}
-    params.SetTo(user.PhoneNumber)
-    params.SetFrom("+15551234567") // Your Twilio number
-    params.SetBody(notif.Body)
-    
-    resp, err := w.twilioClient.Api.CreateMessage(params)
-    if err != nil {
-        return fmt.Errorf("failed to send SMS: %w", err)
-    }
-    
-    // Log SMS
-    if err := w.notifRepo.LogSms(ctx, SmsLog{
-        NotificationID: notif.ID,
-        ToPhone:        user.PhoneNumber,
-        Body:           notif.Body,
-        Provider:       "twilio",
-        MessageID:      *resp.Sid,
-        Segments:       *resp.NumSegments,
-        Status:         "sent",
-    }); err != nil {
-        w.logger.Error("Failed to log SMS", zap.Error(err))
-    }
-    
-    return nil
 }
 ```
 
@@ -1045,105 +866,40 @@ func (w *SmsWorker) Process(ctx context.Context, notif SmsNotification) error {
 
 ## Template Rendering
 
-```go
-// service/template_renderer.go
-package service
+```java
+// service/TemplateRenderer.java
+@Service
+@RequiredArgsConstructor
+public class TemplateRenderer {
 
-import (
-    "bytes"
-    "html/template"
-    "text/template"
-)
+    private final SpringTemplateEngine templateEngine;   // Thymeleaf
 
-type TemplateRenderer struct {
-    cache map[string]*template.Template
-}
+    public RenderedContent render(NotificationTemplate template,
+                                  Map<String, Object> data,
+                                  String locale) {
+        Context ctx = new Context(Locale.forLanguageTag(locale), data);
 
-type RenderedContent struct {
-    PushTitle     string
-    PushBody      string
-    PushData      map[string]string
-    EmailSubject  string
-    EmailBodyHTML string
-    EmailBodyText string
-    SmsBody       string
-    InAppTitle    string
-    InAppBody     string
-    InAppAction   map[string]interface{}
-}
+        return RenderedContent.builder()
+                .pushTitle(renderInline(template.getPushTitle(), data))
+                .pushBody(renderInline(template.getPushBody(), data))
+                .emailSubject(renderInline(template.getEmailSubject(), data))
+                .emailBodyHtml(templateEngine.process(
+                        "email/" + template.getName(), ctx))
+                .smsBody(renderInline(template.getSmsBody(), data))
+                .inAppTitle(renderInline(template.getInAppTitle(), data))
+                .inAppBody(renderInline(template.getInAppBody(), data))
+                .build();
+    }
 
-func (r *TemplateRenderer) Render(
-    tmpl *NotificationTemplate,
-    data map[string]interface{},
-    locale string,
-) (*RenderedContent, error) {
-    // Get localized templates
-    localized := r.getLocalizedContent(tmpl, locale)
-    
-    rendered := &RenderedContent{}
-    
-    // Render each template field
-    if localized.PushTitle != "" {
-        rendered.PushTitle = r.renderString(localized.PushTitle, data)
-    }
-    if localized.PushBody != "" {
-        rendered.PushBody = r.renderString(localized.PushBody, data)
-    }
-    if localized.EmailSubject != "" {
-        rendered.EmailSubject = r.renderString(localized.EmailSubject, data)
-    }
-    if localized.EmailBodyHTML != "" {
-        rendered.EmailBodyHTML = r.renderString(localized.EmailBodyHTML, data)
-    }
-    if localized.SmsBody != "" {
-        rendered.SmsBody = r.renderString(localized.SmsBody, data)
-    }
-    
-    // Parse push data
-    rendered.PushData = r.renderPushData(tmpl.PushData, data)
-    
-    return rendered, nil
-}
-
-func (r *TemplateRenderer) renderString(tmplStr string, data map[string]interface{}) string {
-    tmpl, err := template.New("").Parse(tmplStr)
-    if err != nil {
-        return tmplStr
-    }
-    
-    var buf bytes.Buffer
-    if err := tmpl.Execute(&buf, data); err != nil {
-        return tmplStr
-    }
-    
-    return buf.String()
-}
-
-func (r *TemplateRenderer) getLocalizedContent(
-    tmpl *NotificationTemplate,
-    locale string,
-) *LocalizedContent {
-    // Try exact locale match (e.g., "en-US")
-    if content, ok := tmpl.Translations[locale]; ok {
-        return content
-    }
-    
-    // Try language only (e.g., "en")
-    lang := strings.Split(locale, "-")[0]
-    if content, ok := tmpl.Translations[lang]; ok {
-        return content
-    }
-    
-    // Fall back to default (English)
-    return &LocalizedContent{
-        PushTitle:     tmpl.PushTitle,
-        PushBody:      tmpl.PushBody,
-        EmailSubject:  tmpl.EmailSubject,
-        EmailBodyHTML: tmpl.EmailBodyHTML,
-        EmailBodyText: tmpl.EmailBodyText,
-        SmsBody:       tmpl.SmsBody,
-        InAppTitle:    tmpl.InAppTitle,
-        InAppBody:     tmpl.InAppBody,
+    // Simple {{variable}} substitution for short push/SMS strings
+    private String renderInline(String template, Map<String, Object> data) {
+        if (template == null) return null;
+        String result = template;
+        for (Map.Entry<String, Object> entry : data.entrySet()) {
+            result = result.replace("{{" + entry.getKey() + "}}",
+                    String.valueOf(entry.getValue()));
+        }
+        return result;
     }
 }
 ```
@@ -1154,65 +910,62 @@ func (r *TemplateRenderer) getLocalizedContent(
 
 ```
 notification-service/
-├── cmd/
-│   └── server/
-│       └── main.go
-├── internal/
-│   ├── config/
-│   │   └── config.go
-│   ├── consumer/
-│   │   ├── event_consumer.go
-│   │   └── handlers.go
-│   ├── domain/
-│   │   ├── notification.go
-│   │   ├── template.go
-│   │   ├── preference.go
-│   │   └── device.go
-│   ├── repository/
-│   │   ├── notification_repo.go
-│   │   ├── template_repo.go
-│   │   ├── preference_repo.go
-│   │   └── device_repo.go
-│   ├── service/
-│   │   ├── notification_service.go
-│   │   ├── notification_router.go
-│   │   └── template_renderer.go
-│   ├── worker/
-│   │   ├── push_worker.go
-│   │   ├── email_worker.go
-│   │   ├── sms_worker.go
-│   │   └── inapp_worker.go
-│   ├── handler/
-│   │   ├── preference_handler.go
-│   │   ├── device_handler.go
-│   │   ├── notification_handler.go
-│   │   └── webhook_handler.go
-│   └── client/
-│       ├── fcm_client.go
-│       ├── apns_client.go
-│       ├── sendgrid_client.go
-│       └── twilio_client.go
-├── api/
-│   └── proto/
-│       └── notification/v1/notification.proto
-├── migrations/
-│   └── *.sql
-├── templates/
-│   ├── email/
-│   │   ├── welcome.html
-│   │   ├── transaction.html
-│   │   └── security_alert.html
-│   └── sms/
-│       └── templates.json
-├── config/
-│   ├── config.yaml
-│   └── config.prod.yaml
+├── src/
+│   ├── main/
+│   │   ├── java/
+│   │   │   └── com/yourbank/notification/
+│   │   │       ├── NotificationServiceApplication.java
+│   │   │       ├── config/
+│   │   │       │   ├── KafkaConfig.java
+│   │   │       │   ├── FirebaseConfig.java
+│   │   │       │   ├── AsyncConfig.java
+│   │   │       │   └── ThymeleafConfig.java
+│   │   │       ├── domain/entity/
+│   │   │       │   ├── Notification.java
+│   │   │       │   ├── NotificationTemplate.java
+│   │   │       │   ├── NotificationPreference.java
+│   │   │       │   └── UserDevice.java
+│   │   │       ├── repository/
+│   │   │       │   ├── NotificationRepository.java
+│   │   │       │   ├── NotificationTemplateRepository.java
+│   │   │       │   ├── NotificationPreferenceRepository.java
+│   │   │       │   └── UserDeviceRepository.java
+│   │   │       ├── kafka/
+│   │   │       │   └── NotificationEventConsumer.java
+│   │   │       ├── service/
+│   │   │       │   ├── NotificationRouter.java
+│   │   │       │   ├── TemplateRenderer.java
+│   │   │       │   ├── PushNotificationService.java
+│   │   │       │   ├── EmailNotificationService.java
+│   │   │       │   ├── SmsNotificationService.java
+│   │   │       │   └── InAppNotificationService.java
+│   │   │       ├── controller/
+│   │   │       │   ├── PreferenceController.java
+│   │   │       │   ├── DeviceController.java
+│   │   │       │   └── NotificationController.java
+│   │   │       ├── grpc/
+│   │   │       │   └── client/IamGrpcClient.java
+│   │   │       └── dto/
+│   │   │           ├── RenderedContent.java
+│   │   │           └── EventEnvelope.java
+│   │   ├── proto/
+│   │   │   └── notification/v1/notification.proto
+│   │   └── resources/
+│   │       ├── application.yml
+│   │       ├── templates/
+│   │       │   └── email/
+│   │       │       ├── welcome.html
+│   │       │       ├── transaction.html
+│   │       │       └── security_alert.html
+│   │       └── db/migration/
+│   │           ├── V1__create_notification_templates.sql
+│   │           └── V2__create_notifications.sql
+│   └── test/
+│       └── java/com/yourbank/notification/
+│           └── service/NotificationRouterTest.java
+├── pom.xml
 ├── Dockerfile
-├── docker-compose.yml
-├── go.mod
-├── go.sum
-├── Makefile
-└── README.md
+└── docker-compose.yml
 ```
 
 ---

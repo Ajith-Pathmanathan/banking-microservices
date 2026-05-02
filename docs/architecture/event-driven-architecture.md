@@ -531,82 +531,89 @@ message EventMetadata {
 
 ### Consumer Implementation Pattern
 
-```go
-// consumer.go
-package kafka
+```java
+// kafka/TransactionEventConsumer.java
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class TransactionEventConsumer {
 
-import (
-    "context"
-    "github.com/segmentio/kafka-go"
-)
+    private final NotificationService notificationService;
+    private final AuditService auditService;
+    private final KafkaTemplate<String, Object> dlqTemplate;
 
-type EventHandler interface {
-    Handle(ctx context.Context, event *EventEnvelope) error
-    EventTypes() []string
-}
+    @KafkaListener(
+        topics = "banking.transaction.events",
+        groupId = "notification-service-cg",
+        containerFactory = "kafkaListenerContainerFactory"
+    )
+    public void onTransactionEvent(
+            @Payload EventEnvelope event,
+            @Header(KafkaHeaders.RECEIVED_TOPIC) String topic,
+            @Header(KafkaHeaders.OFFSET) long offset,
+            Acknowledgment acknowledgment) {
 
-type Consumer struct {
-    reader   *kafka.Reader
-    handlers map[string]EventHandler
-}
-
-func NewConsumer(brokers []string, topic, groupID string) *Consumer {
-    return &Consumer{
-        reader: kafka.NewReader(kafka.ReaderConfig{
-            Brokers:        brokers,
-            Topic:          topic,
-            GroupID:        groupID,
-            MinBytes:       10e3, // 10KB
-            MaxBytes:       10e6, // 10MB
-            CommitInterval: time.Second,
-            StartOffset:    kafka.FirstOffset,
-        }),
-        handlers: make(map[string]EventHandler),
-    }
-}
-
-func (c *Consumer) RegisterHandler(handler EventHandler) {
-    for _, eventType := range handler.EventTypes() {
-        c.handlers[eventType] = handler
-    }
-}
-
-func (c *Consumer) Start(ctx context.Context) error {
-    for {
-        select {
-        case <-ctx.Done():
-            return ctx.Err()
-        default:
-            msg, err := c.reader.FetchMessage(ctx)
-            if err != nil {
-                log.Error("Failed to fetch message", "error", err)
-                continue
+        try {
+            switch (event.getEventType()) {
+                case "transaction.completed" -> notificationService.notifyTransactionComplete(event);
+                case "transaction.failed"    -> notificationService.notifyTransactionFailed(event);
+                default -> log.debug("Skipping event type: {}", event.getEventType());
             }
-            
-            event, err := c.deserializeEvent(msg.Value)
-            if err != nil {
-                log.Error("Failed to deserialize event", "error", err)
-                c.sendToDLQ(msg)
-                c.reader.CommitMessages(ctx, msg)
-                continue
-            }
-            
-            handler, ok := c.handlers[event.EventType]
-            if !ok {
-                log.Warn("No handler for event type", "type", event.EventType)
-                c.reader.CommitMessages(ctx, msg)
-                continue
-            }
-            
-            if err := handler.Handle(ctx, event); err != nil {
-                log.Error("Handler failed", "error", err, "event", event.EventID)
-                c.sendToDLQ(msg)
-            }
-            
-            c.reader.CommitMessages(ctx, msg)
+            acknowledgment.acknowledge();
+        } catch (Exception e) {
+            log.error("Failed to process event eventId={} type={}: {}",
+                    event.getEventId(), event.getEventType(), e.getMessage(), e);
+            sendToDlq(event, topic, offset, e);
+            acknowledgment.acknowledge(); // ack to avoid reprocessing unrecoverable events
         }
     }
+
+    private void sendToDlq(EventEnvelope event, String originalTopic, long offset, Exception cause) {
+        DlqEvent dlqEvent = DlqEvent.builder()
+                .originalEvent(event)
+                .originalTopic(originalTopic)
+                .originalOffset(offset)
+                .errorMessage(cause.getMessage())
+                .build();
+        dlqTemplate.send("banking.dlq.transaction.events", event.getEventId(), dlqEvent);
+    }
 }
+
+// kafka/AuditEventConsumer.java
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class AuditEventConsumer {
+
+    private final AuditLogRepository auditLogRepository;
+
+    @KafkaListener(
+        topics = {"banking.transaction.events", "banking.account.events", "banking.user.events"},
+        groupId = "audit-service-cg"
+    )
+    @Transactional
+    public void onAnyEvent(@Payload EventEnvelope event, Acknowledgment ack) {
+        auditLogRepository.save(AuditLog.fromEvent(event));
+        ack.acknowledge();
+    }
+}
+```
+
+```yaml
+# application.yml - Kafka consumer configuration
+spring:
+  kafka:
+    consumer:
+      group-id: notification-service-cg
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: "com.yourbank.*"
+    listener:
+      ack-mode: MANUAL_IMMEDIATE
+      concurrency: 3
 ```
 
 ---
@@ -673,20 +680,49 @@ func (c *Consumer) Start(ctx context.Context) error {
 
 ### Event Store Implementation
 
-```go
-// For services using event sourcing
-type EventStore interface {
-    // Append events to an aggregate's stream
-    Append(ctx context.Context, aggregateID string, expectedVersion int, events []Event) error
-    
+```java
+// For services using event sourcing (Ledger, Transaction)
+public interface EventStore {
+
+    // Append events to an aggregate's stream (optimistic concurrency via expectedVersion)
+    void append(String aggregateId, int expectedVersion, List<DomainEvent> events);
+
     // Load all events for an aggregate
-    Load(ctx context.Context, aggregateID string) ([]Event, error)
-    
-    // Load events from a specific version
-    LoadFrom(ctx context.Context, aggregateID string, fromVersion int) ([]Event, error)
-    
-    // Subscribe to events (for projections)
-    Subscribe(ctx context.Context, fromPosition int64) (<-chan Event, error)
+    List<DomainEvent> load(String aggregateId);
+
+    // Load events from a specific version (for rebuilding from snapshot)
+    List<DomainEvent> loadFrom(String aggregateId, int fromVersion);
+}
+
+// PostgreSQL-backed implementation
+@Repository
+@RequiredArgsConstructor
+public class PostgresEventStore implements EventStore {
+
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    @Transactional
+    public void append(String aggregateId, int expectedVersion, List<DomainEvent> events) {
+        int currentVersion = jdbc.queryForObject(
+            "SELECT COALESCE(MAX(version), 0) FROM event_store WHERE aggregate_id = ?",
+            Integer.class, aggregateId);
+
+        if (currentVersion != expectedVersion) {
+            throw new OptimisticLockingException(
+                "Expected version " + expectedVersion + " but found " + currentVersion);
+        }
+
+        int version = expectedVersion;
+        for (DomainEvent event : events) {
+            jdbc.update(
+                "INSERT INTO event_store (aggregate_id, version, event_type, payload, occurred_at) " +
+                "VALUES (?, ?, ?, ?::jsonb, ?)",
+                aggregateId, ++version, event.getEventType(),
+                objectMapper.writeValueAsString(event), Instant.now());
+        }
+    }
 }
 ```
 

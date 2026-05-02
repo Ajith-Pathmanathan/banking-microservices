@@ -120,385 +120,374 @@ A central orchestrator controls the saga:
 
 ---
 
-## Implementation
+## Implementation (Spring Boot / Java)
 
-### Saga State Machine
+### Saga Domain Model
 
-```go
-// domain/saga.go
-package domain
+```java
+// domain/entity/Saga.java
+package com.yourbank.transaction.saga.domain;
 
-type SagaStatus string
+import jakarta.persistence.*;
+import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
-const (
-    SagaStatusInitiated    SagaStatus = "initiated"
-    SagaStatusExecuting    SagaStatus = "executing"
-    SagaStatusCompleted    SagaStatus = "completed"
-    SagaStatusFailed       SagaStatus = "failed"
-    SagaStatusCompensating SagaStatus = "compensating"
-    SagaStatusCompensated  SagaStatus = "compensated"
-)
+import java.time.Instant;
+import java.util.*;
 
-type SagaStepStatus string
+@Entity
+@Table(name = "sagas")
+@Getter @Setter
+@NoArgsConstructor
+public class Saga {
 
-const (
-    StepStatusPending     SagaStepStatus = "pending"
-    StepStatusExecuting   SagaStepStatus = "executing"
-    StepStatusCompleted   SagaStepStatus = "completed"
-    StepStatusFailed      SagaStepStatus = "failed"
-    StepStatusCompensating SagaStepStatus = "compensating"
-    StepStatusCompensated SagaStepStatus = "compensated"
-)
+    @Id
+    private UUID id;
 
-type Saga struct {
-    ID              string
-    Type            string
-    Status          SagaStatus
-    CurrentStep     int
-    Data            map[string]interface{}
-    Steps           []SagaStep
-    Error           string
-    CreatedAt       time.Time
-    UpdatedAt       time.Time
-    CompletedAt     *time.Time
+    @Column(nullable = false)
+    private String type;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private SagaStatus status = SagaStatus.INITIATED;
+
+    @Column(name = "current_step")
+    private int currentStep = 0;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    private Map<String, Object> data = new HashMap<>();
+
+    private String error;
+
+    @Column(name = "created_at")
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "updated_at")
+    private Instant updatedAt = Instant.now();
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
+
+    @OneToMany(mappedBy = "saga", cascade = CascadeType.ALL, fetch = FetchType.EAGER)
+    @OrderBy("stepNumber ASC")
+    private List<SagaStep> steps = new ArrayList<>();
+
+    @PreUpdate
+    void onUpdate() { this.updatedAt = Instant.now(); }
 }
 
-type SagaStep struct {
-    Number          int
-    Name            string
-    Status          SagaStepStatus
-    Request         []byte
-    Response        []byte
-    Error           string
-    StartedAt       *time.Time
-    CompletedAt     *time.Time
-    CompensatedAt   *time.Time
+public enum SagaStatus {
+    INITIATED, EXECUTING, COMPLETED, FAILED, COMPENSATING, COMPENSATED
+}
+```
+
+### Step Executor Interface
+
+```java
+// saga/StepExecutor.java
+package com.yourbank.transaction.saga;
+
+import java.util.Map;
+
+public interface StepExecutor {
+    String stepName();
+    Map<String, Object> execute(Map<String, Object> data);
+    void compensate(Map<String, Object> data);
 }
 ```
 
 ### Saga Orchestrator
 
-```go
-// saga/orchestrator.go
-package saga
+```java
+// saga/SagaOrchestrator.java
+package com.yourbank.transaction.saga;
 
-import (
-    "context"
-    "fmt"
-    "time"
-)
+import com.yourbank.transaction.saga.domain.*;
+import com.yourbank.transaction.saga.repository.SagaRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
-type SagaOrchestrator struct {
-    repo      SagaRepository
-    executors map[string]StepExecutor
-    logger    *zap.Logger
-}
+import java.time.Instant;
+import java.util.*;
 
-type StepExecutor interface {
-    Execute(ctx context.Context, data map[string]interface{}) ([]byte, error)
-    Compensate(ctx context.Context, data map[string]interface{}) error
-}
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SagaOrchestrator {
 
-func (o *SagaOrchestrator) Execute(ctx context.Context, saga *Saga) error {
-    o.logger.Info("Starting saga execution",
-        zap.String("saga_id", saga.ID),
-        zap.String("type", saga.Type),
-    )
-    
-    saga.Status = SagaStatusExecuting
-    o.repo.Update(ctx, saga)
-    
-    for i := saga.CurrentStep; i < len(saga.Steps); i++ {
-        step := &saga.Steps[i]
-        saga.CurrentStep = i
-        
-        o.logger.Info("Executing saga step",
-            zap.String("saga_id", saga.ID),
-            zap.Int("step", i),
-            zap.String("step_name", step.Name),
-        )
-        
-        step.Status = StepStatusExecuting
-        now := time.Now()
-        step.StartedAt = &now
-        o.repo.Update(ctx, saga)
-        
-        executor, ok := o.executors[step.Name]
-        if !ok {
-            return fmt.Errorf("no executor for step: %s", step.Name)
+    private final SagaRepository sagaRepository;
+    private final Map<String, StepExecutor> executors; // Spring autowires by bean name
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void execute(Saga saga) {
+        log.info("Starting saga: {} type={}", saga.getId(), saga.getType());
+        saga.setStatus(SagaStatus.EXECUTING);
+        sagaRepository.save(saga);
+
+        for (int i = saga.getCurrentStep(); i < saga.getSteps().size(); i++) {
+            SagaStep step = saga.getSteps().get(i);
+            saga.setCurrentStep(i);
+
+            log.info("Executing saga step {} name={}", i, step.getName());
+            step.setStatus(SagaStepStatus.EXECUTING);
+            step.setStartedAt(Instant.now());
+            sagaRepository.save(saga);
+
+            StepExecutor executor = executors.get(step.getName());
+            if (executor == null) {
+                failSaga(saga, step, "No executor for step: " + step.getName());
+                compensate(saga);
+                return;
+            }
+
+            try {
+                Map<String, Object> result = executor.execute(saga.getData());
+                saga.getData().putAll(result); // Pass output to next step
+                step.setStatus(SagaStepStatus.COMPLETED);
+                step.setCompletedAt(Instant.now());
+                sagaRepository.save(saga);
+            } catch (Exception e) {
+                log.warn("Saga step failed: {} error={}", step.getName(), e.getMessage());
+                failSaga(saga, step, e.getMessage());
+                compensate(saga);
+                return;
+            }
         }
-        
-        response, err := executor.Execute(ctx, saga.Data)
-        if err != nil {
-            step.Status = StepStatusFailed
-            step.Error = err.Error()
-            saga.Status = SagaStatusFailed
-            saga.Error = err.Error()
-            o.repo.Update(ctx, saga)
-            
-            // Trigger compensation
-            o.logger.Warn("Saga step failed, starting compensation",
-                zap.String("saga_id", saga.ID),
-                zap.Int("step", i),
-                zap.Error(err),
-            )
-            return o.Compensate(ctx, saga)
-        }
-        
-        step.Response = response
-        step.Status = StepStatusCompleted
-        completed := time.Now()
-        step.CompletedAt = &completed
-        
-        // Merge response data into saga data for next steps
-        o.mergeResponseData(saga.Data, response)
-        o.repo.Update(ctx, saga)
+
+        saga.setStatus(SagaStatus.COMPLETED);
+        saga.setCompletedAt(Instant.now());
+        sagaRepository.save(saga);
+        log.info("Saga completed: {}", saga.getId());
     }
-    
-    saga.Status = SagaStatusCompleted
-    now := time.Now()
-    saga.CompletedAt = &now
-    o.repo.Update(ctx, saga)
-    
-    o.logger.Info("Saga completed successfully",
-        zap.String("saga_id", saga.ID),
-    )
-    
-    return nil
-}
 
-func (o *SagaOrchestrator) Compensate(ctx context.Context, saga *Saga) error {
-    saga.Status = SagaStatusCompensating
-    o.repo.Update(ctx, saga)
-    
-    // Compensate in reverse order
-    for i := saga.CurrentStep; i >= 0; i-- {
-        step := &saga.Steps[i]
-        
-        // Only compensate completed steps
-        if step.Status != StepStatusCompleted {
-            continue
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void compensate(Saga saga) {
+        log.warn("Compensating saga: {}", saga.getId());
+        saga.setStatus(SagaStatus.COMPENSATING);
+        sagaRepository.save(saga);
+
+        // Compensate in reverse order from the failed step
+        List<SagaStep> completedSteps = saga.getSteps().stream()
+            .filter(s -> s.getStatus() == SagaStepStatus.COMPLETED)
+            .sorted(Comparator.comparingInt(SagaStep::getStepNumber).reversed())
+            .toList();
+
+        for (SagaStep step : completedSteps) {
+            step.setStatus(SagaStepStatus.COMPENSATING);
+            sagaRepository.save(saga);
+
+            StepExecutor executor = executors.get(step.getName());
+            if (executor == null) {
+                log.error("No executor for compensation step: {}", step.getName());
+                continue;
+            }
+
+            try {
+                executor.compensate(saga.getData());
+                step.setStatus(SagaStepStatus.COMPENSATED);
+                step.setCompensatedAt(Instant.now());
+            } catch (Exception e) {
+                log.error("Compensation failed for step {}: {}", step.getName(), e.getMessage());
+                step.setCompensationAttempts(step.getCompensationAttempts() + 1);
+                // Background recovery job will retry
+            }
+            sagaRepository.save(saga);
         }
-        
-        o.logger.Info("Compensating saga step",
-            zap.String("saga_id", saga.ID),
-            zap.Int("step", i),
-            zap.String("step_name", step.Name),
-        )
-        
-        step.Status = StepStatusCompensating
-        o.repo.Update(ctx, saga)
-        
-        executor, ok := o.executors[step.Name]
-        if !ok {
-            o.logger.Error("No executor for compensation",
-                zap.String("step_name", step.Name),
-            )
-            continue
-        }
-        
-        if err := executor.Compensate(ctx, saga.Data); err != nil {
-            o.logger.Error("Compensation failed",
-                zap.String("saga_id", saga.ID),
-                zap.Int("step", i),
-                zap.Error(err),
-            )
-            // Continue compensating other steps even if one fails
-            // This should be retried by a background job
-        }
-        
-        step.Status = StepStatusCompensated
-        now := time.Now()
-        step.CompensatedAt = &now
-        o.repo.Update(ctx, saga)
+
+        saga.setStatus(SagaStatus.COMPENSATED);
+        sagaRepository.save(saga);
     }
-    
-    saga.Status = SagaStatusCompensated
-    o.repo.Update(ctx, saga)
-    
-    return fmt.Errorf("saga compensated: %s", saga.Error)
-}
-```
 
-### Transfer Saga Definition
-
-```go
-// saga/transfer_saga.go
-package saga
-
-func NewTransferSaga(req TransferRequest) *Saga {
-    return &Saga{
-        ID:   uuid.New().String(),
-        Type: "internal_transfer",
-        Status: SagaStatusInitiated,
-        CurrentStep: 0,
-        Data: map[string]interface{}{
-            "from_account_id": req.FromAccountID,
-            "to_account_id":   req.ToAccountID,
-            "amount":          req.Amount,
-            "currency":        req.Currency,
-            "idempotency_key": req.IdempotencyKey,
-            "user_id":         req.UserID,
-        },
-        Steps: []SagaStep{
-            {Number: 0, Name: "validate_accounts", Status: StepStatusPending},
-            {Number: 1, Name: "check_balance", Status: StepStatusPending},
-            {Number: 2, Name: "create_hold", Status: StepStatusPending},
-            {Number: 3, Name: "debit_source", Status: StepStatusPending},
-            {Number: 4, Name: "credit_destination", Status: StepStatusPending},
-            {Number: 5, Name: "release_hold", Status: StepStatusPending},
-            {Number: 6, Name: "complete_transaction", Status: StepStatusPending},
-        },
-        CreatedAt: time.Now(),
-        UpdatedAt: time.Now(),
+    private void failSaga(Saga saga, SagaStep step, String error) {
+        step.setStatus(SagaStepStatus.FAILED);
+        step.setError(error);
+        saga.setStatus(SagaStatus.FAILED);
+        saga.setError(error);
+        sagaRepository.save(saga);
     }
 }
 ```
 
-### Step Executors
+### Transfer Saga Factory
 
-```go
-// saga/steps/validate_accounts.go
-package steps
+```java
+// saga/TransferSagaFactory.java
+package com.yourbank.transaction.saga;
 
-type ValidateAccountsExecutor struct {
-    accountClient AccountServiceClient
-}
+import com.yourbank.transaction.saga.domain.*;
+import org.springframework.stereotype.Component;
 
-func (e *ValidateAccountsExecutor) Execute(ctx context.Context, data map[string]interface{}) ([]byte, error) {
-    fromAccountID := data["from_account_id"].(string)
-    toAccountID := data["to_account_id"].(string)
-    userID := data["user_id"].(string)
-    
-    // Check source account exists and belongs to user
-    fromAccount, err := e.accountClient.GetAccount(ctx, fromAccountID)
-    if err != nil {
-        return nil, fmt.Errorf("source account not found: %w", err)
+import java.util.*;
+
+@Component
+public class TransferSagaFactory {
+
+    public Saga createTransferSaga(TransferRequest request) {
+        Saga saga = new Saga();
+        saga.setId(UUID.randomUUID());
+        saga.setType("internal_transfer");
+        saga.setStatus(SagaStatus.INITIATED);
+
+        saga.setData(new HashMap<>(Map.of(
+            "from_account_id", request.getFromAccountId().toString(),
+            "to_account_id",   request.getToAccountId().toString(),
+            "amount",          request.getAmount().toPlainString(),
+            "currency",        request.getCurrency(),
+            "idempotency_key", request.getIdempotencyKey(),
+            "user_id",         request.getUserId().toString()
+        )));
+
+        saga.setSteps(List.of(
+            step(0, "validateAccounts"),
+            step(1, "checkBalance"),
+            step(2, "createHold"),
+            step(3, "debitSource"),
+            step(4, "creditDestination"),
+            step(5, "releaseHold"),
+            step(6, "completeTransaction")
+        ));
+
+        return saga;
     }
-    
-    if fromAccount.UserID != userID {
-        return nil, fmt.Errorf("source account does not belong to user")
-    }
-    
-    if fromAccount.Status != "active" {
-        return nil, fmt.Errorf("source account is not active: %s", fromAccount.Status)
-    }
-    
-    // Check destination account exists
-    toAccount, err := e.accountClient.GetAccount(ctx, toAccountID)
-    if err != nil {
-        return nil, fmt.Errorf("destination account not found: %w", err)
-    }
-    
-    if toAccount.Status != "active" {
-        return nil, fmt.Errorf("destination account is not active: %s", toAccount.Status)
-    }
-    
-    return json.Marshal(map[string]interface{}{
-        "from_account_validated": true,
-        "to_account_validated":   true,
-    })
-}
 
-func (e *ValidateAccountsExecutor) Compensate(ctx context.Context, data map[string]interface{}) error {
-    // No compensation needed for validation
-    return nil
-}
-```
-
-```go
-// saga/steps/create_hold.go
-package steps
-
-type CreateHoldExecutor struct {
-    ledgerClient LedgerServiceClient
-}
-
-func (e *CreateHoldExecutor) Execute(ctx context.Context, data map[string]interface{}) ([]byte, error) {
-    accountID := data["from_account_id"].(string)
-    amount := data["amount"].(string)
-    currency := data["currency"].(string)
-    
-    hold, err := e.ledgerClient.CreateHold(ctx, &CreateHoldRequest{
-        AccountID:   accountID,
-        Amount:      amount,
-        Currency:    currency,
-        HoldType:    "transfer_pending",
-        ReferenceID: data["idempotency_key"].(string),
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to create hold: %w", err)
+    private SagaStep step(int number, String name) {
+        SagaStep s = new SagaStep();
+        s.setStepNumber(number);
+        s.setName(name);
+        s.setStatus(SagaStepStatus.PENDING);
+        return s;
     }
-    
-    // Store hold ID in saga data for compensation
-    data["hold_id"] = hold.ID
-    
-    return json.Marshal(map[string]interface{}{
-        "hold_id": hold.ID,
-    })
-}
-
-func (e *CreateHoldExecutor) Compensate(ctx context.Context, data map[string]interface{}) error {
-    holdID, ok := data["hold_id"].(string)
-    if !ok {
-        return nil // No hold was created
-    }
-    
-    return e.ledgerClient.ReleaseHold(ctx, holdID)
 }
 ```
 
-```go
-// saga/steps/debit_source.go
-package steps
+### Step Executor Examples
 
-type DebitSourceExecutor struct {
-    ledgerClient LedgerServiceClient
-}
+```java
+// saga/steps/ValidateAccountsStep.java
+package com.yourbank.transaction.saga.steps;
 
-func (e *DebitSourceExecutor) Execute(ctx context.Context, data map[string]interface{}) ([]byte, error) {
-    accountID := data["from_account_id"].(string)
-    amount := data["amount"].(string)
-    currency := data["currency"].(string)
-    idempotencyKey := data["idempotency_key"].(string)
-    
-    entry, err := e.ledgerClient.CreateJournalEntry(ctx, &CreateJournalEntryRequest{
-        IdempotencyKey: idempotencyKey + "_debit",
-        AccountID:      accountID,
-        EntryType:      "debit",
-        Amount:         amount,
-        Currency:       currency,
-        Description:    "Transfer debit",
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to debit source: %w", err)
+import com.yourbank.transaction.saga.StepExecutor;
+import com.yourbank.transaction.client.AccountServiceClient;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+
+@Component("validateAccounts")  // bean name must match saga step name
+@RequiredArgsConstructor
+public class ValidateAccountsStep implements StepExecutor {
+
+    private final AccountServiceClient accountClient;
+
+    @Override
+    public String stepName() { return "validateAccounts"; }
+
+    @Override
+    public Map<String, Object> execute(Map<String, Object> data) {
+        String fromAccountId = (String) data.get("from_account_id");
+        String toAccountId   = (String) data.get("to_account_id");
+        String userId        = (String) data.get("user_id");
+
+        var fromAccount = accountClient.getAccount(fromAccountId);
+        if (!fromAccount.getUserId().toString().equals(userId)) {
+            throw new IllegalStateException("Source account does not belong to user");
+        }
+        if (!"active".equals(fromAccount.getStatus())) {
+            throw new IllegalStateException("Source account is not active: " + fromAccount.getStatus());
+        }
+
+        var toAccount = accountClient.getAccount(toAccountId);
+        if (!"active".equals(toAccount.getStatus())) {
+            throw new IllegalStateException("Destination account is not active");
+        }
+
+        return Map.of("from_account_validated", true, "to_account_validated", true);
     }
-    
-    data["debit_entry_id"] = entry.ID
-    
-    return json.Marshal(map[string]interface{}{
-        "debit_entry_id":   entry.ID,
-        "new_balance":      entry.BalanceAfter,
-    })
-}
 
-func (e *DebitSourceExecutor) Compensate(ctx context.Context, data map[string]interface{}) error {
-    entryID, ok := data["debit_entry_id"].(string)
-    if !ok {
-        return nil
+    @Override
+    public void compensate(Map<String, Object> data) {
+        // No compensation needed for read-only validation
     }
-    
-    _, err := e.ledgerClient.CreateJournalEntry(ctx, &CreateJournalEntryRequest{
-        IdempotencyKey: data["idempotency_key"].(string) + "_debit_reversal",
-        AccountID:      data["from_account_id"].(string),
-        EntryType:      "credit",
-        Amount:         data["amount"].(string),
-        Currency:       data["currency"].(string),
-        Description:    "Transfer debit reversal",
-        ReversesEntry:  entryID,
-    })
-    
-    return err
+}
+```
+
+```java
+// saga/steps/CreateHoldStep.java
+@Component("createHold")
+@RequiredArgsConstructor
+public class CreateHoldStep implements StepExecutor {
+
+    private final LedgerServiceClient ledgerClient;
+
+    @Override
+    public String stepName() { return "createHold"; }
+
+    @Override
+    public Map<String, Object> execute(Map<String, Object> data) {
+        var hold = ledgerClient.createHold(
+            (String) data.get("from_account_id"),
+            (String) data.get("amount"),
+            (String) data.get("currency"),
+            "transfer_pending",
+            (String) data.get("idempotency_key")
+        );
+        return Map.of("hold_id", hold.getHoldId());
+    }
+
+    @Override
+    public void compensate(Map<String, Object> data) {
+        String holdId = (String) data.get("hold_id");
+        if (holdId != null) {
+            ledgerClient.releaseHold(holdId);
+        }
+    }
+}
+```
+
+```java
+// saga/steps/DebitSourceStep.java
+@Component("debitSource")
+@RequiredArgsConstructor
+public class DebitSourceStep implements StepExecutor {
+
+    private final LedgerServiceClient ledgerClient;
+
+    @Override
+    public String stepName() { return "debitSource"; }
+
+    @Override
+    public Map<String, Object> execute(Map<String, Object> data) {
+        String idempotencyKey = (String) data.get("idempotency_key");
+        var entry = ledgerClient.createJournalEntry(
+            idempotencyKey + "_debit",
+            (String) data.get("from_account_id"),
+            "debit",
+            (String) data.get("amount"),
+            (String) data.get("currency"),
+            "Transfer debit"
+        );
+        return Map.of("debit_entry_id", entry.getJournalEntryId());
+    }
+
+    @Override
+    public void compensate(Map<String, Object> data) {
+        String entryId = (String) data.get("debit_entry_id");
+        if (entryId != null) {
+            // Compensating transaction: credit back the debited amount
+            ledgerClient.createJournalEntry(
+                (String) data.get("idempotency_key") + "_debit_reversal",
+                (String) data.get("from_account_id"),
+                "credit",
+                (String) data.get("amount"),
+                (String) data.get("currency"),
+                "Transfer debit reversal - compensating transaction"
+            );
+        }
+    }
 }
 ```
 

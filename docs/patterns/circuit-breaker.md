@@ -91,458 +91,190 @@ With Circuit Breaker:
 
 ---
 
-## Implementation in Go
+## Implementation with Resilience4j (Spring Boot)
 
-### Basic Circuit Breaker
+Resilience4j is the standard circuit breaker library for Spring Boot. There is no need to implement circuit breaker logic manually.
 
-```go
-// circuitbreaker/circuitbreaker.go
-package circuitbreaker
+### Maven Dependency
 
-import (
-    "errors"
-    "sync"
-    "time"
-)
-
-var (
-    ErrCircuitOpen = errors.New("circuit breaker is open")
-)
-
-type State int
-
-const (
-    StateClosed State = iota
-    StateOpen
-    StateHalfOpen
-)
-
-type CircuitBreaker struct {
-    name          string
-    maxFailures   int
-    timeout       time.Duration
-    halfOpenMax   int
-    
-    mu            sync.RWMutex
-    state         State
-    failures      int
-    successes     int
-    lastFailure   time.Time
-    halfOpenCalls int
-}
-
-type Config struct {
-    Name            string
-    MaxFailures     int           // Failures before opening
-    Timeout         time.Duration // Time before trying half-open
-    HalfOpenMaxCalls int          // Calls allowed in half-open
-}
-
-func New(cfg Config) *CircuitBreaker {
-    return &CircuitBreaker{
-        name:        cfg.Name,
-        maxFailures: cfg.MaxFailures,
-        timeout:     cfg.Timeout,
-        halfOpenMax: cfg.HalfOpenMaxCalls,
-        state:       StateClosed,
-    }
-}
-
-func (cb *CircuitBreaker) Execute(fn func() error) error {
-    if !cb.allowRequest() {
-        return ErrCircuitOpen
-    }
-    
-    err := fn()
-    
-    cb.recordResult(err)
-    
-    return err
-}
-
-func (cb *CircuitBreaker) allowRequest() bool {
-    cb.mu.Lock()
-    defer cb.mu.Unlock()
-    
-    switch cb.state {
-    case StateClosed:
-        return true
-        
-    case StateOpen:
-        // Check if timeout has passed
-        if time.Since(cb.lastFailure) > cb.timeout {
-            cb.toHalfOpen()
-            return true
-        }
-        return false
-        
-    case StateHalfOpen:
-        // Limit calls in half-open state
-        if cb.halfOpenCalls < cb.halfOpenMax {
-            cb.halfOpenCalls++
-            return true
-        }
-        return false
-    }
-    
-    return false
-}
-
-func (cb *CircuitBreaker) recordResult(err error) {
-    cb.mu.Lock()
-    defer cb.mu.Unlock()
-    
-    if err != nil {
-        cb.onFailure()
-    } else {
-        cb.onSuccess()
-    }
-}
-
-func (cb *CircuitBreaker) onFailure() {
-    cb.failures++
-    cb.lastFailure = time.Now()
-    
-    switch cb.state {
-    case StateClosed:
-        if cb.failures >= cb.maxFailures {
-            cb.toOpen()
-        }
-    case StateHalfOpen:
-        cb.toOpen()
-    }
-}
-
-func (cb *CircuitBreaker) onSuccess() {
-    switch cb.state {
-    case StateClosed:
-        cb.failures = 0
-    case StateHalfOpen:
-        cb.successes++
-        if cb.successes >= cb.halfOpenMax {
-            cb.toClosed()
-        }
-    }
-}
-
-func (cb *CircuitBreaker) toOpen() {
-    cb.state = StateOpen
-    cb.failures = 0
-    cb.successes = 0
-}
-
-func (cb *CircuitBreaker) toHalfOpen() {
-    cb.state = StateHalfOpen
-    cb.halfOpenCalls = 0
-    cb.successes = 0
-}
-
-func (cb *CircuitBreaker) toClosed() {
-    cb.state = StateClosed
-    cb.failures = 0
-    cb.successes = 0
-    cb.halfOpenCalls = 0
-}
-
-func (cb *CircuitBreaker) State() State {
-    cb.mu.RLock()
-    defer cb.mu.RUnlock()
-    return cb.state
-}
+```xml
+<dependency>
+    <groupId>io.github.resilience4j</groupId>
+    <artifactId>resilience4j-spring-boot3</artifactId>
+    <version>2.2.0</version>
+</dependency>
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-aop</artifactId>
+</dependency>
 ```
 
-### Enhanced Circuit Breaker with Metrics
+### Configuration
 
-```go
-// circuitbreaker/enhanced.go
-package circuitbreaker
+```yaml
+# application.yml
+resilience4j:
+  circuitbreaker:
+    instances:
+      ledger-service:
+        failure-rate-threshold: 50           # Open at 50% failure rate
+        slow-call-rate-threshold: 50         # Also count slow calls as failures
+        slow-call-duration-threshold: 2s
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        record-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - io.grpc.StatusRuntimeException
+        ignore-exceptions:
+          - com.yourbank.exception.BusinessException
 
-import (
-    "context"
-    "time"
-    
-    "github.com/prometheus/client_golang/prometheus"
-)
+      payment-provider:
+        failure-rate-threshold: 30           # Stricter for payment
+        wait-duration-in-open-state: 60s
+        permitted-number-of-calls-in-half-open-state: 2
 
-type EnhancedCircuitBreaker struct {
-    *CircuitBreaker
-    
-    // Metrics
-    requestsTotal    *prometheus.CounterVec
-    stateGauge       prometheus.Gauge
-    latencyHistogram prometheus.Histogram
-    
-    // Callbacks
-    onStateChange func(from, to State)
-    
-    // Fallback
-    fallback func(ctx context.Context) (interface{}, error)
-}
+      notification-service:
+        failure-rate-threshold: 70           # More lenient for non-critical
+        wait-duration-in-open-state: 15s
 
-type EnhancedConfig struct {
-    Config
-    OnStateChange func(from, to State)
-    Fallback      func(ctx context.Context) (interface{}, error)
-}
+  retry:
+    instances:
+      ledger-service:
+        max-attempts: 3
+        wait-duration: 500ms
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - io.grpc.StatusRuntimeException
 
-func NewEnhanced(cfg EnhancedConfig) *EnhancedCircuitBreaker {
-    ecb := &EnhancedCircuitBreaker{
-        CircuitBreaker: New(cfg.Config),
-        onStateChange:  cfg.OnStateChange,
-        fallback:       cfg.Fallback,
-    }
-    
-    ecb.initMetrics(cfg.Name)
-    
-    return ecb
-}
-
-func (ecb *EnhancedCircuitBreaker) initMetrics(name string) {
-    ecb.requestsTotal = prometheus.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "circuit_breaker_requests_total",
-            Help: "Total requests by circuit breaker",
-        },
-        []string{"circuit", "result"},
-    )
-    
-    ecb.stateGauge = prometheus.NewGauge(
-        prometheus.GaugeOpts{
-            Name:        "circuit_breaker_state",
-            Help:        "Current state (0=closed, 1=open, 2=half-open)",
-            ConstLabels: prometheus.Labels{"circuit": name},
-        },
-    )
-    
-    ecb.latencyHistogram = prometheus.NewHistogram(
-        prometheus.HistogramOpts{
-            Name:        "circuit_breaker_latency_seconds",
-            Help:        "Request latency",
-            ConstLabels: prometheus.Labels{"circuit": name},
-            Buckets:     []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
-        },
-    )
-    
-    prometheus.MustRegister(ecb.requestsTotal, ecb.stateGauge, ecb.latencyHistogram)
-}
-
-func (ecb *EnhancedCircuitBreaker) ExecuteWithFallback(
-    ctx context.Context,
-    fn func(ctx context.Context) (interface{}, error),
-) (interface{}, error) {
-    start := time.Now()
-    
-    if !ecb.allowRequest() {
-        ecb.requestsTotal.WithLabelValues(ecb.name, "circuit_open").Inc()
-        
-        if ecb.fallback != nil {
-            return ecb.fallback(ctx)
-        }
-        return nil, ErrCircuitOpen
-    }
-    
-    result, err := fn(ctx)
-    
-    ecb.latencyHistogram.Observe(time.Since(start).Seconds())
-    ecb.recordResult(err)
-    ecb.stateGauge.Set(float64(ecb.state))
-    
-    if err != nil {
-        ecb.requestsTotal.WithLabelValues(ecb.name, "failure").Inc()
-        
-        // Try fallback on failure
-        if ecb.fallback != nil {
-            return ecb.fallback(ctx)
-        }
-        return nil, err
-    }
-    
-    ecb.requestsTotal.WithLabelValues(ecb.name, "success").Inc()
-    return result, nil
-}
+  timelimiter:
+    instances:
+      payment-provider:
+        timeout-duration: 5s
 ```
 
----
+### Annotation-Based Usage
 
-## Using Sony's gobreaker Library
-
-For production, use battle-tested libraries:
-
-```go
-// client/ledger_client.go
-package client
-
-import (
-    "context"
-    "time"
-    
-    "github.com/sony/gobreaker"
-)
-
-type LedgerClient struct {
-    grpcClient LedgerServiceClient
-    cb         *gobreaker.CircuitBreaker
-}
-
-func NewLedgerClient(grpcClient LedgerServiceClient) *LedgerClient {
-    settings := gobreaker.Settings{
-        Name:        "ledger-service",
-        MaxRequests: 3,                    // Max requests in half-open
-        Interval:    10 * time.Second,     // Interval to clear counts
-        Timeout:     30 * time.Second,     // Time in open state
-        ReadyToTrip: func(counts gobreaker.Counts) bool {
-            // Open when failure ratio > 50% with at least 10 requests
-            failureRatio := float64(counts.TotalFailures) / float64(counts.Requests)
-            return counts.Requests >= 10 && failureRatio >= 0.5
-        },
-        OnStateChange: func(name string, from, to gobreaker.State) {
-            log.Printf("Circuit breaker %s: %s -> %s", name, from, to)
-            // Emit metric
-            circuitBreakerState.WithLabelValues(name).Set(float64(to))
-        },
-        IsSuccessful: func(err error) bool {
-            // Only count certain errors as failures
-            if err == nil {
-                return true
-            }
-            // Don't count client errors (4xx) as circuit breaker failures
-            if isClientError(err) {
-                return true
-            }
-            return false
-        },
-    }
-    
-    return &LedgerClient{
-        grpcClient: grpcClient,
-        cb:         gobreaker.NewCircuitBreaker(settings),
-    }
-}
-
-func (c *LedgerClient) GetBalance(ctx context.Context, accountID string) (*Balance, error) {
-    result, err := c.cb.Execute(func() (interface{}, error) {
-        return c.grpcClient.GetBalance(ctx, &GetBalanceRequest{
-            AccountId: accountID,
-        })
-    })
-    
-    if err != nil {
-        if errors.Is(err, gobreaker.ErrOpenState) {
-            // Return cached value or error
-            return c.getCachedBalance(accountID)
-        }
-        return nil, err
-    }
-    
-    balance := result.(*Balance)
-    c.cacheBalance(accountID, balance)
-    
-    return balance, nil
-}
-
-func (c *LedgerClient) getCachedBalance(accountID string) (*Balance, error) {
-    // Try to return cached value
-    cached, err := c.cache.Get(ctx, "balance:"+accountID)
-    if err == nil {
-        return cached, nil
-    }
-    
-    return nil, fmt.Errorf("ledger service unavailable and no cached balance")
-}
-```
-
----
-
-## Spring Boot Implementation with Resilience4j
-
-```kotlin
-// config/ResilienceConfig.kt
-@Configuration
-class ResilienceConfig {
-    
-    @Bean
-    fun ledgerCircuitBreaker(registry: CircuitBreakerRegistry): CircuitBreaker {
-        val config = CircuitBreakerConfig.custom()
-            .failureRateThreshold(50f)              // Open at 50% failure rate
-            .slowCallRateThreshold(50f)             // Also open on slow calls
-            .slowCallDurationThreshold(Duration.ofSeconds(2))
-            .waitDurationInOpenState(Duration.ofSeconds(30))
-            .permittedNumberOfCallsInHalfOpenState(3)
-            .slidingWindowType(SlidingWindowType.COUNT_BASED)
-            .slidingWindowSize(10)
-            .minimumNumberOfCalls(5)
-            .recordExceptions(IOException::class.java, TimeoutException::class.java)
-            .ignoreExceptions(BusinessException::class.java)
-            .build()
-        
-        return registry.circuitBreaker("ledger-service", config)
-    }
-}
-```
-
-```kotlin
-// client/LedgerClient.kt
+```java
+// service/PaymentService.java
 @Service
-class LedgerClient(
-    private val webClient: WebClient,
-    @Qualifier("ledgerCircuitBreaker") private val circuitBreaker: CircuitBreaker,
-    private val redisTemplate: RedisTemplate<String, Balance>
-) {
-    
-    private val logger = LoggerFactory.getLogger(LedgerClient::class.java)
-    
-    suspend fun getBalance(accountId: String): Balance {
-        return try {
-            circuitBreaker.executeSupplier {
-                runBlocking {
-                    webClient.get()
-                        .uri("/v1/balances/$accountId")
-                        .retrieve()
-                        .awaitBody<Balance>()
-                        .also { cacheBalance(accountId, it) }
-                }
-            }
-        } catch (e: CallNotPermittedException) {
-            logger.warn("Circuit breaker open for ledger service, using cached balance")
-            getCachedBalance(accountId)
-                ?: throw ServiceUnavailableException("Ledger service unavailable")
-        }
-    }
-    
-    private fun cacheBalance(accountId: String, balance: Balance) {
-        redisTemplate.opsForValue().set(
-            "balance:$accountId",
-            balance,
-            Duration.ofMinutes(5)
-        )
-    }
-    
-    private fun getCachedBalance(accountId: String): Balance? {
-        return redisTemplate.opsForValue().get("balance:$accountId")
-    }
-}
-```
+@RequiredArgsConstructor
+@Slf4j
+public class PaymentService {
 
-```kotlin
-// Using annotations
-@Service
-class PaymentService(
-    private val paymentProvider: PaymentProvider
-) {
-    
+    private final PaymentProvider paymentProvider;
+
     @CircuitBreaker(name = "payment-provider", fallbackMethod = "processPaymentFallback")
     @Retry(name = "payment-provider")
     @TimeLimiter(name = "payment-provider")
-    suspend fun processPayment(request: PaymentRequest): PaymentResponse {
-        return paymentProvider.process(request)
+    public CompletableFuture<PaymentResponse> processPayment(PaymentRequest request) {
+        return CompletableFuture.supplyAsync(() -> paymentProvider.process(request));
     }
-    
-    private fun processPaymentFallback(request: PaymentRequest, e: Exception): PaymentResponse {
-        logger.error("Payment provider failed, returning pending status", e)
-        return PaymentResponse(
-            status = PaymentStatus.PENDING,
-            message = "Payment queued for processing"
-        )
+
+    // Fallback must have same return type and accept the exception as last parameter
+    private CompletableFuture<PaymentResponse> processPaymentFallback(
+            PaymentRequest request, Exception e) {
+        log.error("Payment provider failed, queuing for retry: {}", e.getMessage());
+        return CompletableFuture.completedFuture(PaymentResponse.builder()
+                .status(PaymentStatus.PENDING)
+                .message("Payment queued for processing")
+                .build());
+    }
+}
+```
+
+### Programmatic Usage with Cached Fallback
+
+```java
+// grpc/client/LedgerGrpcClient.java
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class LedgerGrpcClient {
+
+    @GrpcClient("ledger-service")
+    private LedgerServiceGrpc.LedgerServiceBlockingStub ledgerStub;
+
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final StringRedisTemplate redisTemplate;
+    private final ObjectMapper objectMapper;
+
+    public Balance getBalance(UUID accountId) {
+        CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker("ledger-service");
+
+        try {
+            return cb.executeSupplier(() -> {
+                GetBalanceResponse resp = ledgerStub
+                    .withDeadlineAfter(5, TimeUnit.SECONDS)
+                    .getBalance(GetBalanceRequest.newBuilder()
+                            .setAccountId(accountId.toString())
+                            .build());
+                Balance balance = Balance.fromProto(resp);
+                cacheBalance(accountId, balance);
+                return balance;
+            });
+        } catch (CallNotPermittedException e) {
+            log.warn("Circuit breaker open for ledger-service, using cached balance");
+            return getCachedBalance(accountId)
+                    .orElseThrow(() -> new ServiceUnavailableException("Ledger service unavailable"));
+        }
+    }
+
+    private void cacheBalance(UUID accountId, Balance balance) {
+        try {
+            redisTemplate.opsForValue().set(
+                "balance:" + accountId,
+                objectMapper.writeValueAsString(balance),
+                Duration.ofMinutes(5));
+        } catch (JsonProcessingException ignored) {}
+    }
+
+    private Optional<Balance> getCachedBalance(UUID accountId) {
+        String cached = redisTemplate.opsForValue().get("balance:" + accountId);
+        if (cached == null) return Optional.empty();
+        try {
+            return Optional.of(objectMapper.readValue(cached, Balance.class));
+        } catch (JsonProcessingException e) {
+            return Optional.empty();
+        }
+    }
+}
+```
+
+### State Change Listener (for Alerting)
+
+```java
+// config/ResilienceConfig.java
+@Configuration
+@RequiredArgsConstructor
+@Slf4j
+public class ResilienceConfig {
+
+    private final MeterRegistry meterRegistry;
+
+    @Bean
+    public CircuitBreakerRegistry circuitBreakerRegistry() {
+        CircuitBreakerRegistry registry = CircuitBreakerRegistry.ofDefaults();
+
+        registry.getEventPublisher().onEntryAdded(event -> {
+            CircuitBreaker cb = event.getAddedEntry();
+            cb.getEventPublisher().onStateTransition(transition -> {
+                String name = transition.getCircuitBreakerName();
+                String from = transition.getStateTransition().getFromState().name();
+                String to = transition.getStateTransition().getToState().name();
+                log.warn("Circuit breaker {} transitioned {} → {}", name, from, to);
+
+                // Expose to Prometheus
+                meterRegistry.gauge("circuit_breaker_state",
+                        Tags.of("name", name),
+                        transition.getStateTransition().getToState().ordinal());
+            });
+        });
+
+        return registry;
     }
 }
 ```
@@ -551,55 +283,28 @@ class PaymentService(
 
 ## Circuit Breaker per Service
 
-Each external service should have its own circuit breaker:
+Each external service should have its own circuit breaker, configured by criticality in `application.yml`. The names in `@CircuitBreaker(name = "...")` annotations must match the instance names in `resilience4j.circuitbreaker.instances`.
 
-```go
-// client/clients.go
-package client
-
-type ServiceClients struct {
-    Ledger      *LedgerClient
-    Account     *AccountClient
-    Payment     *PaymentClient
-    Notification *NotificationClient
-}
-
-func NewServiceClients(cfg Config) *ServiceClients {
-    return &ServiceClients{
-        Ledger: NewLedgerClient(
-            newGRPCClient(cfg.LedgerURL),
-            circuitBreakerConfig{
-                Name:        "ledger",
-                MaxFailures: 5,
-                Timeout:     30 * time.Second,
-            },
-        ),
-        Account: NewAccountClient(
-            newGRPCClient(cfg.AccountURL),
-            circuitBreakerConfig{
-                Name:        "account",
-                MaxFailures: 5,
-                Timeout:     30 * time.Second,
-            },
-        ),
-        Payment: NewPaymentClient(
-            newHTTPClient(cfg.PaymentURL),
-            circuitBreakerConfig{
-                Name:        "payment",
-                MaxFailures: 3,     // Stricter for payment
-                Timeout:     60 * time.Second,
-            },
-        ),
-        Notification: NewNotificationClient(
-            newGRPCClient(cfg.NotificationURL),
-            circuitBreakerConfig{
-                Name:        "notification",
-                MaxFailures: 10,    // More lenient for non-critical
-                Timeout:     15 * time.Second,
-            },
-        ),
-    }
-}
+```yaml
+# application.yml — per-service circuit breaker instances
+resilience4j:
+  circuitbreaker:
+    instances:
+      ledger-service:
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+      account-service:
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+      payment-provider:
+        failure-rate-threshold: 30      # Stricter for payment
+        wait-duration-in-open-state: 60s
+      notification-service:
+        failure-rate-threshold: 70      # More lenient for non-critical
+        wait-duration-in-open-state: 15s
+      audit-service:
+        failure-rate-threshold: 80      # Very lenient for audit writes
+        wait-duration-in-open-state: 10s
 ```
 
 ---
@@ -607,85 +312,90 @@ func NewServiceClients(cfg Config) *ServiceClients {
 ## Fallback Strategies
 
 ### 1. Return Cached Data
-```go
-func (c *LedgerClient) getBalanceWithFallback(accountID string) (*Balance, error) {
-    result, err := c.cb.Execute(func() (interface{}, error) {
-        return c.grpcClient.GetBalance(ctx, accountID)
-    })
-    
-    if err != nil {
-        // Return cached balance (may be slightly stale)
-        return c.cache.Get("balance:" + accountID)
-    }
-    
-    return result.(*Balance), nil
+
+```java
+// In LedgerGrpcClient — fallback to Redis cached balance
+@CircuitBreaker(name = "ledger-service", fallbackMethod = "getCachedBalance")
+public Balance getBalance(UUID accountId) {
+    return Balance.fromProto(ledgerStub.getBalance(
+        GetBalanceRequest.newBuilder().setAccountId(accountId.toString()).build()));
+}
+
+private Balance getCachedBalance(UUID accountId, Exception e) {
+    log.warn("Ledger CB open, using cached balance for {}: {}", accountId, e.getMessage());
+    return Optional.ofNullable(redisTemplate.opsForValue().get("balance:" + accountId))
+            .map(json -> parseBalance(json))
+            .orElseThrow(() -> new ServiceUnavailableException("Ledger unavailable, no cached balance"));
 }
 ```
 
-### 2. Return Default Value
-```go
-func (c *NotificationClient) sendWithFallback(notif *Notification) error {
-    err := c.cb.Execute(func() error {
-        return c.send(notif)
-    })
-    
-    if err != nil {
-        // Queue for later delivery
-        return c.queue.Push(notif)
-    }
-    
-    return nil
+### 2. Queue for Later Delivery
+
+```java
+// In NotificationGrpcClient — queue notification when CB is open
+@CircuitBreaker(name = "notification-service", fallbackMethod = "queueNotification")
+public void sendNotification(NotificationRequest request) {
+    notificationStub.send(request.toProto());
+}
+
+private void queueNotification(NotificationRequest request, Exception e) {
+    log.warn("Notification CB open, queuing: {}", e.getMessage());
+    kafkaTemplate.send("banking.notification.retry", request);
 }
 ```
 
-### 3. Alternative Service
-```go
-func (c *PaymentClient) processWithFallback(payment *Payment) (*Result, error) {
-    // Try primary provider
-    result, err := c.primaryCB.Execute(func() (interface{}, error) {
-        return c.primaryProvider.Process(payment)
-    })
-    
-    if err != nil {
-        // Fall back to secondary provider
-        return c.secondaryCB.Execute(func() (interface{}, error) {
-            return c.secondaryProvider.Process(payment)
-        })
-    }
-    
-    return result.(*Result), nil
+### 3. Secondary Provider Fallback
+
+```java
+// In PaymentService — try secondary provider when primary CB is open
+@CircuitBreaker(name = "stripe-provider", fallbackMethod = "processWithSecondaryProvider")
+public PaymentResult processWithPrimaryProvider(PaymentRequest request) {
+    return stripeProvider.process(request);
+}
+
+@CircuitBreaker(name = "plaid-provider", fallbackMethod = "rejectPayment")
+private PaymentResult processWithSecondaryProvider(PaymentRequest request, Exception e) {
+    log.warn("Primary provider CB open, trying secondary: {}", e.getMessage());
+    return plaidProvider.process(request);
+}
+
+private PaymentResult rejectPayment(PaymentRequest request, Exception e) {
+    log.error("Both payment providers unavailable: {}", e.getMessage());
+    return PaymentResult.pending("All payment providers temporarily unavailable");
 }
 ```
 
 ### 4. Graceful Degradation
-```go
-func (h *TransactionHandler) getTransactionDetails(id string) (*TransactionDetails, error) {
-    details := &TransactionDetails{
-        ID: id,
+
+```java
+// Return partial response when non-critical enrichment fails
+@Transactional(readOnly = true)
+public TransactionDetailResponse getTransactionDetails(UUID transactionId) {
+    // Core data — must succeed
+    Transaction txn = transactionRepository.findById(transactionId)
+            .orElseThrow(() -> new TransactionNotFoundException(transactionId));
+
+    TransactionDetailResponse.Builder builder = TransactionDetailResponse.builder()
+            .transaction(txn);
+
+    // Enrichment — circuit breaker with graceful degradation
+    try {
+        Balance balance = ledgerClient.getBalance(txn.getFromAccountId());
+        builder.currentBalance(balance);
+    } catch (Exception e) {
+        log.warn("Could not enrich with balance: {}", e.getMessage());
+        builder.balanceUnavailable(true);
     }
-    
-    // Core data - must succeed
-    txn, err := h.txnService.Get(id)
-    if err != nil {
-        return nil, err
+
+    try {
+        Account account = accountClient.getAccount(txn.getFromAccountId());
+        builder.accountName(account.getNickname());
+    } catch (Exception e) {
+        log.warn("Could not enrich with account name: {}", e.getMessage());
+        builder.accountName("Account " + txn.getFromAccountId().toString().substring(0, 8));
     }
-    details.Transaction = txn
-    
-    // Enrichment data - circuit breaker with degradation
-    if balance, err := h.ledgerClient.GetBalance(txn.AccountID); err == nil {
-        details.CurrentBalance = balance
-    } else {
-        details.CurrentBalance = nil  // Omit rather than fail
-        details.Warnings = append(details.Warnings, "Balance temporarily unavailable")
-    }
-    
-    if account, err := h.accountClient.GetAccount(txn.AccountID); err == nil {
-        details.AccountName = account.Name
-    } else {
-        details.AccountName = "Account " + txn.AccountID[:8]  // Use ID as fallback
-    }
-    
-    return details, nil
+
+    return builder.build();
 }
 ```
 
@@ -743,106 +453,101 @@ groups:
 
 ## Best Practices
 
-### 1. Don't Circuit Break on Client Errors
+### 1. Don't Circuit Break on Client Errors (4xx)
 
-```go
-IsSuccessful: func(err error) bool {
-    if err == nil {
-        return true
-    }
-    // 4xx errors are client's fault, don't count them
-    if httpErr, ok := err.(*HTTPError); ok {
-        return httpErr.StatusCode >= 400 && httpErr.StatusCode < 500
-    }
-    return false
-}
+```yaml
+# application.yml — ignore 4xx gRPC status codes (client's fault, not service failure)
+resilience4j:
+  circuitbreaker:
+    instances:
+      ledger-service:
+        ignore-exceptions:
+          - com.yourbank.exception.BusinessException   # maps to gRPC INVALID_ARGUMENT
+          - com.yourbank.exception.NotFoundException   # maps to gRPC NOT_FOUND
+        record-exceptions:
+          - io.grpc.StatusRuntimeException             # records server/network errors
 ```
 
 ### 2. Use Bulkhead Pattern Together
 
-Limit concurrent calls to prevent thread exhaustion:
+Resilience4j's `@Bulkhead` limits concurrent calls to prevent thread exhaustion:
 
-```go
-type BulkheadConfig struct {
-    MaxConcurrent int
-    MaxWait       time.Duration
-}
+```yaml
+resilience4j:
+  bulkhead:
+    instances:
+      ledger-service:
+        max-concurrent-calls: 20
+        max-wait-duration: 100ms
+```
 
-type BulkheadCircuitBreaker struct {
-    cb       *gobreaker.CircuitBreaker
-    sem      *semaphore.Weighted
-    maxWait  time.Duration
-}
-
-func (bcb *BulkheadCircuitBreaker) Execute(fn func() error) error {
-    // First, try to acquire bulkhead slot
-    ctx, cancel := context.WithTimeout(context.Background(), bcb.maxWait)
-    defer cancel()
-    
-    if err := bcb.sem.Acquire(ctx, 1); err != nil {
-        return ErrBulkheadFull
-    }
-    defer bcb.sem.Release(1)
-    
-    // Then execute through circuit breaker
-    _, err := bcb.cb.Execute(func() (interface{}, error) {
-        return nil, fn()
-    })
-    
-    return err
+```java
+@CircuitBreaker(name = "ledger-service", fallbackMethod = "getBalanceFallback")
+@Bulkhead(name = "ledger-service", type = Bulkhead.Type.SEMAPHORE)
+public Balance getBalance(UUID accountId) {
+    return Balance.fromProto(ledgerStub.getBalance(...));
 }
 ```
 
 ### 3. Log State Changes
 
-```go
-OnStateChange: func(name string, from, to gobreaker.State) {
-    logger.Warn("Circuit breaker state change",
-        zap.String("circuit", name),
-        zap.String("from", from.String()),
-        zap.String("to", to.String()),
-    )
-    
-    // Alert on-call if circuit opens
-    if to == gobreaker.StateOpen {
-        alerting.Send(Alert{
-            Severity: "warning",
-            Title:    fmt.Sprintf("Circuit breaker %s opened", name),
-            Message:  fmt.Sprintf("Circuit changed from %s to %s", from, to),
-        })
-    }
-}
+State change logging is wired in `ResilienceConfig` (see above). Use Prometheus alerts to page on-call:
+
+```yaml
+# prometheus/alerts.yml
+groups:
+  - name: circuit_breakers
+    rules:
+      - alert: CircuitBreakerOpen
+        expr: resilience4j_circuitbreaker_state{state="open"} == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker {{ $labels.name }} is OPEN for > 1 minute"
 ```
 
 ### 4. Test Circuit Breaker Behavior
 
-```go
-func TestCircuitBreaker_OpensOnFailures(t *testing.T) {
-    cb := gobreaker.NewCircuitBreaker(gobreaker.Settings{
-        Name:        "test",
-        MaxRequests: 1,
-        Timeout:     100 * time.Millisecond,
-        ReadyToTrip: func(counts gobreaker.Counts) bool {
-            return counts.ConsecutiveFailures >= 3
-        },
-    })
-    
-    // Cause 3 failures
-    for i := 0; i < 3; i++ {
-        cb.Execute(func() (interface{}, error) {
-            return nil, errors.New("failure")
-        })
+```java
+// CircuitBreakerTest.java
+@SpringBootTest
+class CircuitBreakerTest {
+
+    @Autowired
+    CircuitBreakerRegistry registry;
+
+    @Autowired
+    LedgerGrpcClient ledgerClient;
+
+    @MockBean
+    LedgerServiceGrpc.LedgerServiceBlockingStub ledgerStub;
+
+    @Test
+    void circuitBreaker_opensAfterConsecutiveFailures() {
+        // Force failures to open the circuit
+        when(ledgerStub.getBalance(any()))
+                .thenThrow(new StatusRuntimeException(Status.UNAVAILABLE));
+
+        CircuitBreaker cb = registry.circuitBreaker("ledger-service");
+
+        // Trigger minimum-number-of-calls failures
+        for (int i = 0; i < 10; i++) {
+            try { ledgerClient.getBalance(UUID.randomUUID()); } catch (Exception ignored) {}
+        }
+
+        assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.OPEN);
     }
-    
-    // Circuit should be open
-    assert.Equal(t, gobreaker.StateOpen, cb.State())
-    
-    // Next call should fail immediately
-    _, err := cb.Execute(func() (interface{}, error) {
-        t.Fatal("Should not execute")
-        return nil, nil
-    })
-    assert.ErrorIs(t, err, gobreaker.ErrOpenState)
+
+    @Test
+    void circuitBreaker_returnsFallbackWhenOpen() {
+        CircuitBreaker cb = registry.circuitBreaker("ledger-service");
+        cb.transitionToOpenState();
+
+        // Should return cached balance from fallback, not throw
+        assertThatNoException().isThrownBy(
+                () -> ledgerClient.getBalance(UUID.randomUUID()));
+    }
 }
 ```
 

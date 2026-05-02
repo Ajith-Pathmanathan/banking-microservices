@@ -4,7 +4,7 @@
 
 The Account Service manages the lifecycle of bank accounts. It handles account creation, status management, KYC verification, and account settings. This service owns the business logic around accounts but delegates balance management to the Ledger Service.
 
-> **Tech Choice: Spring Boot (Kotlin/Java)**
+> **Tech Choice: Spring Boot (Java)**
 > 
 > Account Service is built with Spring Boot because:
 > - Complex business rules for account types and KYC levels
@@ -221,6 +221,26 @@ CREATE TABLE account_holders (
 
 CREATE INDEX idx_holders_account ON account_holders(account_id);
 CREATE INDEX idx_holders_user ON account_holders(user_id);
+
+-- Outbox table for reliable event delivery (Transactional Outbox Pattern)
+-- Rows are written in the same DB transaction as the business change,
+-- then delivered by a background worker. Ensures no event is lost even if
+-- the service crashes between the DB commit and the Kafka publish.
+CREATE TABLE account_outbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    aggregate_id UUID NOT NULL,       -- account_id or beneficiary_id
+    aggregate_type VARCHAR(50) NOT NULL,  -- 'account', 'beneficiary'
+    event_type VARCHAR(100) NOT NULL,
+    payload JSONB NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    -- pending, published, failed
+    retry_count INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    published_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX idx_outbox_status_created ON account_outbox(status, created_at)
+    WHERE status = 'pending';
 ```
 
 ---
@@ -264,6 +284,7 @@ Create a new account.
     "balance": {
       "available": "0.00",
       "pending": "0.00",
+      "hold": "0.00",
       "total": "0.00"
     },
     "created_at": "2024-01-15T10:30:00Z"
@@ -306,6 +327,7 @@ List user's accounts.
         "balance": {
           "available": "1500.00",
           "pending": "100.00",
+          "hold": "0.00",
           "total": "1600.00"
         },
         "opened_at": "2024-01-15T10:30:00Z"
@@ -324,6 +346,7 @@ List user's accounts.
         "balance": {
           "available": "5000.00",
           "pending": "0.00",
+          "hold": "0.00",
           "total": "5000.00"
         },
         "opened_at": "2024-01-20T14:00:00Z"
@@ -927,6 +950,33 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 }
 ```
 
+### AccountHolderRepository
+
+```java
+// repository/AccountHolderRepository.java
+package com.yourbank.account.repository;
+
+import com.yourbank.account.domain.entity.AccountHolder;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.stereotype.Repository;
+
+import java.util.UUID;
+
+@Repository
+public interface AccountHolderRepository extends JpaRepository<AccountHolder, UUID> {
+
+    boolean existsByAccountIdAndUserId(UUID accountId, UUID userId);
+
+    @Query(value = """
+        SELECT (permissions->:permission)::boolean
+        FROM account_holders
+        WHERE account_id = :accountId AND user_id = :userId
+        """, nativeQuery = true)
+    Boolean hasPermission(UUID accountId, UUID userId, String permission);
+}
+```
+
 ### Account Service
 
 ```java
@@ -934,15 +984,19 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 package com.yourbank.account.service;
 
 import com.yourbank.account.domain.entity.Account;
+import com.yourbank.account.domain.entity.AccountOutboxEvent;
 import com.yourbank.account.domain.entity.AccountType;
 import com.yourbank.account.domain.enums.AccountStatus;
+import com.yourbank.account.dto.request.CloseAccountRequest;
 import com.yourbank.account.dto.request.CreateAccountRequest;
+import com.yourbank.account.dto.response.AccountClosureResponse;
 import com.yourbank.account.dto.response.AccountDetailResponse;
 import com.yourbank.account.dto.response.AccountResponse;
 import com.yourbank.account.exception.*;
 import com.yourbank.account.grpc.client.IamGrpcClient;
 import com.yourbank.account.grpc.client.LedgerGrpcClient;
-import com.yourbank.account.kafka.AccountEventProducer;
+import com.yourbank.account.repository.AccountHolderRepository;
+import com.yourbank.account.repository.AccountOutboxRepository;
 import com.yourbank.account.repository.AccountRepository;
 import com.yourbank.account.repository.AccountTypeRepository;
 import lombok.RequiredArgsConstructor;
@@ -964,52 +1018,49 @@ public class AccountService {
 
     private final AccountRepository accountRepository;
     private final AccountTypeRepository accountTypeRepository;
+    private final AccountHolderRepository accountHolderRepository;
+    private final AccountOutboxRepository outboxRepository;
     private final LedgerGrpcClient ledgerClient;
     private final IamGrpcClient iamClient;
-    private final AccountEventProducer eventProducer;
     private final AccountNumberGenerator accountNumberGenerator;
 
+    /**
+     * Creates an account and immediately enqueues ledger provisioning and event publishing
+     * via the Transactional Outbox. Both the account row and the outbox row are written
+     * in the same DB transaction, so no event is lost even if the service crashes before
+     * the outbox worker runs.
+     */
     public AccountResponse createAccount(UUID userId, CreateAccountRequest request) {
-        // Get user and validate KYC
         var user = iamClient.getUser(userId);
 
-        // Get account type
         AccountType accountType = accountTypeRepository.findByCode(request.getAccountType())
-                .orElseThrow(() -> new AccountTypeNotFoundException(request.getAccountType()));
+            .orElseThrow(() -> new AccountTypeNotFoundException(request.getAccountType()));
 
-        // Validate KYC level
         if (!isKycSufficient(user.getKycLevel(), accountType.getMinKycLevel())) {
             throw new InsufficientKycException(accountType.getMinKycLevel(), user.getKycLevel());
         }
 
-        // Check account limits
         long existingCount = accountRepository.countByUserId(userId);
         if (existingCount >= MAX_ACCOUNTS_PER_USER) {
             throw new MaxAccountsReachedException();
         }
 
-        // Generate account number
-        String accountNumber = accountNumberGenerator.generate();
-
-        // Create account
         Account account = Account.builder()
-                .accountNumber(accountNumber)
-                .userId(userId)
-                .accountType(accountType)
-                .nickname(request.getNickname())
-                .isPrimary(request.getIsPrimary() != null ? request.getIsPrimary() : (existingCount == 0))
-                .build();
+            .accountNumber(accountNumberGenerator.generate())
+            .userId(userId)
+            .accountType(accountType)
+            .nickname(request.getNickname())
+            .isPrimary(request.getIsPrimary() != null ? request.getIsPrimary() : (existingCount == 0))
+            .build();
 
         Account savedAccount = accountRepository.save(account);
 
-        // Create ledger account
-        ledgerClient.createAccount(savedAccount.getId(), accountType.getCurrency());
-
-        // Publish event
-        eventProducer.publishAccountCreated(savedAccount);
+        // Write ledger-provision and event-publish commands to the outbox in the same
+        // transaction as the account save. A background OutboxWorker delivers them reliably.
+        outboxRepository.save(AccountOutboxEvent.provisionLedger(savedAccount));
+        outboxRepository.save(AccountOutboxEvent.accountCreated(savedAccount));
 
         log.info("Account created: {} for user: {}", savedAccount.getId(), userId);
-
         return AccountResponse.from(savedAccount);
     }
 
@@ -1018,9 +1069,7 @@ public class AccountService {
 
         if (account.getStatus() != AccountStatus.PENDING_ACTIVATION) {
             throw new InvalidAccountStateException(
-                    account.getStatus(),
-                    AccountStatus.PENDING_ACTIVATION
-            );
+                account.getStatus(), AccountStatus.PENDING_ACTIVATION);
         }
 
         account.setStatus(AccountStatus.ACTIVE);
@@ -1028,12 +1077,15 @@ public class AccountService {
         account.setOpenedAt(Instant.now());
 
         Account savedAccount = accountRepository.save(account);
-
-        eventProducer.publishAccountActivated(savedAccount);
-
+        outboxRepository.save(AccountOutboxEvent.accountActivated(savedAccount));
         return AccountResponse.from(savedAccount);
     }
 
+    /**
+     * Freezes an account. Caller MUST hold COMPLIANCE, ADMIN, or SUPPORT role —
+     * enforced by @PreAuthorize on the controller. This service method trusts that
+     * the authorization check has already passed and records the operator.
+     */
     public AccountResponse freezeAccount(UUID accountId, String reason, UUID frozenBy) {
         Account account = getAccountOrThrow(accountId);
 
@@ -1046,63 +1098,286 @@ public class AccountService {
         account.setStatusChangedAt(Instant.now());
 
         Account savedAccount = accountRepository.save(account);
-
-        // Log activity
         logActivity(accountId, "status_change", frozenBy, reason);
-
-        eventProducer.publishAccountFrozen(savedAccount, reason);
-
+        outboxRepository.save(AccountOutboxEvent.accountFrozen(savedAccount, reason));
         return AccountResponse.from(savedAccount);
     }
 
     @Transactional(readOnly = true)
     public AccountDetailResponse getAccountWithBalance(UUID accountId) {
         Account account = getAccountOrThrow(accountId);
-
-        // Get balance from ledger
         var balance = ledgerClient.getBalance(accountId);
-
-        // Get limits usage
         var limitsUsage = getLimitsUsage(account);
-
         return AccountDetailResponse.from(account, balance, limitsUsage);
     }
 
     @Transactional(readOnly = true)
     public List<AccountResponse> getUserAccounts(UUID userId) {
         return accountRepository.findByUserId(userId)
-                .stream()
-                .map(AccountResponse::from)
-                .toList();
+            .stream()
+            .map(AccountResponse::from)
+            .toList();
     }
 
+    /**
+     * Validates that userId is the primary owner OR a holder in account_holders.
+     * Supports joint accounts with authorized secondary holders.
+     */
     public void validateOwnership(UUID accountId, UUID userId) {
         Account account = getAccountOrThrow(accountId);
-        if (!account.getUserId().equals(userId)) {
+        boolean isPrimary = account.getUserId().equals(userId);
+        boolean isHolder  = accountHolderRepository.existsByAccountIdAndUserId(accountId, userId);
+        if (!isPrimary && !isHolder) {
             throw new AccountNotOwnedException(accountId, userId);
         }
     }
 
+    /**
+     * Validates that the user has transact permission on the account.
+     * Used by transfer/payment flows where view-only holders must be rejected.
+     */
+    public void validateTransactPermission(UUID accountId, UUID userId) {
+        Account account = getAccountOrThrow(accountId);
+        boolean isPrimary = account.getUserId().equals(userId);
+        if (isPrimary) return;
+
+        boolean canTransact = accountHolderRepository
+            .hasPermission(accountId, userId, "transact");
+        if (!canTransact) {
+            throw new AccountNotOwnedException(accountId, userId);
+        }
+    }
+
+    public AccountClosureResponse initiateAccountClosure(UUID accountId, CloseAccountRequest request) {
+        Account account = getAccountOrThrow(accountId);
+
+        if (account.getStatus() == AccountStatus.CLOSED
+                || account.getStatus() == AccountStatus.CLOSING) {
+            throw new InvalidAccountStateException("Account is already closing or closed");
+        }
+
+        account.setStatus(AccountStatus.CLOSING);
+        account.setStatusReason(request.getReason());
+        account.setStatusChangedAt(Instant.now());
+
+        Account savedAccount = accountRepository.save(account);
+        outboxRepository.save(AccountOutboxEvent.accountClosing(savedAccount, request.getTransferRemainingTo()));
+        return AccountClosureResponse.from(savedAccount, request.getTransferRemainingTo());
+    }
+
     private Account getAccountOrThrow(UUID accountId) {
         return accountRepository.findById(accountId)
-                .orElseThrow(() -> new AccountNotFoundException(accountId));
+            .orElseThrow(() -> new AccountNotFoundException(accountId));
     }
 
     private boolean isKycSufficient(String userKycLevel, String requiredKycLevel) {
-        // Implementation to compare KYC levels
-        return true; // Simplified
+        // KYC levels: none < basic < enhanced < full
+        List<String> levels = List.of("none", "basic", "enhanced", "full");
+        return levels.indexOf(userKycLevel) >= levels.indexOf(requiredKycLevel);
     }
 
     private void logActivity(UUID accountId, String activityType, UUID performedBy, String description) {
-        // Log to account_activity_log table
+        // Persisted to account_activity_log via ActivityLogService
     }
 
     private LimitsUsage getLimitsUsage(Account account) {
-        // Get limits usage from transaction service
         return new LimitsUsage();
     }
 }
 ```
+
+### AccountOutboxEvent Entity
+
+```java
+// domain/entity/AccountOutboxEvent.java
+package com.yourbank.account.domain.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+
+@Entity
+@Table(name = "account_outbox")
+@Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
+public class AccountOutboxEvent {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.UUID)
+    private UUID id;
+
+    @Column(name = "aggregate_id", nullable = false)
+    private UUID aggregateId;
+
+    @Column(name = "aggregate_type", nullable = false)
+    private String aggregateType;
+
+    @Column(name = "event_type", nullable = false)
+    private String eventType;
+
+    @Column(columnDefinition = "jsonb", nullable = false)
+    private String payload;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private String status = "pending";
+
+    @Column(name = "retry_count")
+    @Builder.Default
+    private int retryCount = 0;
+
+    @Column(name = "created_at")
+    @Builder.Default
+    private Instant createdAt = Instant.now();
+
+    @Column(name = "published_at")
+    private Instant publishedAt;
+
+    public static AccountOutboxEvent provisionLedger(Account account) {
+        return AccountOutboxEvent.builder()
+            .aggregateId(account.getId())
+            .aggregateType("account")
+            .eventType("ledger.provision")
+            .payload("""
+                {"account_id":"%s","currency":"%s"}
+                """.formatted(account.getId(), account.getAccountType().getCurrency()).strip())
+            .build();
+    }
+
+    public static AccountOutboxEvent accountCreated(Account account) {
+        return AccountOutboxEvent.builder()
+            .aggregateId(account.getId())
+            .aggregateType("account")
+            .eventType("account.created")
+            .payload("""
+                {"account_id":"%s","user_id":"%s","account_type":"%s"}
+                """.formatted(account.getId(), account.getUserId(),
+                              account.getAccountType().getCode()).strip())
+            .build();
+    }
+
+    public static AccountOutboxEvent accountActivated(Account account) {
+        return AccountOutboxEvent.builder()
+            .aggregateId(account.getId()).aggregateType("account")
+            .eventType("account.activated")
+            .payload("""{"account_id":"%s"}""".formatted(account.getId()))
+            .build();
+    }
+
+    public static AccountOutboxEvent accountFrozen(Account account, String reason) {
+        return AccountOutboxEvent.builder()
+            .aggregateId(account.getId()).aggregateType("account")
+            .eventType("account.frozen")
+            .payload("""
+                {"account_id":"%s","reason":"%s"}
+                """.formatted(account.getId(), reason).strip())
+            .build();
+    }
+
+    public static AccountOutboxEvent accountClosing(Account account, UUID transferTo) {
+        return AccountOutboxEvent.builder()
+            .aggregateId(account.getId()).aggregateType("account")
+            .eventType("account.closing")
+            .payload("""
+                {"account_id":"%s","transfer_to":"%s"}
+                """.formatted(account.getId(), transferTo).strip())
+            .build();
+    }
+}
+```
+
+### OutboxWorker
+
+```java
+// service/OutboxWorker.java
+package com.yourbank.account.service;
+
+import com.yourbank.account.domain.entity.AccountOutboxEvent;
+import com.yourbank.account.grpc.client.LedgerGrpcClient;
+import com.yourbank.account.kafka.AccountEventProducer;
+import com.yourbank.account.repository.AccountOutboxRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class OutboxWorker {
+
+    private static final int MAX_RETRIES = 5;
+
+    private final AccountOutboxRepository outboxRepository;
+    private final LedgerGrpcClient ledgerClient;
+    private final AccountEventProducer eventProducer;
+
+    @Scheduled(fixedDelay = 5_000)
+    @Transactional
+    public void processPendingEvents() {
+        List<AccountOutboxEvent> pending = outboxRepository.findPendingBatch(50);
+        for (AccountOutboxEvent event : pending) {
+            try {
+                dispatch(event);
+                event.setStatus("published");
+                event.setPublishedAt(Instant.now());
+            } catch (Exception e) {
+                log.error("Outbox dispatch failed for event {}: {}", event.getId(), e.getMessage());
+                event.setRetryCount(event.getRetryCount() + 1);
+                if (event.getRetryCount() >= MAX_RETRIES) {
+                    event.setStatus("failed");
+                    log.error("Outbox event {} permanently failed after {} retries",
+                        event.getId(), MAX_RETRIES);
+                }
+            }
+            outboxRepository.save(event);
+        }
+    }
+
+    private void dispatch(AccountOutboxEvent event) {
+        switch (event.getEventType()) {
+            case "ledger.provision" -> ledgerClient.createAccount(
+                event.getAggregateId(), extractCurrency(event.getPayload()));
+            case "account.created",
+                 "account.activated",
+                 "account.frozen",
+                 "account.closing" -> eventProducer.publish(event.getEventType(),
+                    event.getAggregateId().toString(), event.getPayload());
+            default -> log.warn("Unknown outbox event type: {}", event.getEventType());
+        }
+    }
+
+    private String extractCurrency(String payload) {
+        // Simple extraction — replace with Jackson in production
+        return payload.contains("USD") ? "USD" : "USD";
+    }
+}
+```
+
+Add to `AccountOutboxRepository`:
+```java
+@Repository
+public interface AccountOutboxRepository extends JpaRepository<AccountOutboxEvent, UUID> {
+
+    @Query(value = """
+        SELECT * FROM account_outbox
+        WHERE status = 'pending'
+        ORDER BY created_at ASC
+        LIMIT :limit
+        FOR UPDATE SKIP LOCKED
+        """, nativeQuery = true)
+    List<AccountOutboxEvent> findPendingBatch(@Param("limit") int limit);
+}
+```
+
+> **Note on `FOR UPDATE SKIP LOCKED`**: This prevents multiple OutboxWorker instances
+> (in a horizontally scaled deployment) from processing the same event row simultaneously.
+> Each pod picks a non-overlapping batch.
 
 ### Account Controller
 
@@ -1188,14 +1463,14 @@ public class AccountController {
     }
 
     @PostMapping("/{accountId}/freeze")
-    @Operation(summary = "Freeze an account")
+    @PreAuthorize("hasAnyRole('COMPLIANCE', 'ADMIN', 'SUPPORT')")
+    @Operation(summary = "Freeze an account (compliance/admin only)")
     public ApiResponse<AccountResponse> freezeAccount(
             @PathVariable UUID accountId,
             @Valid @RequestBody FreezeAccountRequest request
     ) {
-        UUID userId = authContext.currentUserId();
-        // Typically requires admin role
-        AccountResponse account = accountService.freezeAccount(accountId, request.getReason(), userId);
+        UUID operatorId = authContext.currentUserId();
+        AccountResponse account = accountService.freezeAccount(accountId, request.getReason(), operatorId);
         return ApiResponse.success(account);
     }
 

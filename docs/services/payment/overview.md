@@ -4,14 +4,15 @@
 
 The Payment Service handles all external payment processing - ACH transfers, wire transfers, card payments, and integrations with payment rails like SWIFT, SEPA, and card networks. It acts as the bridge between your internal banking system and the outside financial world.
 
-> **Tech Choice: Spring Boot (Kotlin)**
+> **Tech Choice: Spring Boot (Java)**
 > 
 > Payment Service is built with Spring Boot because:
-> - Complex external integrations benefit from rich HTTP client libraries
-> - Retry mechanisms and resilience patterns via Spring Retry
+> - Complex external integrations benefit from rich HTTP client libraries (WebClient)
+> - Retry mechanisms and resilience patterns via Resilience4j
 > - Strong transaction management for payment workflows
 > - Integration with payment SDKs (Stripe, Plaid, etc.)
 > - Complex business rules and compliance requirements
+> - Consistent with the rest of the platform (single-language strategy)
 
 ---
 
@@ -36,7 +37,7 @@ The Payment Service handles all external payment processing - ACH transfers, wir
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Kotlin (JDK 21+) |
+| **Language** | Java 21+ |
 | **Framework** | Spring Boot 3.2+ |
 | **Database** | PostgreSQL 15 |
 | **ORM** | Spring Data JPA |
@@ -186,13 +187,22 @@ CREATE TABLE payments (
     failure_reason TEXT,
     retry_count INT DEFAULT 0,
     last_retry_at TIMESTAMP WITH TIME ZONE,
-    
+
     -- Compliance
     compliance_status VARCHAR(50) DEFAULT 'pending',
     -- pending, approved, review, rejected
     compliance_checked_at TIMESTAMP WITH TIME ZONE,
     compliance_notes TEXT,
-    
+
+    -- Ledger reference — set after the journal entry is created
+    journal_entry_id UUID,
+
+    -- Optimistic locking — required by CLAUDE.md for all financial records
+    version BIGINT NOT NULL DEFAULT 0,
+
+    -- Soft delete — financial records are never hard deleted (CLAUDE.md compliance)
+    deleted_at TIMESTAMP WITH TIME ZONE,
+
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -777,102 +787,166 @@ message GetFXQuoteResponse {
 
 ### Provider Abstraction
 
-```kotlin
-// domain/PaymentProvider.kt
-interface PaymentProvider {
-    val name: String
-    val supportedTypes: List<PaymentType>
-    
-    suspend fun createPayment(request: ProviderPaymentRequest): ProviderPaymentResponse
-    suspend fun getStatus(providerReference: String): ProviderStatusResponse
-    suspend fun cancelPayment(providerReference: String): Boolean
-    suspend fun refund(providerReference: String, amount: BigDecimal): ProviderRefundResponse
-    
-    fun healthCheck(): HealthStatus
+```java
+// provider/PaymentProvider.java
+package com.yourbank.payment.provider;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+public interface PaymentProvider {
+
+    String getName();
+    List<PaymentType> getSupportedTypes();
+
+    ProviderPaymentResponse createPayment(ProviderPaymentRequest request);
+    ProviderStatusResponse getStatus(String providerReference);
+    boolean cancelPayment(String providerReference);
+    ProviderRefundResponse refund(String providerReference, BigDecimal amount);
+    HealthStatus healthCheck();
 }
 ```
 
 ### Plaid ACH Provider
 
-```kotlin
-// provider/PlaidAchProvider.kt
+```java
+// provider/PlaidAchProvider.java
+package com.yourbank.payment.provider;
+
+import com.plaid.client.PlaidClient;
+import com.plaid.client.request.TransferCreateRequest;
+import com.plaid.client.model.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+@Slf4j
 @Service
-class PlaidAchProvider(
-    private val plaidClient: PlaidClient,
-    private val config: PlaidConfig
-) : PaymentProvider {
-    
-    override val name = "plaid_ach"
-    override val supportedTypes = listOf(PaymentType.ACH_PUSH, PaymentType.ACH_PULL)
-    
-    override suspend fun createPayment(request: ProviderPaymentRequest): ProviderPaymentResponse {
-        val plaidRequest = TransferCreateRequest()
-            .accessToken(request.accessToken)
-            .accountId(request.sourceAccountId)
-            .type(mapType(request.type))
+@RequiredArgsConstructor
+public class PlaidAchProvider implements PaymentProvider {
+
+    private final PlaidClient plaidClient;
+    private final PlaidConfig config;
+
+    @Override
+    public String getName() { return "plaid_ach"; }
+
+    @Override
+    public List<PaymentType> getSupportedTypes() {
+        return List.of(PaymentType.ACH_PUSH, PaymentType.ACH_PULL);
+    }
+
+    @Override
+    public ProviderPaymentResponse createPayment(ProviderPaymentRequest request) {
+        TransferCreateRequest plaidRequest = new TransferCreateRequest()
+            .accessToken(request.getAccessToken())
+            .accountId(request.getSourceAccountId())
+            .type(mapType(request.getType()))
             .network(TransferNetwork.ACH)
-            .amount(request.amount.toString())
-            .description(request.description)
-            .user(TransferUserInRequest().legalName(request.beneficiaryName))
+            .amount(request.getAmount().toPlainString())
+            .description(request.getDescription())
+            .user(new TransferUserInRequest().legalName(request.getBeneficiaryName()))
             .achClass(ACHClass.WEB)
-            .idempotencyKey(request.idempotencyKey)
-        
-        val response = plaidClient.transferCreate(plaidRequest).execute()
-        
-        if (!response.isSuccessful) {
-            throw PaymentProviderException(
-                provider = name,
-                errorCode = response.errorBody()?.string() ?: "UNKNOWN",
-                message = "Failed to create ACH transfer"
-            )
+            .idempotencyKey(request.getIdempotencyKey());
+
+        try {
+            var response = plaidClient.transferCreate(plaidRequest).execute();
+            if (!response.isSuccessful()) {
+                throw new PaymentProviderException(getName(),
+                    response.errorBody() != null ? response.errorBody().string() : "UNKNOWN",
+                    "Failed to create ACH transfer");
+            }
+            Transfer transfer = response.body().getTransfer();
+            return ProviderPaymentResponse.builder()
+                .providerReference(transfer.getId())
+                .status(mapStatus(transfer.getStatus()))
+                .fee(BigDecimal.ZERO)
+                .build();
+        } catch (Exception e) {
+            throw new PaymentProviderException(getName(), "IO_ERROR", e.getMessage());
         }
-        
-        val transfer = response.body()!!.transfer
-        
-        return ProviderPaymentResponse(
-            providerReference = transfer.id,
-            status = mapStatus(transfer.status),
-            fee = BigDecimal.ZERO
-        )
     }
 }
 ```
 
 ### Stripe Card Provider
 
-```kotlin
-// provider/StripeCardProvider.kt
+```java
+// provider/StripeCardProvider.java
+package com.yourbank.payment.provider;
+
+import com.stripe.model.PaymentIntent;
+import com.stripe.net.RequestOptions;
+import com.stripe.param.PaymentIntentCreateParams;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
+
+@Slf4j
 @Service
-class StripeCardProvider(
-    private val stripeClient: Stripe,
-    private val config: StripeConfig
-) : PaymentProvider {
-    
-    override val name = "stripe_cards"
-    override val supportedTypes = listOf(PaymentType.CARD_CHARGE, PaymentType.CARD_REFUND)
-    
-    override suspend fun createPayment(request: ProviderPaymentRequest): ProviderPaymentResponse {
-        val chargeParams = PaymentIntentCreateParams.builder()
-            .setAmount((request.amount * BigDecimal(100)).toLong())
-            .setCurrency(request.currency.lowercase())
-            .setPaymentMethod(request.cardToken)
-            .setConfirm(true)
-            .setDescription(request.description)
-            .putMetadata("idempotency_key", request.idempotencyKey)
-            .build()
-        
-        val paymentIntent = withContext(Dispatchers.IO) {
-            PaymentIntent.create(chargeParams, RequestOptions.builder()
-                .setIdempotencyKey(request.idempotencyKey)
-                .build())
+@RequiredArgsConstructor
+public class StripeCardProvider implements PaymentProvider {
+
+    private final StripeConfig config;
+
+    @Override
+    public String getName() { return "stripe_cards"; }
+
+    @Override
+    public List<PaymentType> getSupportedTypes() {
+        return List.of(PaymentType.CARD_CHARGE, PaymentType.CARD_REFUND);
+    }
+
+    @Override
+    public ProviderPaymentResponse createPayment(ProviderPaymentRequest request) {
+        try {
+            long amountInCents = request.getAmount()
+                .multiply(new BigDecimal("100"))
+                .setScale(0, RoundingMode.HALF_EVEN)
+                .longValue();
+
+            PaymentIntentCreateParams params = PaymentIntentCreateParams.builder()
+                .setAmount(amountInCents)
+                .setCurrency(request.getCurrency().toLowerCase())
+                .setPaymentMethod(request.getCardToken())
+                .setConfirm(true)
+                .setDescription(request.getDescription())
+                .putMetadata("idempotency_key", request.getIdempotencyKey())
+                .build();
+
+            RequestOptions options = RequestOptions.builder()
+                .setIdempotencyKey(request.getIdempotencyKey())
+                .build();
+
+            PaymentIntent intent = PaymentIntent.create(params, options);
+
+            String authCode = intent.getCharges().getData().isEmpty()
+                ? null
+                : intent.getCharges().getData().get(0).getAuthorizationCode();
+
+            return ProviderPaymentResponse.builder()
+                .providerReference(intent.getId())
+                .status(mapStatus(intent.getStatus()))
+                .fee(calculateStripeFee(request.getAmount()))
+                .authCode(authCode)
+                .build();
+        } catch (Exception e) {
+            throw new PaymentProviderException(getName(), "STRIPE_ERROR", e.getMessage());
         }
-        
-        return ProviderPaymentResponse(
-            providerReference = paymentIntent.id,
-            status = mapStatus(paymentIntent.status),
-            fee = calculateStripeFee(request.amount),
-            authCode = paymentIntent.charges.data.firstOrNull()?.authorizationCode
-        )
+    }
+
+    private BigDecimal calculateStripeFee(BigDecimal amount) {
+        // 2.9% + $0.30 standard Stripe fee
+        return amount.multiply(new BigDecimal("0.029"))
+            .add(new BigDecimal("0.30"))
+            .setScale(2, RoundingMode.HALF_EVEN);
     }
 }
 ```
@@ -881,32 +955,39 @@ class StripeCardProvider(
 
 ## Payment Routing Logic
 
-```kotlin
-// service/PaymentRouter.kt
+```java
+// service/PaymentRouter.java
+package com.yourbank.payment.service;
+
+import com.yourbank.payment.provider.PaymentProvider;
+import com.yourbank.payment.repository.PaymentProviderRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+
 @Service
-class PaymentRouter(
-    private val providerRepository: PaymentProviderRepository,
-    private val providers: List<PaymentProvider>
-) {
-    
-    fun selectProvider(request: PaymentRequest): PaymentProvider {
-        val eligibleProviders = providerRepository.findActiveByType(request.type)
-            .filter { config ->
-                config.supportedCurrencies.contains(request.currency) &&
-                config.minAmount <= request.amount &&
-                config.maxAmount >= request.amount &&
-                config.failureCount < 5 // Circuit breaker threshold
-            }
-            .sortedBy { it.priority }
-        
-        if (eligibleProviders.isEmpty()) {
-            throw NoAvailableProviderException(request.type, request.currency)
-        }
-        
-        val selectedConfig = eligibleProviders.first()
-        
-        return providers.find { it.name == selectedConfig.name }
-            ?: throw ProviderNotFoundException(selectedConfig.name)
+@RequiredArgsConstructor
+public class PaymentRouter {
+
+    private final PaymentProviderRepository providerRepository;
+    private final List<PaymentProvider> providers;
+
+    public PaymentProvider selectProvider(PaymentRequest request) {
+        var eligibleConfig = providerRepository.findActiveByType(request.getType()).stream()
+            .filter(config ->
+                config.getSupportedCurrencies().contains(request.getCurrency()) &&
+                config.getMinAmount().compareTo(request.getAmount()) <= 0 &&
+                config.getMaxAmount().compareTo(request.getAmount()) >= 0 &&
+                config.getFailureCount() < 5)
+            .min(Comparator.comparingInt(PaymentProviderConfig::getPriority))
+            .orElseThrow(() -> new NoAvailableProviderException(
+                request.getType(), request.getCurrency()));
+
+        return providers.stream()
+            .filter(p -> p.getName().equals(eligibleConfig.getName()))
+            .findFirst()
+            .orElseThrow(() -> new ProviderNotFoundException(eligibleConfig.getName()));
     }
 }
 ```
@@ -917,61 +998,69 @@ class PaymentRouter(
 
 ACH returns can occur up to 60 days after settlement. Here's how we handle them:
 
-```kotlin
-// service/AchReturnHandler.kt
+```java
+// service/AchReturnHandler.java
+package com.yourbank.payment.service;
+
+import com.yourbank.payment.domain.entity.Payment;
+import com.yourbank.payment.domain.enums.PaymentStatus;
+import com.yourbank.payment.kafka.PaymentEventProducer;
+import com.yourbank.payment.repository.PaymentRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Map;
+
+@Slf4j
 @Service
-class AchReturnHandler(
-    private val paymentRepository: PaymentRepository,
-    private val ledgerService: LedgerServiceClient,
-    private val eventPublisher: EventPublisher
-) {
-    
-    private val logger = LoggerFactory.getLogger(AchReturnHandler::class.java)
-    
+@RequiredArgsConstructor
+public class AchReturnHandler {
+
+    private static final Map<String, String> RETURN_CODES = Map.of(
+        "R01", "Insufficient Funds",
+        "R02", "Account Closed",
+        "R03", "No Account/Unable to Locate Account",
+        "R04", "Invalid Account Number",
+        "R05", "Unauthorized Debit to Consumer Account",
+        "R07", "Authorization Revoked by Customer",
+        "R08", "Payment Stopped",
+        "R09", "Uncollected Funds",
+        "R10", "Customer Advises Not Authorized"
+    );
+
+    private final PaymentRepository paymentRepository;
+    private final LedgerServiceClient ledgerService;
+    private final PaymentEventProducer eventProducer;
+
     @Transactional
-    suspend fun handleReturn(returnEvent: AchReturnEvent) {
-        val payment = paymentRepository.findByProviderReference(returnEvent.traceNumber)
-            ?: throw PaymentNotFoundException(returnEvent.traceNumber)
-        
-        if (payment.status == PaymentStatus.RETURNED) {
-            logger.warn("Duplicate return event for payment: ${payment.id}")
-            return
+    public void handleReturn(AchReturnEvent returnEvent) {
+        Payment payment = paymentRepository
+            .findByProviderReference(returnEvent.getTraceNumber())
+            .orElseThrow(() -> new PaymentNotFoundException(returnEvent.getTraceNumber()));
+
+        if (payment.getStatus() == PaymentStatus.RETURNED) {
+            log.warn("Duplicate ACH return for payment: {}", payment.getId());
+            return;
         }
-        
-        // Update payment status
-        payment.status = PaymentStatus.RETURNED
-        payment.failureReason = mapReturnCode(returnEvent.returnCode)
-        paymentRepository.save(payment)
-        
-        // Reverse the ledger entry
+
+        payment.setStatus(PaymentStatus.RETURNED);
+        payment.setFailureReason(mapReturnCode(returnEvent.getReturnCode()));
+        paymentRepository.save(payment);
+
         ledgerService.reverseEntry(
-            originalEntryId = payment.journalEntryId,
-            reason = "ACH Return: ${returnEvent.returnCode}"
-        )
-        
-        // Publish event for notification
-        eventPublisher.publish(PaymentReturnedEvent(
-            paymentId = payment.id,
-            amount = payment.amount,
-            returnCode = returnEvent.returnCode,
-            returnReason = mapReturnCode(returnEvent.returnCode)
-        ))
+            payment.getJournalEntryId(),
+            "ACH Return: " + returnEvent.getReturnCode()
+        );
+
+        eventProducer.publishPaymentReturned(payment, returnEvent.getReturnCode());
+        log.info("ACH return processed for payment: {} code: {}",
+            payment.getId(), returnEvent.getReturnCode());
     }
-    
-    private fun mapReturnCode(code: String): String {
-        return when (code) {
-            "R01" -> "Insufficient Funds"
-            "R02" -> "Account Closed"
-            "R03" -> "No Account/Unable to Locate Account"
-            "R04" -> "Invalid Account Number"
-            "R05" -> "Unauthorized Debit to Consumer Account"
-            "R06" -> "Returned per ODFIs Request"
-            "R07" -> "Authorization Revoked by Customer"
-            "R08" -> "Payment Stopped"
-            "R09" -> "Uncollected Funds"
-            "R10" -> "Customer Advises Not Authorized"
-            else -> "Unknown Return Code: $code"
-        }
+
+    private String mapReturnCode(String code) {
+        return RETURN_CODES.getOrDefault(code, "Unknown Return Code: " + code);
     }
 }
 ```
@@ -980,63 +1069,77 @@ class AchReturnHandler(
 
 ## Compliance Integration
 
-```kotlin
-// service/ComplianceService.kt
+```java
+// service/ComplianceService.java
+package com.yourbank.payment.service;
+
+import com.yourbank.payment.domain.entity.Payment;
+import com.yourbank.payment.domain.enums.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+
+@Slf4j
 @Service
-class ComplianceService(
-    private val ofacClient: OfacClient,
-    private val amlClient: AmlClient,
-    private val sanctionsClient: SanctionsClient
-) {
-    
-    private val logger = LoggerFactory.getLogger(ComplianceService::class.java)
-    
-    suspend fun screenPayment(payment: Payment): ComplianceResult {
-        // Amount thresholds
-        if (payment.amount >= BigDecimal("10000")) {
-            // CTR reporting required for $10,000+
-            return ComplianceResult(
-                status = ComplianceStatus.MANUAL_REVIEW,
-                reason = "CTR threshold exceeded",
-                requiresCtr = true
-            )
+@RequiredArgsConstructor
+public class ComplianceService {
+
+    private static final BigDecimal CTR_THRESHOLD = new BigDecimal("10000");
+    private static final double OFAC_BLOCK_THRESHOLD = 0.85;
+    private static final double OFAC_REVIEW_THRESHOLD = 0.50;
+
+    private final OfacClient ofacClient;
+    private final SanctionsClient sanctionsClient;
+
+    public ComplianceResult screenPayment(Payment payment) {
+        // CTR filing required for cash transactions >= $10,000 (BSA requirement)
+        if (payment.getAmount().compareTo(CTR_THRESHOLD) >= 0) {
+            return ComplianceResult.builder()
+                .status(ComplianceStatus.MANUAL_REVIEW)
+                .reason("CTR threshold exceeded")
+                .requiresCtr(true)
+                .build();
         }
-        
-        // OFAC screening for international wires
-        if (payment.type == PaymentType.WIRE_INTERNATIONAL) {
-            val ofacResult = ofacClient.screen(
-                name = payment.beneficiaryName,
-                country = payment.beneficiaryCountry
-            )
-            
-            if (ofacResult.matchScore > 0.85) {
-                logger.warn("High OFAC match score for payment ${payment.id}: ${ofacResult.matchScore}")
-                return ComplianceResult(
-                    status = ComplianceStatus.BLOCKED,
-                    reason = "Potential OFAC match",
-                    ofacMatchScore = ofacResult.matchScore
-                )
+
+        // OFAC sanctions screening for international wires
+        if (payment.getType() == PaymentType.WIRE_INTERNATIONAL) {
+            OfacResult ofacResult = ofacClient.screen(
+                payment.getBeneficiaryName(),
+                payment.getBeneficiaryCountry()
+            );
+
+            if (ofacResult.getMatchScore() > OFAC_BLOCK_THRESHOLD) {
+                log.warn("High OFAC match score for payment {}: {}",
+                    payment.getId(), ofacResult.getMatchScore());
+                return ComplianceResult.builder()
+                    .status(ComplianceStatus.BLOCKED)
+                    .reason("Potential OFAC match")
+                    .ofacMatchScore(ofacResult.getMatchScore())
+                    .build();
             }
-            
-            if (ofacResult.matchScore > 0.5) {
-                return ComplianceResult(
-                    status = ComplianceStatus.MANUAL_REVIEW,
-                    reason = "OFAC match requires review",
-                    ofacMatchScore = ofacResult.matchScore
-                )
+
+            if (ofacResult.getMatchScore() > OFAC_REVIEW_THRESHOLD) {
+                return ComplianceResult.builder()
+                    .status(ComplianceStatus.MANUAL_REVIEW)
+                    .reason("OFAC match requires review")
+                    .ofacMatchScore(ofacResult.getMatchScore())
+                    .build();
+            }
+
+            // Country-level sanctions check
+            if (sanctionsClient.isCountrySanctioned(payment.getBeneficiaryCountry())) {
+                return ComplianceResult.builder()
+                    .status(ComplianceStatus.BLOCKED)
+                    .reason("Sanctioned country: " + payment.getBeneficiaryCountry())
+                    .build();
             }
         }
-        
-        // Sanctions screening
-        val sanctionsResult = sanctionsClient.screen(payment.beneficiaryCountry)
-        if (sanctionsResult.isSanctioned) {
-            return ComplianceResult(
-                status = ComplianceStatus.BLOCKED,
-                reason = "Sanctioned country: ${payment.beneficiaryCountry}"
-            )
-        }
-        
-        return ComplianceResult(status = ComplianceStatus.APPROVED)
+
+        return ComplianceResult.builder()
+            .status(ComplianceStatus.APPROVED)
+            .build();
     }
 }
 ```
@@ -1049,65 +1152,62 @@ class ComplianceService(
 payment-service/
 ├── src/
 │   ├── main/
-│   │   ├── kotlin/
+│   │   ├── java/
 │   │   │   └── com/yourbank/payment/
-│   │   │       ├── PaymentServiceApplication.kt
+│   │   │       ├── PaymentServiceApplication.java
 │   │   │       ├── config/
-│   │   │       │   ├── AppConfig.kt
-│   │   │       │   ├── ProviderConfig.kt
-│   │   │       │   ├── KafkaConfig.kt
-│   │   │       │   └── SecurityConfig.kt
+│   │   │       │   ├── AppConfig.java
+│   │   │       │   ├── ProviderConfig.java
+│   │   │       │   ├── KafkaConfig.java
+│   │   │       │   └── SecurityConfig.java
 │   │   │       ├── domain/
 │   │   │       │   ├── entity/
-│   │   │       │   │   ├── Payment.kt
-│   │   │       │   │   ├── AchTransfer.kt
-│   │   │       │   │   ├── WireTransfer.kt
-│   │   │       │   │   ├── CardTransaction.kt
-│   │   │       │   │   └── PaymentProvider.kt
-│   │   │       │   ├── enum/
-│   │   │       │   │   ├── PaymentStatus.kt
-│   │   │       │   │   └── PaymentType.kt
-│   │   │       │   └── event/
-│   │   │       │       ├── PaymentEvent.kt
-│   │   │       │       └── PaymentSettledEvent.kt
+│   │   │       │   │   ├── Payment.java
+│   │   │       │   │   ├── AchTransfer.java
+│   │   │       │   │   ├── WireTransfer.java
+│   │   │       │   │   ├── CardTransaction.java
+│   │   │       │   │   └── PaymentProviderConfig.java
+│   │   │       │   └── enums/
+│   │   │       │       ├── PaymentStatus.java
+│   │   │       │       └── PaymentType.java
 │   │   │       ├── repository/
-│   │   │       │   ├── PaymentRepository.kt
-│   │   │       │   └── ProviderRepository.kt
+│   │   │       │   ├── PaymentRepository.java
+│   │   │       │   └── PaymentProviderRepository.java
 │   │   │       ├── service/
-│   │   │       │   ├── PaymentService.kt
-│   │   │       │   ├── PaymentRouter.kt
-│   │   │       │   ├── AchService.kt
-│   │   │       │   ├── WireService.kt
-│   │   │       │   ├── CardService.kt
-│   │   │       │   ├── ComplianceService.kt
-│   │   │       │   ├── FxService.kt
-│   │   │       │   └── ReconciliationService.kt
+│   │   │       │   ├── PaymentService.java
+│   │   │       │   ├── PaymentRouter.java
+│   │   │       │   ├── AchService.java
+│   │   │       │   ├── WireService.java
+│   │   │       │   ├── CardService.java
+│   │   │       │   ├── ComplianceService.java
+│   │   │       │   ├── FxService.java
+│   │   │       │   └── AchReturnHandler.java
 │   │   │       ├── provider/
-│   │   │       │   ├── PaymentProvider.kt
-│   │   │       │   ├── PlaidAchProvider.kt
-│   │   │       │   ├── StripeCardProvider.kt
-│   │   │       │   └── SwiftProvider.kt
+│   │   │       │   ├── PaymentProvider.java
+│   │   │       │   ├── PlaidAchProvider.java
+│   │   │       │   ├── StripeCardProvider.java
+│   │   │       │   └── SwiftProvider.java
 │   │   │       ├── controller/
-│   │   │       │   ├── PaymentController.kt
-│   │   │       │   └── WebhookController.kt
+│   │   │       │   ├── PaymentController.java
+│   │   │       │   └── WebhookController.java
 │   │   │       ├── grpc/
-│   │   │       │   └── PaymentGrpcService.kt
+│   │   │       │   └── PaymentGrpcService.java
 │   │   │       ├── kafka/
-│   │   │       │   ├── PaymentEventProducer.kt
-│   │   │       │   └── TransactionEventConsumer.kt
+│   │   │       │   ├── PaymentEventProducer.java
+│   │   │       │   └── TransactionEventConsumer.java
 │   │   │       ├── dto/
 │   │   │       │   ├── request/
 │   │   │       │   └── response/
 │   │   │       └── exception/
-│   │   │           ├── PaymentException.kt
-│   │   │           └── GlobalExceptionHandler.kt
+│   │   │           ├── PaymentException.java
+│   │   │           └── GlobalExceptionHandler.java
 │   │   ├── proto/
 │   │   │   └── payment/v1/payment.proto
 │   │   └── resources/
 │   │       ├── application.yml
 │   │       └── db/migration/
 │   └── test/
-├── build.gradle.kts
+├── pom.xml
 ├── Dockerfile
 └── README.md
 ```

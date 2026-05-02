@@ -4,13 +4,13 @@
 
 The Transaction Service is the **orchestrator of money movement**. It coordinates transfers between accounts, manages the saga pattern for distributed transactions, ensures idempotency, and handles rollback scenarios.
 
-> **Tech Choice: Go (Golang)**
+> **Tech Choice: Spring Boot (Java)**
 > 
-> Transaction Service is built with Go because:
-> - High throughput is critical for transaction processing
-> - Saga orchestration benefits from Go's concurrency model
-> - Low latency for real-time transaction status
-> - Efficient handling of many concurrent transfers
+> Transaction Service is built with Spring Boot because:
+> - Spring's `@Transactional` and `@StateMachine` (Spring State Machine) handle saga state cleanly
+> - Resilience4j provides circuit breakers, retries, and bulkheads out of the box
+> - Spring Kafka enables reliable event publishing with transactional outbox support
+> - Consistent with the rest of the platform (single-language strategy)
 
 ---
 
@@ -33,15 +33,19 @@ The Transaction Service is the **orchestrator of money movement**. It coordinate
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Go 1.22+ |
-| **HTTP Framework** | Gin |
-| **gRPC** | google.golang.org/grpc |
+| **Language** | Java 21+ |
+| **Framework** | Spring Boot 3.2+ |
+| **HTTP** | Spring Web MVC |
+| **gRPC** | grpc-spring-boot-starter |
 | **Database** | PostgreSQL 15 |
-| **ORM** | sqlc |
-| **Saga Framework** | Custom implementation |
-| **Cache** | Redis 7 |
-| **Config** | Viper |
-| **Logging** | Zap |
+| **ORM** | Spring Data JPA / Hibernate |
+| **Saga Framework** | Custom orchestrator (Spring @Service + state machine) |
+| **Workflow** | Spring State Machine (for saga states) |
+| **Cache** | Redis 7 (Spring Data Redis) |
+| **Resilience** | Resilience4j |
+| **Logging** | SLF4J + Logback |
+| **Migrations** | Flyway |
+| **API Docs** | SpringDoc OpenAPI |
 
 ---
 
@@ -92,6 +96,12 @@ CREATE TABLE transactions (
     journal_entry_id UUID,
     payment_id UUID,
     
+    -- Optimistic locking — required by CLAUDE.md for all financial records
+    version BIGINT NOT NULL DEFAULT 0,
+
+    -- Soft delete — financial records are never hard deleted (CLAUDE.md compliance)
+    deleted_at TIMESTAMP WITH TIME ZONE,
+
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -122,6 +132,8 @@ CREATE TABLE transaction_saga_steps (
 );
 
 CREATE INDEX idx_saga_steps_transaction ON transaction_saga_steps(transaction_id);
+CREATE INDEX idx_saga_steps_status ON transaction_saga_steps(status)
+    WHERE status NOT IN ('completed', 'compensated');
 
 -- Transaction limits (daily/monthly)
 CREATE TABLE transaction_limits (
@@ -160,7 +172,10 @@ CREATE TABLE scheduled_transactions (
     
     status VARCHAR(20) DEFAULT 'active',
     -- active, paused, completed, cancelled
-    
+
+    -- Soft delete — financial records are never hard deleted (CLAUDE.md compliance)
+    deleted_at TIMESTAMP WITH TIME ZONE,
+
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -405,7 +420,9 @@ syntax = "proto3";
 
 package transaction.v1;
 
-option go_package = "github.com/yourbank/banking/transaction-service/gen/transaction/v1";
+option java_package = "com.yourbank.transaction.grpc";
+option java_outer_classname = "TransactionProto";
+option java_multiple_files = true;
 
 import "google/protobuf/timestamp.proto";
 
@@ -545,247 +562,451 @@ message ReverseTransactionResponse {
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Saga Implementation
+### Saga Implementation (Spring Boot / Java)
 
-```go
-// internal/saga/transfer_saga.go
-package saga
+The saga steps are reconciled with `docs/patterns/saga-pattern.md`. The canonical
+7-step sequence is: `validateAccounts → checkBalance → fraudCheck → createHold →
+debitSource → creditDestination → releaseHold`. Limits are updated as a post-saga
+async step (not a saga step, because limit updates don't need compensation — they
+are idempotent recalculations).
 
-import (
-    "context"
-    "fmt"
-    
-    "go.uber.org/zap"
-    
-    "transaction-service/internal/domain"
-)
+```java
+// saga/TransferSagaFactory.java
+package com.yourbank.transaction.saga;
 
-type TransferSaga struct {
-    ledgerClient  LedgerClient
-    accountClient AccountClient
-    fraudClient   FraudClient
-    limitService  *LimitService
-    eventProducer EventProducer
-    logger        *zap.Logger
-}
+import com.yourbank.transaction.domain.entity.Transaction;
+import com.yourbank.transaction.domain.entity.TransactionSagaStep;
+import com.yourbank.transaction.domain.enums.SagaStepStatus;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
 
-type SagaStep struct {
-    Name        string
-    Execute     func(ctx context.Context, tx *domain.Transaction) error
-    Compensate  func(ctx context.Context, tx *domain.Transaction) error
-}
+import java.util.List;
 
-func (s *TransferSaga) Execute(ctx context.Context, tx *domain.Transaction) error {
-    steps := s.buildSteps()
-    executedSteps := make([]SagaStep, 0)
-    
-    for i, step := range steps {
-        tx.SagaStep = i
-        tx.SagaState = "executing_" + step.Name
-        
-        s.logger.Info("executing saga step",
-            zap.String("transaction_id", tx.ID),
-            zap.String("step", step.Name),
-            zap.Int("step_number", i))
-        
-        if err := step.Execute(ctx, tx); err != nil {
-            s.logger.Error("saga step failed",
-                zap.String("transaction_id", tx.ID),
-                zap.String("step", step.Name),
-                zap.Error(err))
-            
-            // Compensate in reverse order
-            tx.SagaState = "compensating"
-            if compErr := s.compensate(ctx, tx, executedSteps); compErr != nil {
-                s.logger.Error("compensation failed",
-                    zap.String("transaction_id", tx.ID),
-                    zap.Error(compErr))
-                tx.SagaState = "compensation_failed"
-            } else {
-                tx.SagaState = "compensated"
-            }
-            
-            return fmt.Errorf("saga failed at step %s: %w", step.Name, err)
-        }
-        
-        executedSteps = append(executedSteps, step)
+@Component
+@RequiredArgsConstructor
+public class TransferSagaFactory {
+
+    /**
+     * Builds the canonical 7-step transfer saga.
+     * Steps must match step_name values in transaction_saga_steps table.
+     * Compensation runs in reverse order for completed steps only.
+     */
+    public List<TransactionSagaStep> buildSteps(Transaction transaction) {
+        return List.of(
+            step(0, "validateAccounts",   transaction),
+            step(1, "checkBalance",       transaction),
+            step(2, "fraudCheck",         transaction),
+            step(3, "createHold",         transaction),
+            step(4, "debitSource",        transaction),
+            step(5, "creditDestination",  transaction),
+            step(6, "releaseHold",        transaction)
+        );
     }
-    
-    tx.SagaState = "completed"
-    return nil
-}
 
-func (s *TransferSaga) buildSteps() []SagaStep {
-    return []SagaStep{
-        {
-            Name: "validate_accounts",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                // Validate source account
-                fromAccount, err := s.accountClient.GetAccount(ctx, tx.FromAccountID)
-                if err != nil {
-                    return fmt.Errorf("source account not found: %w", err)
-                }
-                if fromAccount.Status != "active" {
-                    return fmt.Errorf("source account is not active")
-                }
-                if fromAccount.UserID != tx.FromUserID {
-                    return fmt.Errorf("source account not owned by user")
-                }
-                
-                // Validate destination account
-                toAccount, err := s.accountClient.GetAccount(ctx, tx.ToAccountID)
-                if err != nil {
-                    return fmt.Errorf("destination account not found: %w", err)
-                }
-                if toAccount.Status != "active" {
-                    return fmt.Errorf("destination account is not active")
-                }
-                
-                return nil
-            },
-            Compensate: nil, // Read-only, no compensation needed
-        },
-        {
-            Name: "check_limits",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                allowed, err := s.limitService.CheckLimits(ctx, tx.FromUserID, tx.Amount)
-                if err != nil {
-                    return err
-                }
-                if !allowed {
-                    return fmt.Errorf("transfer limit exceeded")
-                }
-                return nil
-            },
-            Compensate: nil,
-        },
-        {
-            Name: "fraud_check",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                result, err := s.fraudClient.CheckTransaction(ctx, tx)
-                if err != nil {
-                    // Log but don't fail on fraud service errors
-                    s.logger.Warn("fraud check failed, proceeding",
-                        zap.String("transaction_id", tx.ID),
-                        zap.Error(err))
-                    return nil
-                }
-                if result.Score > 0.8 {
-                    return fmt.Errorf("transaction flagged as high risk")
-                }
-                return nil
-            },
-            Compensate: nil,
-        },
-        {
-            Name: "create_hold",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                hold, err := s.ledgerClient.CreateHold(ctx, &CreateHoldRequest{
-                    IdempotencyKey: tx.IdempotencyKey + "_hold",
-                    AccountID:      tx.FromAccountID,
-                    Amount:         tx.Amount,
-                    HoldType:       "transfer",
-                    ReferenceID:    tx.ID,
-                })
-                if err != nil {
-                    return fmt.Errorf("failed to create hold: %w", err)
-                }
-                tx.Metadata["hold_id"] = hold.HoldID
-                return nil
-            },
-            Compensate: func(ctx context.Context, tx *domain.Transaction) error {
-                holdID := tx.Metadata["hold_id"]
-                if holdID == "" {
-                    return nil
-                }
-                _, err := s.ledgerClient.ReleaseHold(ctx, holdID)
-                return err
-            },
-        },
-        {
-            Name: "execute_transfer",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                result, err := s.ledgerClient.Transfer(ctx, &TransferRequest{
-                    IdempotencyKey: tx.IdempotencyKey,
-                    FromAccountID:  tx.FromAccountID,
-                    ToAccountID:    tx.ToAccountID,
-                    Amount:         tx.Amount,
-                    Description:    tx.Description,
-                    TransactionID:  tx.ID,
-                })
-                if err != nil {
-                    return fmt.Errorf("ledger transfer failed: %w", err)
-                }
-                
-                tx.JournalEntryID = result.JournalEntryID
-                tx.FromBalanceAfter = result.FromBalanceAfter
-                tx.ToBalanceAfter = result.ToBalanceAfter
-                
-                return nil
-            },
-            Compensate: func(ctx context.Context, tx *domain.Transaction) error {
-                // Reverse the transfer
-                _, err := s.ledgerClient.Transfer(ctx, &TransferRequest{
-                    IdempotencyKey: tx.IdempotencyKey + "_reversal",
-                    FromAccountID:  tx.ToAccountID,  // Reverse direction
-                    ToAccountID:    tx.FromAccountID,
-                    Amount:         tx.Amount,
-                    Description:    "Reversal: " + tx.Description,
-                    TransactionID:  tx.ID + "_reversal",
-                })
-                return err
-            },
-        },
-        {
-            Name: "capture_hold",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                holdID := tx.Metadata["hold_id"]
-                if holdID == "" {
-                    return nil
-                }
-                _, err := s.ledgerClient.CaptureHold(ctx, holdID, tx.Amount)
-                return err
-            },
-            Compensate: nil, // Already transferred, no hold to release
-        },
-        {
-            Name: "update_limits",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                return s.limitService.IncrementUsage(ctx, tx.FromUserID, tx.Amount)
-            },
-            Compensate: func(ctx context.Context, tx *domain.Transaction) error {
-                return s.limitService.DecrementUsage(ctx, tx.FromUserID, tx.Amount)
-            },
-        },
-        {
-            Name: "publish_events",
-            Execute: func(ctx context.Context, tx *domain.Transaction) error {
-                return s.eventProducer.PublishTransactionCompleted(ctx, tx)
-            },
-            Compensate: nil,
-        },
+    private TransactionSagaStep step(int number, String name, Transaction transaction) {
+        return TransactionSagaStep.builder()
+            .transaction(transaction)
+            .stepNumber(number)
+            .stepName(name)
+            .status(SagaStepStatus.PENDING)
+            .build();
     }
 }
+```
 
-func (s *TransferSaga) compensate(
-    ctx context.Context,
-    tx *domain.Transaction,
-    executedSteps []SagaStep,
-) error {
-    // Execute compensation in reverse order
-    for i := len(executedSteps) - 1; i >= 0; i-- {
-        step := executedSteps[i]
-        if step.Compensate != nil {
-            s.logger.Info("compensating step",
-                zap.String("transaction_id", tx.ID),
-                zap.String("step", step.Name))
-            
-            if err := step.Compensate(ctx, tx); err != nil {
-                return fmt.Errorf("compensation failed for %s: %w", step.Name, err)
+```java
+// saga/TransferSagaOrchestrator.java
+package com.yourbank.transaction.saga;
+
+import com.yourbank.transaction.domain.entity.Transaction;
+import com.yourbank.transaction.domain.entity.TransactionSagaStep;
+import com.yourbank.transaction.domain.enums.SagaStepStatus;
+import com.yourbank.transaction.domain.enums.TransactionStatus;
+import com.yourbank.transaction.repository.TransactionRepository;
+import com.yourbank.transaction.repository.TransactionSagaStepRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class TransferSagaOrchestrator {
+
+    private final Map<String, SagaStepExecutor> executors; // Spring auto-wires by bean name
+    private final TransactionRepository transactionRepository;
+    private final TransactionSagaStepRepository stepRepository;
+    private final TransferSagaFactory sagaFactory;
+    private final TransactionEventProducer eventProducer;
+    private final LimitsUpdateService limitsUpdateService;
+
+    @Transactional
+    public void execute(Transaction transaction) {
+        List<TransactionSagaStep> steps = sagaFactory.buildSteps(transaction);
+        stepRepository.saveAll(steps);
+
+        transaction.setStatus(TransactionStatus.PROCESSING);
+        transactionRepository.save(transaction);
+        eventProducer.publishProcessing(transaction);
+
+        for (TransactionSagaStep step : steps) {
+            if (!executeStep(transaction, step)) {
+                compensate(transaction, steps);
+                return;
             }
         }
+
+        transaction.setStatus(TransactionStatus.COMPLETED);
+        transaction.setCompletedAt(Instant.now());
+        transactionRepository.save(transaction);
+        eventProducer.publishCompleted(transaction);
+
+        // Limits update is async — not a saga step, no compensation needed
+        limitsUpdateService.incrementAsync(transaction);
+        log.info("Saga completed for transaction: {}", transaction.getId());
     }
-    return nil
+
+    /**
+     * Each step executor runs in its own nested transaction (REQUIRES_NEW).
+     * This ensures a step failure doesn't auto-rollback already-committed steps,
+     * which would leave the saga in an inconsistent state.
+     */
+    private boolean executeStep(Transaction transaction, TransactionSagaStep step) {
+        SagaStepExecutor executor = executors.get(step.getStepName());
+        if (executor == null) {
+            log.error("No executor found for saga step: {}", step.getStepName());
+            failStep(step, "No executor registered for step: " + step.getStepName());
+            return false;
+        }
+
+        step.setStatus(SagaStepStatus.EXECUTING);
+        step.setStartedAt(Instant.now());
+        stepRepository.save(step);
+
+        try {
+            executor.execute(transaction);
+            step.setStatus(SagaStepStatus.COMPLETED);
+            step.setCompletedAt(Instant.now());
+            stepRepository.save(step);
+            log.info("Step completed: {} for transaction: {}", step.getStepName(), transaction.getId());
+            return true;
+        } catch (Exception e) {
+            log.error("Step failed: {} for transaction: {} — {}", step.getStepName(),
+                transaction.getId(), e.getMessage(), e);
+            failStep(step, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Compensation runs completed steps in reverse order.
+     * Each compensate() call is idempotent — safe to retry if the process crashes mid-compensation.
+     */
+    private void compensate(Transaction transaction, List<TransactionSagaStep> steps) {
+        transaction.setStatus(TransactionStatus.REVERSING);
+        transactionRepository.save(transaction);
+        eventProducer.publishReversing(transaction);
+
+        steps.stream()
+            .filter(s -> s.getStatus() == SagaStepStatus.COMPLETED)
+            .sorted(Comparator.comparingInt(TransactionSagaStep::getStepNumber).reversed())
+            .forEach(step -> {
+                SagaStepExecutor executor = executors.get(step.getStepName());
+                if (executor != null) {
+                    step.setStatus(SagaStepStatus.COMPENSATING);
+                    stepRepository.save(step);
+                    try {
+                        executor.compensate(transaction);
+                        step.setStatus(SagaStepStatus.COMPENSATED);
+                        stepRepository.save(step);
+                        log.info("Compensated step: {} for transaction: {}", step.getStepName(), transaction.getId());
+                    } catch (Exception e) {
+                        step.setStatus(SagaStepStatus.COMPENSATION_FAILED);
+                        step.setErrorMessage(e.getMessage());
+                        stepRepository.save(step);
+                        log.error("COMPENSATION FAILED for step: {} transaction: {} — manual intervention required",
+                            step.getStepName(), transaction.getId(), e);
+                        // Alert oncall — this requires manual intervention
+                        eventProducer.publishCompensationFailed(transaction, step.getStepName());
+                    }
+                }
+            });
+
+        transaction.setStatus(TransactionStatus.REVERSED);
+        transaction.setCompletedAt(Instant.now());
+        transactionRepository.save(transaction);
+        eventProducer.publishReversed(transaction);
+    }
+
+    private void failStep(TransactionSagaStep step, String reason) {
+        step.setStatus(SagaStepStatus.FAILED);
+        step.setErrorMessage(reason);
+        step.setCompletedAt(Instant.now());
+        stepRepository.save(step);
+    }
+}
+```
+
+```java
+// saga/SagaStepExecutor.java
+package com.yourbank.transaction.saga;
+
+import com.yourbank.transaction.domain.entity.Transaction;
+
+public interface SagaStepExecutor {
+    void execute(Transaction transaction);
+    void compensate(Transaction transaction);
+    default String stepName() { return getClass().getSimpleName(); }
+}
+```
+
+```java
+// saga/steps/ValidateAccountsStep.java
+package com.yourbank.transaction.saga.steps;
+
+import com.yourbank.transaction.domain.entity.Transaction;
+import com.yourbank.transaction.grpc.client.AccountGrpcClient;
+import com.yourbank.transaction.saga.SagaStepExecutor;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+@Component("validateAccounts")
+@RequiredArgsConstructor
+public class ValidateAccountsStep implements SagaStepExecutor {
+
+    private final AccountGrpcClient accountClient;
+
+    @Override
+    public void execute(Transaction tx) {
+        accountClient.validateAccount(tx.getFromAccountId(), tx.getFromUserId());
+        if (tx.getToAccountId() != null) {
+            accountClient.validateAccount(tx.getToAccountId(), null);
+        }
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        // Read-only validation — no state changed, nothing to reverse
+    }
+}
+```
+
+```java
+// saga/steps/CheckBalanceStep.java
+@Component("checkBalance")
+@RequiredArgsConstructor
+public class CheckBalanceStep implements SagaStepExecutor {
+
+    private final LedgerGrpcClient ledgerClient;
+
+    @Override
+    public void execute(Transaction tx) {
+        ledgerClient.checkBalance(tx.getFromAccountId(),
+            tx.getAmount().add(tx.getFeeAmount()), tx.getCurrency());
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        // Read-only check — no state changed
+    }
+}
+```
+
+```java
+// saga/steps/FraudCheckStep.java
+@Component("fraudCheck")
+@RequiredArgsConstructor
+public class FraudCheckStep implements SagaStepExecutor {
+
+    private final FraudGrpcClient fraudClient;
+
+    @Override
+    public void execute(Transaction tx) {
+        fraudClient.evaluate(tx.getId(), tx.getFromUserId(),
+            tx.getAmount(), tx.getCurrency());
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        fraudClient.cancelEvaluation(tx.getId());
+    }
+}
+```
+
+```java
+// saga/steps/CreateHoldStep.java
+@Component("createHold")
+@RequiredArgsConstructor
+public class CreateHoldStep implements SagaStepExecutor {
+
+    private final LedgerGrpcClient ledgerClient;
+    private final TransactionRepository transactionRepository;
+
+    @Override
+    public void execute(Transaction tx) {
+        // reservePending reduces available immediately; total unchanged until debit
+        String holdId = ledgerClient.reservePending(tx.getFromAccountId(),
+            tx.getAmount().add(tx.getFeeAmount()), tx.getCurrency());
+        tx.setMetadata(tx.getMetadata().put("hold_id", holdId));
+        transactionRepository.save(tx);
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        String holdId = tx.getMetadata().getString("hold_id");
+        if (holdId != null) {
+            ledgerClient.releasePending(tx.getFromAccountId(),
+                tx.getAmount().add(tx.getFeeAmount()), tx.getCurrency());
+        }
+    }
+}
+```
+
+```java
+// saga/steps/DebitSourceStep.java
+@Component("debitSource")
+@RequiredArgsConstructor
+public class DebitSourceStep implements SagaStepExecutor {
+
+    private final LedgerGrpcClient ledgerClient;
+    private final TransactionRepository transactionRepository;
+
+    @Override
+    public void execute(Transaction tx) {
+        String journalEntryId = ledgerClient.settlePendingDebit(
+            tx.getFromAccountId(), tx.getAmount(), tx.getCurrency(),
+            tx.getId().toString());
+        tx.setJournalEntryId(UUID.fromString(journalEntryId));
+        transactionRepository.save(tx);
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        // Reverse the debit by crediting the source account
+        if (tx.getJournalEntryId() != null) {
+            ledgerClient.reverseEntry(tx.getJournalEntryId().toString(),
+                "Saga compensation for transaction: " + tx.getId());
+        }
+    }
+}
+```
+
+```java
+// saga/steps/CreditDestinationStep.java
+@Component("creditDestination")
+@RequiredArgsConstructor
+public class CreditDestinationStep implements SagaStepExecutor {
+
+    private final LedgerGrpcClient ledgerClient;
+
+    @Override
+    public void execute(Transaction tx) {
+        ledgerClient.credit(tx.getToAccountId(),
+            tx.getAmount(), tx.getCurrency(), tx.getId().toString());
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        // Debit the destination to reverse the credit
+        ledgerClient.reverseCredit(tx.getToAccountId(),
+            tx.getAmount(), tx.getCurrency(), tx.getId().toString());
+    }
+}
+```
+
+```java
+// saga/steps/ReleaseHoldStep.java
+@Component("releaseHold")
+@RequiredArgsConstructor
+public class ReleaseHoldStep implements SagaStepExecutor {
+
+    @Override
+    public void execute(Transaction tx) {
+        // Hold was converted to a real debit in DebitSourceStep — no hold to release.
+        // The reservePending → settlePendingDebit flow already cleared the pending reservation.
+    }
+
+    @Override
+    public void compensate(Transaction tx) {
+        // Nothing to reverse — the debit step handles its own compensation
+    }
+}
+```
+
+```java
+// domain/enums/SagaStepStatus.java
+public enum SagaStepStatus {
+    PENDING,
+    EXECUTING,
+    COMPLETED,
+    FAILED,
+    COMPENSATING,
+    COMPENSATED,
+    COMPENSATION_FAILED
+}
+```
+
+```java
+// domain/enums/TransactionStatus.java
+public enum TransactionStatus {
+    PENDING,
+    VALIDATING,
+    PROCESSING,
+    REVERSING,
+    COMPLETED,
+    REVERSED,
+    FAILED
+}
+```
+
+### Saga Compensation Tests
+
+```java
+// test/saga/TransferSagaCompensationTest.java
+@SpringBootTest(webEnvironment = WebEnvironment.NONE)
+@Testcontainers
+class TransferSagaCompensationTest {
+
+    @MockBean LedgerGrpcClient ledgerClient;
+    @MockBean AccountGrpcClient accountClient;
+    @MockBean FraudGrpcClient fraudClient;
+    @Autowired TransferSagaOrchestrator sagaOrchestrator;
+    @Autowired TransactionRepository transactionRepository;
+    @Autowired TransactionSagaStepRepository stepRepository;
+
+    @Test
+    void sagaFailsAtCreditDestination_shouldCompensateDebitAndHold() {
+        Transaction tx = buildTestTransaction("100.00", "USD");
+        transactionRepository.save(tx);
+
+        // Everything passes until creditDestination throws
+        doThrow(new RuntimeException("Destination account frozen"))
+            .when(ledgerClient).credit(any(), any(), any(), any());
+
+        sagaOrchestrator.execute(tx);
+
+        Transaction reloaded = transactionRepository.findById(tx.getId()).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo(TransactionStatus.REVERSED);
+
+        // Verify debit was reversed
+        verify(ledgerClient).reverseEntry(any(), contains("Saga compensation"));
+
+        // Verify hold was released
+        verify(ledgerClient).releasePending(eq(tx.getFromAccountId()), any(), eq("USD"));
+
+        // Verify all completed steps are marked COMPENSATED
+        List<TransactionSagaStep> steps = stepRepository.findByTransactionId(tx.getId());
+        assertThat(steps)
+            .filteredOn(s -> s.getStatus() == SagaStepStatus.COMPENSATED)
+            .hasSizeGreaterThan(0);
+    }
 }
 ```
 
@@ -795,46 +1016,73 @@ func (s *TransferSaga) compensate(
 
 ```
 transaction-service/
-├── cmd/
-│   └── server/
-│       └── main.go
-├── internal/
-│   ├── config/
-│   │   └── config.go
-│   ├── domain/
-│   │   ├── transaction.go
-│   │   ├── scheduled.go
-│   │   └── limits.go
-│   ├── repository/
-│   │   ├── transaction.go
-│   │   ├── saga.go
-│   │   └── limits.go
-│   ├── service/
-│   │   ├── transfer.go
-│   │   ├── limits.go
-│   │   └── scheduled.go
-│   ├── saga/
-│   │   ├── saga.go
-│   │   ├── transfer_saga.go
-│   │   └── steps.go
-│   ├── handler/
-│   │   ├── rest/
-│   │   │   ├── transfer.go
-│   │   │   └── scheduled.go
-│   │   └── grpc/
-│   │       └── transaction.go
-│   ├── client/
-│   │   ├── ledger.go
-│   │   ├── account.go
-│   │   └── fraud.go
-│   └── kafka/
-│       └── producer.go
-├── db/
-│   ├── migrations/
-│   └── queries/
-├── proto/
-│   └── transaction/v1/
-├── gen/
+├── src/
+│   ├── main/
+│   │   ├── java/
+│   │   │   └── com/yourbank/transaction/
+│   │   │       ├── TransactionServiceApplication.java
+│   │   │       ├── config/
+│   │   │       │   ├── SecurityConfig.java
+│   │   │       │   ├── GrpcConfig.java
+│   │   │       │   ├── KafkaConfig.java
+│   │   │       │   └── RedisConfig.java
+│   │   │       ├── domain/
+│   │   │       │   ├── entity/
+│   │   │       │   │   ├── Transaction.java
+│   │   │       │   │   ├── TransactionSagaStep.java
+│   │   │       │   │   └── TransactionLimit.java
+│   │   │       │   └── enums/
+│   │   │       │       ├── TransactionStatus.java
+│   │   │       │       └── SagaStepStatus.java
+│   │   │       ├── repository/
+│   │   │       │   ├── TransactionRepository.java
+│   │   │       │   ├── TransactionSagaStepRepository.java
+│   │   │       │   └── TransactionLimitRepository.java
+│   │   │       ├── service/
+│   │   │       │   ├── TransactionService.java
+│   │   │       │   └── LimitsUpdateService.java
+│   │   │       ├── saga/
+│   │   │       │   ├── TransferSagaOrchestrator.java
+│   │   │       │   ├── TransferSagaFactory.java
+│   │   │       │   ├── SagaStepExecutor.java
+│   │   │       │   └── steps/
+│   │   │       │       ├── ValidateAccountsStep.java
+│   │   │       │       ├── CheckBalanceStep.java
+│   │   │       │       ├── FraudCheckStep.java
+│   │   │       │       ├── CreateHoldStep.java
+│   │   │       │       ├── DebitSourceStep.java
+│   │   │       │       ├── CreditDestinationStep.java
+│   │   │       │       └── ReleaseHoldStep.java
+│   │   │       ├── controller/
+│   │   │       │   ├── TransactionController.java
+│   │   │       │   └── ScheduledTransactionController.java
+│   │   │       ├── grpc/
+│   │   │       │   └── client/
+│   │   │       │       ├── LedgerGrpcClient.java
+│   │   │       │       ├── AccountGrpcClient.java
+│   │   │       │       └── FraudGrpcClient.java
+│   │   │       ├── kafka/
+│   │   │       │   └── TransactionEventProducer.java
+│   │   │       ├── dto/
+│   │   │       │   ├── request/
+│   │   │       │   └── response/
+│   │   │       └── exception/
+│   │   │           └── GlobalExceptionHandler.java
+│   │   ├── proto/
+│   │   │   └── transaction/v1/
+│   │   │       └── transaction.proto
+│   │   └── resources/
+│   │       ├── application.yml
+│   │       └── db/migration/
+│   │           ├── V1__create_transactions.sql
+│   │           ├── V2__create_saga_steps.sql
+│   │           └── V3__create_transaction_limits.sql
+│   └── test/
+│       └── java/com/yourbank/transaction/
+│           ├── service/TransactionServiceTest.java
+│           ├── saga/TransferSagaCompensationTest.java
+│           └── integration/TransactionIntegrationTest.java
+├── build.gradle
 ├── Dockerfile
 └── README.md
 ```

@@ -2,7 +2,9 @@
 
 ## Overview
 
-The API Gateway is the single entry point for all client requests. It handles authentication, rate limiting, request routing, and protocol translation. Think of it as the "front door" to your banking system.
+The API Gateway is the single entry point for all client requests. Built with **Spring Cloud Gateway** (reactive, Project Reactor), it handles JWT authentication, rate limiting, routing, circuit breaking, and distributed tracing — consistent with the rest of the platform's Java stack.
+
+> **Note on reactive programming:** Spring Cloud Gateway runs on Project Reactor (WebFlux), not the servlet stack. Custom filters use `ServerWebExchange` and return `Mono<Void>`. This is still Java 21, but the programming model is reactive rather than imperative. Keep filter code non-blocking — never use `Thread.sleep`, blocking I/O, or `CompletableFuture.get()` inside a filter.
 
 ---
 
@@ -10,16 +12,16 @@ The API Gateway is the single entry point for all client requests. It handles au
 
 | Responsibility | Description |
 |----------------|-------------|
-| **Authentication** | Validate JWT tokens on every request |
-| **Authorization** | Check permissions before routing |
-| **Rate Limiting** | Prevent abuse and DDoS |
-| **Request Routing** | Route to correct microservice |
-| **Protocol Translation** | REST to gRPC conversion |
-| **Request/Response Transformation** | Modify headers, body as needed |
+| **Authentication** | Validate RS256 JWT tokens on every request |
+| **Authorization** | Enforce path-level access rules |
+| **Rate Limiting** | Token bucket per user/IP via Redis |
+| **Request Routing** | Route to correct microservice by path |
+| **Circuit Breaking** | Resilience4j per downstream service |
+| **Request/Response Transformation** | Inject request IDs, security headers |
 | **SSL Termination** | Handle HTTPS at edge |
-| **Circuit Breaking** | Prevent cascade failures |
-| **Logging & Tracing** | Add request IDs, trace headers |
+| **Logging & Tracing** | Propagate X-Request-ID, OpenTelemetry trace headers |
 | **CORS Handling** | Cross-origin resource sharing |
+| **Fallback Responses** | Meaningful error messages when a service is down |
 
 ---
 
@@ -27,13 +29,16 @@ The API Gateway is the single entry point for all client requests. It handles au
 
 | Component | Technology |
 |-----------|------------|
-| **Language** | Go 1.21+ |
-| **Framework** | Gin or custom |
-| **Alternative** | Kong, AWS API Gateway |
-| **Cache** | Redis (rate limiting, sessions) |
-| **Config** | Environment variables, Consul |
-| **Metrics** | Prometheus |
-| **Tracing** | Jaeger/Zipkin |
+| **Language** | Java 21+ |
+| **Framework** | Spring Boot 3.2+ + Spring Cloud Gateway |
+| **Reactive Engine** | Project Reactor (WebFlux) |
+| **Auth** | Spring Security + OAuth2 Resource Server (RS256) |
+| **Rate Limiting** | Spring Cloud Gateway + Redis (token bucket) |
+| **Circuit Breaker** | Resilience4j via Spring Cloud CircuitBreaker |
+| **Cache** | Redis 7 (Spring Data Redis Reactive) |
+| **Metrics** | Micrometer + Prometheus |
+| **Tracing** | Micrometer Tracing + OpenTelemetry |
+| **Builds** | Gradle 8.5+ |
 
 ---
 
@@ -63,8 +68,8 @@ The API Gateway is the single entry point for all client requests. It handles au
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
 │  │                        Response Pipeline                             │   │
 │  │                                                                      │   │
-│  │  1. Response    2. Error      3. Metrics     4. Logging             │   │
-│  │  Transform      Handling      Recording      & Tracing              │   │
+│  │  1. Security    2. Error      3. Metrics     4. Logging             │   │
+│  │  Headers        Handling      Recording      & Tracing              │   │
 │  │  ◄───────────  ◄───────────  ◄───────────  ◄───────────             │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -72,461 +77,580 @@ The API Gateway is the single entry point for all client requests. It handles au
 
 ---
 
-## API Routes
+## Route Configuration
 
-### Route Configuration
+Routes are defined in `application.yml`. Spring Cloud Gateway matches by path predicate, applies per-route filters, then proxies to the upstream service URI.
 
 ```yaml
-# routes.yaml
-routes:
-  # Authentication (Public)
-  - path: /v1/auth/**
-    service: iam-service
-    auth_required: false
-    rate_limit: 20/min
-    
-  # User Management
-  - path: /v1/users/**
-    service: iam-service
-    auth_required: true
-    rate_limit: 100/min
-    
-  # Account Management
-  - path: /v1/accounts/**
-    service: account-service
-    auth_required: true
-    rate_limit: 100/min
-    
-  # Balance & Ledger
-  - path: /v1/balances/**
-    service: ledger-service
-    auth_required: true
-    rate_limit: 200/min
-    
-  # Transactions
-  - path: /v1/transactions/**
-    service: transaction-service
-    auth_required: true
-    rate_limit: 50/min
-    
-  # Transfers
-  - path: /v1/transfers/**
-    service: transaction-service
-    auth_required: true
-    rate_limit: 30/min
-    requires_2fa: true
-    
-  # Payments
-  - path: /v1/payments/**
-    service: payment-service
-    auth_required: true
-    rate_limit: 30/min
-    requires_2fa: true
-    
-  # Notifications
-  - path: /v1/notifications/**
-    service: notification-service
-    auth_required: true
-    rate_limit: 50/min
+# application.yml — routes section
+spring:
+  cloud:
+    gateway:
+      # Global filters applied to every route
+      default-filters:
+        - AddResponseHeader=X-Gateway-Version, 1.0
+        - DedupeResponseHeader=Access-Control-Allow-Credentials Access-Control-Allow-Origin
+
+      routes:
+        # Public auth endpoints — no JWT, strict rate limit
+        - id: iam-auth
+          uri: http://iam-service:8001
+          predicates:
+            - Path=/v1/auth/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 20
+                redis-rate-limiter.burstCapacity: 40
+            - name: CircuitBreaker
+              args:
+                name: iam-cb
+                fallbackUri: forward:/fallback/iam
+
+        # User management
+        - id: iam-users
+          uri: http://iam-service:8001
+          predicates:
+            - Path=/v1/users/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 100
+                redis-rate-limiter.burstCapacity: 200
+            - name: CircuitBreaker
+              args:
+                name: iam-cb
+                fallbackUri: forward:/fallback/iam
+
+        # Account management
+        - id: account-service
+          uri: http://account-service:8002
+          predicates:
+            - Path=/v1/accounts/**, /v1/beneficiaries/**, /v1/account-types/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 100
+                redis-rate-limiter.burstCapacity: 200
+            - name: CircuitBreaker
+              args:
+                name: account-cb
+                fallbackUri: forward:/fallback/account
+
+        # Ledger / balances — higher read rate (frequent polling)
+        - id: ledger-service
+          uri: http://ledger-service:8003
+          predicates:
+            - Path=/v1/balances/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 200
+                redis-rate-limiter.burstCapacity: 400
+            - name: CircuitBreaker
+              args:
+                name: ledger-cb
+                fallbackUri: forward:/fallback/ledger
+
+        # Transactions & transfers — tighter rate limit (financial mutations)
+        - id: transaction-service
+          uri: http://transaction-service:8004
+          predicates:
+            - Path=/v1/transactions/**, /v1/transfers/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 30
+                redis-rate-limiter.burstCapacity: 60
+            - name: CircuitBreaker
+              args:
+                name: transaction-cb
+                fallbackUri: forward:/fallback/transaction
+
+        # External payments — same tight limit
+        - id: payment-service
+          uri: http://payment-service:8005
+          predicates:
+            - Path=/v1/payments/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 30
+                redis-rate-limiter.burstCapacity: 60
+            - name: CircuitBreaker
+              args:
+                name: payment-cb
+                fallbackUri: forward:/fallback/payment
+
+        # Notifications
+        - id: notification-service
+          uri: http://notification-service:8006
+          predicates:
+            - Path=/v1/notifications/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                redis-rate-limiter.replenishRate: 50
+                redis-rate-limiter.burstCapacity: 100
+            - name: CircuitBreaker
+              args:
+                name: notification-cb
+                fallbackUri: forward:/fallback/notification
+
+      globalcors:
+        corsConfigurations:
+          '[/**]':
+            allowedOriginPatterns:
+              - "https://*.yourbank.com"
+            allowedMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+            allowedHeaders:
+              - Authorization
+              - Content-Type
+              - X-Idempotency-Key
+              - X-Request-ID
+            allowCredentials: true
+            maxAge: 3600
+```
+
+---
+
+## JWT Authentication (RS256)
+
+Spring Security OAuth2 Resource Server validates RS256 JWTs automatically using the IAM public key. No manual JWT parsing is needed — Spring rejects any token not signed with RS256.
+
+> The gateway holds **only the public key** — never the IAM private key. Tokens are signed by the IAM service and verified here.
+
+```yaml
+# application.yml — security
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Public key PEM mounted from a Kubernetes secret or Vault
+          public-key-location: file:${JWT_PUBLIC_KEY_PATH:/run/secrets/iam_public_key.pem}
+          # Alternative: auto-fetch from IAM's JWKS endpoint (rotates keys automatically)
+          # jwk-set-uri: http://iam-service:8001/.well-known/jwks.json
+```
+
+```java
+// config/SecurityConfig.java
+package com.yourbank.gateway.config;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
+import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.authentication.ReactiveJwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.ReactiveJwtGrantedAuthoritiesConverterAdapter;
+import org.springframework.security.web.server.SecurityWebFilterChain;
+
+@Configuration
+@EnableWebFluxSecurity
+public class SecurityConfig {
+
+    @Bean
+    public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http) {
+        return http
+            .csrf(ServerHttpSecurity.CsrfSpec::disable)
+            .authorizeExchange(exchanges -> exchanges
+                // Public: login, register, refresh, forgot-password, reset-password
+                .pathMatchers("/v1/auth/**").permitAll()
+                // Actuator liveness/readiness only — never expose full actuator publicly
+                .pathMatchers("/actuator/health/liveness",
+                              "/actuator/health/readiness").permitAll()
+                // Everything else requires a valid RS256 JWT
+                .anyExchange().authenticated()
+            )
+            // RS256 validation — Spring reads the public key from application.yml
+            // Any token signed with a different algorithm is rejected automatically
+            .oauth2ResourceServer(oauth2 -> oauth2
+                .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter()))
+            )
+            .build();
+    }
+
+    @Bean
+    public ReactiveJwtAuthenticationConverter jwtAuthenticationConverter() {
+        var grantedAuthoritiesConverter = new JwtGrantedAuthoritiesConverter();
+        // Map the "roles" claim to Spring Security GrantedAuthorities with ROLE_ prefix
+        grantedAuthoritiesConverter.setAuthoritiesClaimName("roles");
+        grantedAuthoritiesConverter.setAuthorityPrefix("ROLE_");
+
+        var converter = new ReactiveJwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(
+            new ReactiveJwtGrantedAuthoritiesConverterAdapter(grantedAuthoritiesConverter));
+        return converter;
+    }
+}
+```
+
+---
+
+## Global Filters
+
+```java
+// filter/RequestIdFilter.java
+package com.yourbank.gateway.filter;
+
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+import java.util.UUID;
+
+@Slf4j
+@Component
+public class RequestIdFilter implements GlobalFilter, Ordered {
+
+    @Override
+    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+        String requestId = exchange.getRequest().getHeaders().getFirst("X-Request-ID");
+        if (requestId == null || requestId.isBlank()) {
+            requestId = UUID.randomUUID().toString();
+        }
+
+        ServerHttpRequest mutatedRequest = exchange.getRequest().mutate()
+            .header("X-Request-ID", requestId)
+            .build();
+
+        String finalRequestId = requestId;
+        return chain.filter(exchange.mutate().request(mutatedRequest).build())
+            .doOnSubscribe(s -> log.debug("{} {} requestId={}",
+                exchange.getRequest().getMethod(),
+                exchange.getRequest().getURI().getPath(),
+                finalRequestId));
+    }
+
+    @Override
+    public int getOrder() { return Ordered.HIGHEST_PRECEDENCE; }
+}
+```
+
+```java
+// filter/SecurityHeadersFilter.java
+package com.yourbank.gateway.filter;
+
+import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
+import org.springframework.http.HttpHeaders;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+@Component
+public class SecurityHeadersFilter implements GlobalFilter, Ordered {
+
+    @Override
+    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+        return chain.filter(exchange).then(Mono.fromRunnable(() -> {
+            HttpHeaders headers = exchange.getResponse().getHeaders();
+            headers.set("X-Content-Type-Options",   "nosniff");
+            headers.set("X-Frame-Options",           "DENY");
+            headers.set("X-XSS-Protection",          "1; mode=block");
+            headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+            headers.set("Cache-Control",             "no-store");
+            headers.set("Referrer-Policy",           "no-referrer");
+        }));
+    }
+
+    @Override
+    public int getOrder() { return Ordered.LOWEST_PRECEDENCE; }
+}
 ```
 
 ---
 
 ## Rate Limiting
 
-### Configuration
+Spring Cloud Gateway's built-in `RequestRateLimiterGatewayFilterFactory` uses a **token bucket** algorithm backed by Redis. Limits are resolved per authenticated user (JWT `sub` claim) or per IP for unauthenticated endpoints.
 
-```go
-// Rate limit tiers
-type RateLimitConfig struct {
-    // Per user limits
-    UserLimits map[string]RateLimit
-    // Per IP limits (unauthenticated)
-    IPLimits RateLimit
-    // Per API key limits (partners)
-    APIKeyLimits map[string]RateLimit
-}
+```java
+// config/RateLimiterConfig.java
+package com.yourbank.gateway.config;
 
-var DefaultConfig = RateLimitConfig{
-    UserLimits: map[string]RateLimit{
-        "default":   {Requests: 100, Window: time.Minute},
-        "premium":   {Requests: 500, Window: time.Minute},
-        "enterprise": {Requests: 5000, Window: time.Minute},
-    },
-    IPLimits: RateLimit{
-        Requests: 20,
-        Window:   time.Minute,
-    },
-}
-```
+import org.springframework.cloud.gateway.filter.ratelimit.KeyResolver;
+import org.springframework.cloud.gateway.filter.ratelimit.RedisRateLimiter;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import reactor.core.publisher.Mono;
 
-### Redis Rate Limiter Implementation
+@Configuration
+public class RateLimiterConfig {
 
-```go
-// Using sliding window algorithm
-func (r *RateLimiter) Allow(ctx context.Context, key string, limit RateLimit) (bool, error) {
-    now := time.Now().UnixMilli()
-    windowStart := now - limit.Window.Milliseconds()
-    
-    pipe := r.redis.Pipeline()
-    
-    // Remove old entries
-    pipe.ZRemRangeByScore(ctx, key, "0", strconv.FormatInt(windowStart, 10))
-    
-    // Count current entries
-    countCmd := pipe.ZCard(ctx, key)
-    
-    // Add current request
-    pipe.ZAdd(ctx, key, redis.Z{Score: float64(now), Member: now})
-    
-    // Set expiry
-    pipe.Expire(ctx, key, limit.Window)
-    
-    _, err := pipe.Exec(ctx)
-    if err != nil {
-        return false, err
+    /**
+     * Rate limit key: authenticated user ID (JWT sub) for protected routes,
+     * client IP for public routes. Prevents one user from consuming shared quota.
+     */
+    @Bean
+    public KeyResolver userKeyResolver() {
+        return exchange -> exchange.getPrincipal()
+            .map(principal -> "rl:user:" + principal.getName())
+            .switchIfEmpty(
+                Mono.justOrEmpty(exchange.getRequest().getRemoteAddress())
+                    .map(addr -> "rl:ip:" + addr.getAddress().getHostAddress())
+            )
+            .defaultIfEmpty("rl:ip:unknown");
     }
-    
-    return countCmd.Val() < int64(limit.Requests), nil
-}
-```
 
----
+    /**
+     * Rate limit tiers (replenishRate tokens/sec / burstCapacity max):
+     *   default:     100 / 200  — standard read/write
+     *   financial:    30 /  60  — transfer and payment mutations
+     *   public:       20 /  40  — unauthenticated auth endpoints
+     */
+    @Bean
+    public RedisRateLimiter defaultRateLimiter() {
+        return new RedisRateLimiter(100, 200, 1);
+    }
 
-## Authentication Middleware
-
-```go
-// middleware/auth.go
-func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
-    return func(c *gin.Context) {
-        // 1. Extract token
-        authHeader := c.GetHeader("Authorization")
-        if authHeader == "" {
-            c.AbortWithStatusJSON(401, gin.H{
-                "error": gin.H{
-                    "code":    "MISSING_TOKEN",
-                    "message": "Authorization header is required",
-                },
-            })
-            return
-        }
-        
-        // 2. Parse Bearer token
-        parts := strings.Split(authHeader, " ")
-        if len(parts) != 2 || parts[0] != "Bearer" {
-            c.AbortWithStatusJSON(401, gin.H{
-                "error": gin.H{
-                    "code":    "INVALID_TOKEN_FORMAT",
-                    "message": "Authorization header must be Bearer {token}",
-                },
-            })
-            return
-        }
-        
-        // 3. Validate JWT
-        token, err := jwt.Parse(parts[1], func(token *jwt.Token) (interface{}, error) {
-            if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-                return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
-            }
-            return []byte(jwtSecret), nil
-        })
-        
-        if err != nil || !token.Valid {
-            c.AbortWithStatusJSON(401, gin.H{
-                "error": gin.H{
-                    "code":    "INVALID_TOKEN",
-                    "message": "Token is invalid or expired",
-                },
-            })
-            return
-        }
-        
-        // 4. Extract claims
-        claims, ok := token.Claims.(jwt.MapClaims)
-        if !ok {
-            c.AbortWithStatusJSON(401, gin.H{
-                "error": gin.H{
-                    "code":    "INVALID_CLAIMS",
-                    "message": "Token claims are invalid",
-                },
-            })
-            return
-        }
-        
-        // 5. Check expiration
-        if exp, ok := claims["exp"].(float64); ok {
-            if time.Now().Unix() > int64(exp) {
-                c.AbortWithStatusJSON(401, gin.H{
-                    "error": gin.H{
-                        "code":    "TOKEN_EXPIRED",
-                        "message": "Token has expired",
-                    },
-                })
-                return
-            }
-        }
-        
-        // 6. Set user context
-        c.Set("user_id", claims["sub"])
-        c.Set("user_email", claims["email"])
-        c.Set("user_roles", claims["roles"])
-        
-        c.Next()
+    @Bean
+    public RedisRateLimiter financialRateLimiter() {
+        return new RedisRateLimiter(30, 60, 1);
     }
 }
 ```
 
 ---
 
-## Circuit Breaker
+## Circuit Breaker (Resilience4j)
 
-```go
-// circuitbreaker/breaker.go
-type CircuitBreaker struct {
-    name          string
-    state         State
-    failureCount  int
-    successCount  int
-    lastFailure   time.Time
-    mutex         sync.RWMutex
-    
-    // Configuration
-    failureThreshold int
-    successThreshold int
-    timeout          time.Duration
-}
+Each downstream service has its own circuit breaker instance. Financial services (ledger, transaction, payment) use stricter thresholds and longer open-state windows.
 
-type State int
-
-const (
-    StateClosed State = iota
-    StateOpen
-    StateHalfOpen
-)
-
-func (cb *CircuitBreaker) Execute(fn func() error) error {
-    cb.mutex.Lock()
-    defer cb.mutex.Unlock()
-    
-    // Check if circuit is open
-    if cb.state == StateOpen {
-        if time.Since(cb.lastFailure) > cb.timeout {
-            cb.state = StateHalfOpen
-        } else {
-            return ErrCircuitOpen
-        }
-    }
-    
-    // Execute function
-    err := fn()
-    
-    if err != nil {
-        cb.failureCount++
-        cb.successCount = 0
-        cb.lastFailure = time.Now()
-        
-        if cb.failureCount >= cb.failureThreshold {
-            cb.state = StateOpen
-        }
-        
-        return err
-    }
-    
-    // Success
-    cb.successCount++
-    cb.failureCount = 0
-    
-    if cb.state == StateHalfOpen && cb.successCount >= cb.successThreshold {
-        cb.state = StateClosed
-    }
-    
-    return nil
-}
+```yaml
+# application.yml — circuit breaker config
+resilience4j:
+  circuitbreaker:
+    instances:
+      iam-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+      account-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+      ledger-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 30          # stricter — ledger is critical path
+        waitDurationInOpenState: 60s
+        permittedNumberOfCallsInHalfOpenState: 2
+      transaction-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 60s      # longer window for financial ops
+        permittedNumberOfCallsInHalfOpenState: 2
+      payment-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 60s
+        permittedNumberOfCallsInHalfOpenState: 2
+      notification-cb:
+        slidingWindowSize: 10
+        failureRateThreshold: 60          # lenient — notifications are non-critical
+        waitDurationInOpenState: 15s
+        permittedNumberOfCallsInHalfOpenState: 5
 ```
 
----
+```java
+// controller/FallbackController.java
+package com.yourbank.gateway.controller;
 
-## Request/Response Transformation
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
 
-### Add Request ID
+import java.time.Instant;
+import java.util.Map;
 
-```go
-func RequestIDMiddleware() gin.HandlerFunc {
-    return func(c *gin.Context) {
-        requestID := c.GetHeader("X-Request-ID")
-        if requestID == "" {
-            requestID = uuid.New().String()
-        }
-        
-        c.Set("request_id", requestID)
-        c.Header("X-Request-ID", requestID)
-        
-        c.Next()
+@RestController
+public class FallbackController {
+
+    @RequestMapping("/fallback/iam")
+    public Mono<Map<String, Object>> iamFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        return fallback("IAM_SERVICE_UNAVAILABLE",
+            "Authentication service is temporarily unavailable. Please try again shortly.",
+            exchange, true);
     }
-}
-```
 
-### Standard Response Wrapper
-
-```go
-func ResponseWrapper() gin.HandlerFunc {
-    return func(c *gin.Context) {
-        c.Next()
-        
-        // Get response data
-        data, exists := c.Get("response_data")
-        if !exists {
-            return
-        }
-        
-        // Wrap response
-        c.JSON(c.Writer.Status(), gin.H{
-            "data": data,
-            "meta": gin.H{
-                "request_id": c.GetString("request_id"),
-                "timestamp":  time.Now().UTC().Format(time.RFC3339),
-            },
-        })
+    @RequestMapping("/fallback/account")
+    public Mono<Map<String, Object>> accountFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        return fallback("ACCOUNT_SERVICE_UNAVAILABLE",
+            "Account service is temporarily unavailable. Please try again shortly.",
+            exchange, true);
     }
-}
-```
 
----
-
-## Health Checks
-
-### Endpoints
-
-```go
-// GET /health - Liveness probe
-func (h *Handler) Health(c *gin.Context) {
-    c.JSON(200, gin.H{
-        "status": "healthy",
-        "timestamp": time.Now().UTC(),
-    })
-}
-
-// GET /ready - Readiness probe
-func (h *Handler) Ready(c *gin.Context) {
-    checks := map[string]bool{
-        "redis": h.checkRedis(),
-        "iam_service": h.checkService("iam"),
-        "account_service": h.checkService("account"),
-        "ledger_service": h.checkService("ledger"),
+    @RequestMapping("/fallback/transaction")
+    public Mono<Map<String, Object>> transactionFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        // Explicitly reassure the user: no funds were moved
+        return fallback("TRANSACTION_SERVICE_UNAVAILABLE",
+            "Transaction service is temporarily unavailable. Your funds are safe — no transaction was processed.",
+            exchange, true);
     }
-    
-    allHealthy := true
-    for _, healthy := range checks {
-        if !healthy {
-            allHealthy = false
-            break
-        }
+
+    @RequestMapping("/fallback/payment")
+    public Mono<Map<String, Object>> paymentFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        return fallback("PAYMENT_SERVICE_UNAVAILABLE",
+            "Payment service is temporarily unavailable. No payment was submitted.",
+            exchange, true);
     }
-    
-    status := 200
-    if !allHealthy {
-        status = 503
+
+    @RequestMapping("/fallback/ledger")
+    public Mono<Map<String, Object>> ledgerFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        return fallback("LEDGER_SERVICE_UNAVAILABLE",
+            "Balance service is temporarily unavailable. Please try again shortly.",
+            exchange, true);
     }
-    
-    c.JSON(status, gin.H{
-        "status": allHealthy,
-        "checks": checks,
-        "timestamp": time.Now().UTC(),
-    })
-}
-```
 
----
+    @RequestMapping("/fallback/notification")
+    public Mono<Map<String, Object>> notificationFallback(ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        return fallback("NOTIFICATION_SERVICE_UNAVAILABLE",
+            "Notification service is temporarily unavailable.",
+            exchange, false);
+    }
 
-## Metrics
-
-### Prometheus Metrics
-
-```go
-var (
-    requestsTotal = prometheus.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "api_gateway_requests_total",
-            Help: "Total number of requests",
-        },
-        []string{"method", "path", "status"},
-    )
-    
-    requestDuration = prometheus.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name:    "api_gateway_request_duration_seconds",
-            Help:    "Request duration in seconds",
-            Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
-        },
-        []string{"method", "path"},
-    )
-    
-    activeConnections = prometheus.NewGauge(
-        prometheus.GaugeOpts{
-            Name: "api_gateway_active_connections",
-            Help: "Number of active connections",
-        },
-    )
-)
-
-func MetricsMiddleware() gin.HandlerFunc {
-    return func(c *gin.Context) {
-        start := time.Now()
-        activeConnections.Inc()
-        
-        c.Next()
-        
-        activeConnections.Dec()
-        duration := time.Since(start).Seconds()
-        
-        requestsTotal.WithLabelValues(
-            c.Request.Method,
-            c.FullPath(),
-            strconv.Itoa(c.Writer.Status()),
-        ).Inc()
-        
-        requestDuration.WithLabelValues(
-            c.Request.Method,
-            c.FullPath(),
-        ).Observe(duration)
+    private Mono<Map<String, Object>> fallback(String code, String message,
+                                                ServerWebExchange exchange,
+                                                boolean retryable) {
+        String requestId = exchange.getRequest().getHeaders().getFirst("X-Request-ID");
+        return Mono.just(Map.of(
+            "error", Map.of("code", code, "message", message),
+            "meta", Map.of(
+                "request_id", requestId != null ? requestId : "unknown",
+                "timestamp", Instant.now().toString(),
+                "retryable", retryable
+            )
+        ));
     }
 }
 ```
 
 ---
 
-## Configuration
+## Full Application Configuration
 
-### Environment Variables
+```yaml
+# application.yml
+spring:
+  application:
+    name: api-gateway
 
-```bash
-# Server
-PORT=8000
-ENV=production
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
 
-# JWT
-JWT_SECRET=your-secret-key
-JWT_ISSUER=banking-api
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          public-key-location: file:${JWT_PUBLIC_KEY_PATH:/run/secrets/iam_public_key.pem}
 
-# Redis
-REDIS_URL=redis://localhost:6379
+server:
+  port: 8000
 
-# Services (gRPC endpoints)
-IAM_SERVICE_URL=iam-service:8001
-ACCOUNT_SERVICE_URL=account-service:8002
-LEDGER_SERVICE_URL=ledger-service:8003
-TRANSACTION_SERVICE_URL=transaction-service:8004
-PAYMENT_SERVICE_URL=payment-service:8005
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true    # /actuator/health/liveness + /actuator/health/readiness
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}
 
-# Rate Limiting
-RATE_LIMIT_ENABLED=true
-RATE_LIMIT_DEFAULT=100
+logging:
+  level:
+    org.springframework.cloud.gateway: INFO
+    com.yourbank.gateway: DEBUG
+```
 
-# Tracing
-JAEGER_ENDPOINT=http://jaeger:14268/api/traces
+---
 
-# Metrics
-METRICS_PORT=9090
+## build.gradle
+
+```groovy
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.2.0'
+    id 'io.spring.dependency-management' version '1.1.4'
+}
+
+group = 'com.yourbank'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+}
+
+ext {
+    set('springCloudVersion', "2023.0.0")
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // Spring Cloud Gateway (includes WebFlux — do NOT add spring-boot-starter-web)
+    implementation 'org.springframework.cloud:spring-cloud-starter-gateway'
+
+    // Security — RS256 JWT validation (no manual parsing needed)
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+
+    // Rate limiting — Redis-backed token bucket
+    implementation 'org.springframework.boot:spring-boot-starter-data-redis-reactive'
+
+    // Circuit breaker — Resilience4j
+    implementation 'org.springframework.cloud:spring-cloud-starter-circuitbreaker-resilience4j'
+
+    // Observability — consistent with all other services
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'io.micrometer:micrometer-registry-prometheus'
+    implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+    implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+
+    // Lombok
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    // Testing
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'io.projectreactor:reactor-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
+
+dependencyManagement {
+    imports {
+        mavenBom "org.springframework.cloud:spring-cloud-dependencies:${springCloudVersion}"
+    }
+}
+
+test {
+    useJUnitPlatform()
+}
 ```
 
 ---
@@ -535,39 +659,60 @@ METRICS_PORT=9090
 
 ```
 api-gateway/
-├── cmd/
-│   └── server/
-│       └── main.go           # Entry point
-├── internal/
-│   ├── config/
-│   │   └── config.go         # Configuration loading
-│   ├── handler/
-│   │   ├── health.go         # Health endpoints
-│   │   └── proxy.go          # Request proxying
-│   ├── middleware/
-│   │   ├── auth.go           # Authentication
-│   │   ├── ratelimit.go      # Rate limiting
-│   │   ├── logging.go        # Logging
-│   │   ├── metrics.go        # Prometheus metrics
-│   │   ├── tracing.go        # Distributed tracing
-│   │   └── requestid.go      # Request ID generation
-│   ├── router/
-│   │   └── router.go         # Route definitions
-│   └── circuitbreaker/
-│       └── breaker.go        # Circuit breaker
-├── pkg/
-│   └── client/
-│       ├── iam.go            # IAM service client
-│       ├── account.go        # Account service client
-│       └── ledger.go         # Ledger service client
+├── src/
+│   ├── main/
+│   │   ├── java/
+│   │   │   └── com/yourbank/gateway/
+│   │   │       ├── ApiGatewayApplication.java
+│   │   │       ├── config/
+│   │   │       │   ├── SecurityConfig.java        # RS256 JWT + path-level rules
+│   │   │       │   └── RateLimiterConfig.java     # KeyResolver + RedisRateLimiter beans
+│   │   │       ├── filter/
+│   │   │       │   ├── RequestIdFilter.java       # Inject / propagate X-Request-ID
+│   │   │       │   └── SecurityHeadersFilter.java # HSTS, X-Frame-Options, etc.
+│   │   │       └── controller/
+│   │   │           └── FallbackController.java    # Circuit breaker fallback responses
+│   │   └── resources/
+│   │       ├── application.yml                    # Routes, rate limits, CB config
+│   │       ├── application-dev.yml
+│   │       └── application-prod.yml
+│   └── test/
+│       └── java/com/yourbank/gateway/
+│           ├── filter/RequestIdFilterTest.java
+│           ├── config/SecurityConfigTest.java
+│           └── integration/GatewayRoutingTest.java
+├── build.gradle
+├── settings.gradle
 ├── Dockerfile
-├── docker-compose.yml
 └── README.md
 ```
 
 ---
 
 ## Deployment
+
+### Dockerfile
+
+```dockerfile
+FROM eclipse-temurin:21-jdk-alpine AS builder
+WORKDIR /app
+COPY build.gradle settings.gradle ./
+COPY src ./src
+RUN apk add --no-cache gradle && gradle build -x test
+
+FROM eclipse-temurin:21-jre-alpine
+RUN addgroup -S banking && adduser -S gateway -G banking
+USER gateway
+WORKDIR /app
+COPY --from=builder /app/build/libs/*.jar api-gateway.jar
+
+EXPOSE 8000
+
+ENTRYPOINT ["java", \
+  "-XX:+UseContainerSupport", \
+  "-XX:MaxRAMPercentage=75.0", \
+  "-jar", "api-gateway.jar"]
+```
 
 ### Kubernetes Manifest
 
@@ -582,41 +727,43 @@ spec:
     matchLabels:
       app: api-gateway
   template:
-    metadata:
-      labels:
-        app: api-gateway
     spec:
+      volumes:
+        - name: iam-public-key
+          secret:
+            secretName: iam-jwt-public-key    # Contains iam_public_key.pem
       containers:
       - name: api-gateway
         image: banking/api-gateway:latest
         ports:
         - containerPort: 8000
-        env:
-        - name: PORT
-          value: "8000"
-        - name: JWT_SECRET
-          valueFrom:
-            secretKeyRef:
-              name: api-secrets
-              key: jwt-secret
+        volumeMounts:
+          - name: iam-public-key
+            mountPath: /run/secrets
+            readOnly: true
         resources:
           requests:
-            memory: "128Mi"
-            cpu: "100m"
+            memory: "512Mi"
+            cpu: "250m"
           limits:
-            memory: "256Mi"
-            cpu: "500m"
+            memory: "1Gi"
+            cpu: "1000m"
+        env:
+        - name: REDIS_HOST
+          value: redis
+        - name: JWT_PUBLIC_KEY_PATH
+          value: /run/secrets/iam_public_key.pem
         livenessProbe:
           httpGet:
-            path: /health
+            path: /actuator/health/liveness
             port: 8000
-          initialDelaySeconds: 10
+          initialDelaySeconds: 60           # JVM + Spring context startup
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /ready
+            path: /actuator/health/readiness
             port: 8000
-          initialDelaySeconds: 5
+          initialDelaySeconds: 30
           periodSeconds: 5
 ---
 apiVersion: v1
@@ -632,3 +779,17 @@ spec:
     app: api-gateway
 ```
 
+---
+
+## Metrics
+
+Spring Cloud Gateway + Micrometer expose these metrics automatically — no custom collectors needed:
+
+| Metric | Type | Description |
+|--------|------|-------------|
+| `spring.cloud.gateway.requests` | Timer | Request duration by route ID and HTTP status |
+| `spring.cloud.gateway.requests.active` | Gauge | In-flight requests |
+| `resilience4j.circuitbreaker.state` | Gauge | 0=CLOSED, 1=OPEN, 2=HALF_OPEN per service |
+| `resilience4j.circuitbreaker.calls` | Counter | Successful / failed / not-permitted calls |
+| `redis.rate.limiter.available.tokens` | Gauge | Remaining tokens per rate-limit key |
+| `jvm.memory.used` | Gauge | JVM heap/non-heap usage |
