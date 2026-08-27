@@ -13,15 +13,13 @@ This document provides a detailed, step-by-step guide for building the banking m
 **Day 1-2: Install Prerequisites**
 
 ```bash
-# Install Go
-wget https://go.dev/dl/go1.22.0.linux-amd64.tar.gz
-sudo tar -C /usr/local -xzf go1.22.0.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin
-
-# Install Java/Kotlin
+# Install JDK 21 (every service in this system is Java - see DECISION.md)
 sudo apt install openjdk-21-jdk
-sdk install kotlin
-sdk install gradle 8.5
+java -version   # expect 21.x
+
+# Install Maven 3.9+
+sudo apt install maven
+mvn -version
 
 # Install Docker
 sudo apt install docker.io docker-compose-v2
@@ -29,13 +27,11 @@ sudo apt install docker.io docker-compose-v2
 # Install PostgreSQL client
 sudo apt install postgresql-client
 
-# Install protobuf
+# Install protobuf compiler
+# Note: you do NOT need protoc installed globally for Java.
+# protobuf-maven-plugin downloads the right protoc per project.
+# Install it anyway for ad-hoc inspection of .proto files:
 sudo apt install protobuf-compiler
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
-
-# Install sqlc (for Go database code generation)
-go install github.com/sqlc-dev/sqlc/cmd/sqlc@latest
 ```
 
 **Day 3: Project Structure Setup**
@@ -49,7 +45,7 @@ cd banking-microservices
 mkdir -p src/{api-gateway,iam-service,account-service,ledger-service,transaction-service,payment-service,notification-service,audit-service}
 
 # Create shared directories
-mkdir -p src/shared/{proto,go-common,java-common}
+mkdir -p src/shared/{proto,libraries}
 
 # Create infrastructure directories
 mkdir -p infrastructure/{docker,kubernetes,terraform}
@@ -165,7 +161,8 @@ syntax = "proto3";
 
 package common.v1;
 
-option go_package = "github.com/yourbank/banking/gen/common/v1";
+option java_package = "com.yourbank.banking.common.v1";
+option java_multiple_files = true;
 
 import "google/protobuf/timestamp.proto";
 
@@ -203,9 +200,10 @@ cd src/iam-service
 # Create Spring Boot project with Spring Initializr
 curl https://start.spring.io/starter.zip \
   -d dependencies=web,security,data-jpa,validation,actuator \
-  -d type=gradle-project-kotlin \
-  -d language=kotlin \
+  -d type=maven-project \
+  -d language=java \
   -d javaVersion=21 \
+  -d bootVersion=3.2.0 \
   -d name=iam-service \
   -d packageName=com.yourbank.iam \
   -o iam-service.zip
@@ -216,63 +214,128 @@ rm iam-service.zip
 
 ### Step 2.2: Implement Core Authentication
 
-**build.gradle.kts:**
+**pom.xml:**
 
-```kotlin
-plugins {
-    id("org.springframework.boot") version "3.2.0"
-    id("io.spring.dependency-management") version "1.1.4"
-    kotlin("jvm") version "1.9.21"
-    kotlin("plugin.spring") version "1.9.21"
-    kotlin("plugin.jpa") version "1.9.21"
-}
+```xml
+<parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.2.0</version>
+</parent>
 
-dependencies {
-    // Spring Boot
-    implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-data-jpa")
-    implementation("org.springframework.boot:spring-boot-starter-data-redis")
-    implementation("org.springframework.boot:spring-boot-starter-security")
-    implementation("org.springframework.boot:spring-boot-starter-validation")
-    implementation("org.springframework.boot:spring-boot-starter-actuator")
-    
-    // Kotlin
-    implementation("com.fasterxml.jackson.module:jackson-module-kotlin")
-    implementation("org.jetbrains.kotlin:kotlin-reflect")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactor")
-    
-    // Database
-    runtimeOnly("org.postgresql:postgresql")
-    implementation("org.flywaydb:flyway-core")
-    
-    // JWT
-    implementation("io.jsonwebtoken:jjwt-api:0.12.3")
-    runtimeOnly("io.jsonwebtoken:jjwt-impl:0.12.3")
-    runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.12.3")
-    
-    // 2FA
-    implementation("com.warrenstrange:googleauth:1.5.0")
-    
-    // Kafka
-    implementation("org.springframework.kafka:spring-kafka")
-    
-    // Testing
-    testImplementation("org.springframework.boot:spring-boot-starter-test")
-    testImplementation("org.springframework.security:spring-security-test")
-    testImplementation("io.mockk:mockk:1.13.8")
-    testImplementation("org.testcontainers:postgresql")
-}
+<properties>
+    <java.version>21</java.version>
+</properties>
+
+<dependencies>
+    <!-- Spring Boot -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-validation</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+
+    <!-- Database -->
+    <dependency>
+        <groupId>org.postgresql</groupId>
+        <artifactId>postgresql</artifactId>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.flywaydb</groupId>
+        <artifactId>flyway-core</artifactId>
+    </dependency>
+
+    <!-- JWT (RS256 - see security-overview.md) -->
+    <dependency>
+        <groupId>io.jsonwebtoken</groupId>
+        <artifactId>jjwt-api</artifactId>
+        <version>0.12.3</version>
+    </dependency>
+    <dependency>
+        <groupId>io.jsonwebtoken</groupId>
+        <artifactId>jjwt-impl</artifactId>
+        <version>0.12.3</version>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>io.jsonwebtoken</groupId>
+        <artifactId>jjwt-jackson</artifactId>
+        <version>0.12.3</version>
+        <scope>runtime</scope>
+    </dependency>
+
+    <!-- TOTP / 2FA -->
+    <dependency>
+        <groupId>com.warrenstrange</groupId>
+        <artifactId>googleauth</artifactId>
+        <version>1.5.0</version>
+    </dependency>
+
+    <!-- Kafka -->
+    <dependency>
+        <groupId>org.springframework.kafka</groupId>
+        <artifactId>spring-kafka</artifactId>
+    </dependency>
+
+    <!-- Resilience4j (circuit breaker) -->
+    <dependency>
+        <groupId>io.github.resilience4j</groupId>
+        <artifactId>resilience4j-spring-boot3</artifactId>
+        <version>2.2.0</version>
+    </dependency>
+
+    <!-- Testing -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-test</artifactId>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.security</groupId>
+        <artifactId>spring-security-test</artifactId>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>postgresql</artifactId>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <scope>test</scope>
+    </dependency>
+</dependencies>
 ```
 
 **Key files to implement:**
 
-1. `domain/entity/User.kt` - User entity
-2. `repository/UserRepository.kt` - Database access
-3. `service/AuthService.kt` - Authentication logic
-4. `service/TokenService.kt` - JWT generation
-5. `controller/AuthController.kt` - REST endpoints
-6. `security/JwtAuthFilter.kt` - JWT validation filter
+1. `domain/entity/User.java` - User entity
+2. `repository/UserRepository.java` - Spring Data JPA repository
+3. `service/AuthService.java` - Authentication logic
+4. `service/TokenService.java` - JWT generation (RS256)
+5. `controller/AuthController.java` - REST endpoints
+6. `security/JwtAuthFilter.java` - JWT validation filter
 
 ### Step 2.3: Database Migration
 
@@ -300,7 +363,7 @@ docker-compose up -d
 
 # Run IAM service
 cd src/iam-service
-./gradlew bootRun
+./mvnw spring-boot:run
 
 # Test registration
 curl -X POST http://localhost:8001/v1/auth/register \
@@ -315,297 +378,353 @@ curl -X POST http://localhost:8001/v1/auth/login \
 
 ---
 
-## Phase 3: Ledger Service - Go (Weeks 5-6)
+## Phase 3: Ledger Service (Weeks 5-6)
 
-### Step 3.1: Initialize Go Project
+### Step 3.1: Initialize the Project
 
 ```bash
 cd src/ledger-service
 
-# Initialize Go module
-go mod init github.com/yourbank/ledger-service
+curl https://start.spring.io/starter.zip \
+  -d dependencies=web,data-jpa,validation,actuator,kafka \
+  -d type=maven-project \
+  -d language=java \
+  -d javaVersion=21 \
+  -d bootVersion=3.2.0 \
+  -d name=ledger-service \
+  -d packageName=com.yourbank.ledger \
+  -o ledger-service.zip
 
-# Install dependencies
-go get github.com/gin-gonic/gin
-go get github.com/jackc/pgx/v5
-go get github.com/shopspring/decimal
-go get github.com/spf13/viper
-go get go.uber.org/zap
-go get github.com/prometheus/client_golang
+unzip ledger-service.zip && rm ledger-service.zip
 ```
+
+Add to `pom.xml` beyond the starters: `flyway-core`, `postgresql`, `grpc-spring-boot-starter`,
+`micrometer-registry-prometheus`, and `testcontainers`.
 
 ### Step 3.2: Project Structure
 
 ```
 ledger-service/
-├── cmd/
-│   └── server/
-│       └── main.go
-├── internal/
+├── src/main/java/com/yourbank/ledger/
+│   ├── LedgerServiceApplication.java
 │   ├── config/
-│   │   └── config.go
+│   │   └── LedgerConfig.java
 │   ├── domain/
-│   │   ├── ledger_account.go
-│   │   ├── journal_entry.go
-│   │   └── balance_hold.go
+│   │   ├── LedgerAccount.java
+│   │   ├── JournalEntry.java
+│   │   ├── JournalLine.java
+│   │   ├── BalanceHold.java
+│   │   └── Money.java
 │   ├── repository/
-│   │   └── ledger_repo.go
+│   │   ├── LedgerAccountRepository.java
+│   │   ├── JournalEntryRepository.java
+│   │   └── JournalLineRepository.java
 │   ├── service/
-│   │   ├── ledger_service.go
-│   │   └── balance_service.go
-│   ├── handler/
-│   │   └── ledger_handler.go
+│   │   ├── LedgerService.java
+│   │   └── BalanceService.java
+│   ├── web/
+│   │   └── LedgerController.java
 │   └── grpc/
-│       └── ledger_grpc.go
-├── api/
-│   └── proto/
-│       └── ledger/v1/ledger.proto
-├── db/
-│   ├── migrations/
-│   │   └── 001_create_tables.sql
-│   ├── queries/
-│   │   └── ledger.sql
-│   └── sqlc.yaml
-├── config/
-│   └── config.yaml
+│       └── LedgerGrpcService.java
+├── src/main/resources/
+│   ├── application.yml
+│   └── db/migration/
+│       └── V1__create_ledger_tables.sql
+├── src/main/proto/
+│   └── ledger/v1/ledger.proto
+├── src/test/java/com/yourbank/ledger/
+│   └── LedgerServiceTest.java
 ├── Dockerfile
-├── go.mod
-└── go.sum
+└── pom.xml
 ```
 
 ### Step 3.3: Implement Double-Entry Bookkeeping
 
-```go
-// internal/service/ledger_service.go
-package service
+Two things make this code correct, and both are easy to get wrong:
 
-import (
-    "context"
-    "fmt"
-    
-    "github.com/jackc/pgx/v5/pgxpool"
-    "github.com/shopspring/decimal"
-    "github.com/yourbank/ledger-service/internal/domain"
-    "github.com/yourbank/ledger-service/internal/repository"
-)
+- **`BigDecimal`, never `double`.** Binary floating point cannot represent `0.10`. Using
+  `double` for money guarantees a cent of drift, and in a ledger a cent of drift is a
+  reconciliation break.
+- **Lock accounts in a deterministic order.** Two simultaneous transfers, A→B and B→A,
+  that each lock their own source first will deadlock. Sorting the IDs before locking
+  makes that impossible.
 
-type LedgerService struct {
-    db   *pgxpool.Pool
-    repo *repository.Queries
+```java
+// service/LedgerService.java
+package com.yourbank.ledger.service;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class LedgerService {
+
+    private final LedgerAccountRepository accounts;
+    private final JournalEntryRepository entries;
+    private final JournalLineRepository lines;
+
+    public LedgerService(LedgerAccountRepository accounts,
+                         JournalEntryRepository entries,
+                         JournalLineRepository lines) {
+        this.accounts = accounts;
+        this.entries = entries;
+        this.lines = lines;
+    }
+
+    @Transactional
+    public JournalEntry transfer(TransferRequest req) {
+
+        // 1. Idempotency: a retry must return the original result, not post twice.
+        return entries.findByIdempotencyKey(req.idempotencyKey())
+                .orElseGet(() -> post(req));
+    }
+
+    private JournalEntry post(TransferRequest req) {
+
+        // 2. Lock both accounts in a stable order to avoid deadlock.
+        List<UUID> ordered = Stream.of(req.fromAccountId(), req.toAccountId())
+                .sorted()
+                .toList();
+        Map<UUID, LedgerAccount> locked = ordered.stream()
+                .map(accounts::findByIdForUpdate)     // SELECT ... FOR UPDATE
+                .map(o -> o.orElseThrow(AccountNotFoundException::new))
+                .collect(toMap(LedgerAccount::getId, identity()));
+
+        LedgerAccount source = locked.get(req.fromAccountId());
+        LedgerAccount dest   = locked.get(req.toAccountId());
+
+        // 3. Business rule check, inside the lock.
+        BigDecimal amount = req.amount();
+        if (source.getAvailableBalance().compareTo(amount) < 0) {
+            throw new InsufficientFundsException(source.getId(), amount);
+        }
+
+        // 4. One journal entry, always two lines that sum to zero.
+        JournalEntry entry = entries.save(JournalEntry.builder()
+                .idempotencyKey(req.idempotencyKey())
+                .transactionId(req.transactionId())
+                .entryType("transfer")
+                .description(req.description())
+                .build());
+
+        BigDecimal newSourceBalance = source.getAvailableBalance().subtract(amount);
+        BigDecimal newDestBalance   = dest.getAvailableBalance().add(amount);
+
+        lines.save(JournalLine.debit(entry, source, amount, req.currency(), newSourceBalance));
+        lines.save(JournalLine.credit(entry, dest, amount, req.currency(), newDestBalance));
+
+        // 5. Update balances. @Version on the entity gives optimistic locking on top
+        //    of the pessimistic lock above - belt and braces on money.
+        source.setAvailableBalance(newSourceBalance);
+        source.setTotalBalance(source.getTotalBalance().subtract(amount));
+        dest.setAvailableBalance(newDestBalance);
+        dest.setTotalBalance(dest.getTotalBalance().add(amount));
+
+        // 6. The invariant. If this ever throws, stop everything and investigate.
+        assertBalanced(entry);
+
+        return entry;
+    }
+
+    private void assertBalanced(JournalEntry entry) {
+        BigDecimal debits  = lines.sumByEntryAndType(entry.getId(), EntryType.DEBIT);
+        BigDecimal credits = lines.sumByEntryAndType(entry.getId(), EntryType.CREDIT);
+        if (debits.compareTo(credits) != 0) {
+            throw new LedgerImbalanceException(entry.getId(), debits, credits);
+        }
+    }
 }
+```
 
-func (s *LedgerService) Transfer(ctx context.Context, req TransferRequest) (*domain.JournalEntry, error) {
-    // Start transaction
-    tx, err := s.db.Begin(ctx)
-    if err != nil {
-        return nil, fmt.Errorf("failed to begin transaction: %w", err)
-    }
-    defer tx.Rollback(ctx)
-    
-    queries := s.repo.WithTx(tx)
-    
-    // Check idempotency
-    existing, err := queries.GetJournalEntryByIdempotencyKey(ctx, req.IdempotencyKey)
-    if err == nil {
-        return existing, nil // Already processed
-    }
-    
-    // Get source account with lock
-    sourceAccount, err := queries.GetLedgerAccountForUpdate(ctx, req.FromAccountID)
-    if err != nil {
-        return nil, fmt.Errorf("source account not found: %w", err)
-    }
-    
-    // Check balance
-    amount := decimal.RequireFromString(req.Amount)
-    if sourceAccount.AvailableBalance.LessThan(amount) {
-        return nil, ErrInsufficientFunds
-    }
-    
-    // Get destination account with lock
-    destAccount, err := queries.GetLedgerAccountForUpdate(ctx, req.ToAccountID)
-    if err != nil {
-        return nil, fmt.Errorf("destination account not found: %w", err)
-    }
-    
-    // Create journal entry
-    entry, err := queries.CreateJournalEntry(ctx, repository.CreateJournalEntryParams{
-        IdempotencyKey: req.IdempotencyKey,
-        TransactionID:  req.TransactionID,
-        EntryType:      "transfer",
-        Description:    req.Description,
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to create journal entry: %w", err)
-    }
-    
-    // Create debit line (source)
-    newSourceBalance := sourceAccount.AvailableBalance.Sub(amount)
-    _, err = queries.CreateJournalLine(ctx, repository.CreateJournalLineParams{
-        JournalEntryID:  entry.ID,
-        LedgerAccountID: sourceAccount.ID,
-        EntryType:       "debit",
-        Amount:          amount,
-        Currency:        req.Currency,
-        BalanceAfter:    newSourceBalance,
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to create debit line: %w", err)
-    }
-    
-    // Create credit line (destination)
-    newDestBalance := destAccount.AvailableBalance.Add(amount)
-    _, err = queries.CreateJournalLine(ctx, repository.CreateJournalLineParams{
-        JournalEntryID:  entry.ID,
-        LedgerAccountID: destAccount.ID,
-        EntryType:       "credit",
-        Amount:          amount,
-        Currency:        req.Currency,
-        BalanceAfter:    newDestBalance,
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to create credit line: %w", err)
-    }
-    
-    // Update balances
-    err = queries.UpdateLedgerAccountBalance(ctx, repository.UpdateLedgerAccountBalanceParams{
-        ID:               sourceAccount.ID,
-        AvailableBalance: newSourceBalance,
-        TotalBalance:     sourceAccount.TotalBalance.Sub(amount),
-        Version:          sourceAccount.Version + 1,
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to update source balance: %w", err)
-    }
-    
-    err = queries.UpdateLedgerAccountBalance(ctx, repository.UpdateLedgerAccountBalanceParams{
-        ID:               destAccount.ID,
-        AvailableBalance: newDestBalance,
-        TotalBalance:     destAccount.TotalBalance.Add(amount),
-        Version:          destAccount.Version + 1,
-    })
-    if err != nil {
-        return nil, fmt.Errorf("failed to update destination balance: %w", err)
-    }
-    
-    // Commit transaction
-    if err := tx.Commit(ctx); err != nil {
-        return nil, fmt.Errorf("failed to commit: %w", err)
-    }
-    
-    return entry, nil
+The repository method that does the locking:
+
+```java
+public interface LedgerAccountRepository extends JpaRepository<LedgerAccount, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from LedgerAccount a where a.id = :id")
+    Optional<LedgerAccount> findByIdForUpdate(@Param("id") UUID id);
 }
 ```
 
 ---
 
-## Phase 4: Transaction Service - Go (Week 7)
+## Phase 4: Transaction Service (Week 7)
 
 ### Step 4.1: Implement Saga Orchestration
 
-The Transaction Service orchestrates multi-service operations using the Saga pattern:
+The Transaction Service orchestrates multi-service operations using the Saga pattern.
+Note that each step registers its own compensation *before* executing, so an unexpected
+failure still unwinds correctly.
 
-```go
-// internal/saga/transfer_saga.go
-package saga
+```java
+// saga/TransferSagaOrchestrator.java
+package com.yourbank.transaction.saga;
 
-func (o *Orchestrator) ExecuteTransferSaga(ctx context.Context, req TransferRequest) (*Transaction, error) {
-    saga := NewTransferSaga(req)
-    
-    // Step 1: Validate accounts (Account Service)
-    if err := o.validateAccounts(ctx, saga); err != nil {
-        return nil, err
+@Component
+public class TransferSagaOrchestrator {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(TransferSagaOrchestrator.class);
+
+    private final AccountClient accountClient;
+    private final LedgerClient ledgerClient;
+    private final SagaStateRepository sagaStates;
+    private final ApplicationEventPublisher events;
+
+    public Transaction execute(TransferRequest req) {
+
+        TransferSaga saga = TransferSaga.start(req);
+        sagaStates.save(saga);                       // survives a restart mid-flight
+
+        Deque<Runnable> compensations = new ArrayDeque<>();
+
+        try {
+            // Step 1: Validate accounts (Account Service). Nothing to compensate.
+            accountClient.validate(saga.getFromAccountId(), saga.getToAccountId());
+            saga.advance(Step.VALIDATED);
+
+            // Step 2: Place hold (Ledger Service)
+            UUID holdId = ledgerClient.placeHold(saga.getFromAccountId(), saga.getAmount());
+            compensations.push(() -> ledgerClient.releaseHold(holdId));
+            saga.advance(Step.HELD);
+
+            // Step 3: Debit source (Ledger Service)
+            UUID debitId = ledgerClient.debit(saga.getFromAccountId(), saga.getAmount());
+            compensations.push(() -> ledgerClient.reverse(debitId));
+            saga.advance(Step.DEBITED);
+
+            // Step 4: Credit destination (Ledger Service)
+            ledgerClient.credit(saga.getToAccountId(), saga.getAmount());
+            saga.advance(Step.CREDITED);
+
+            // Step 5: Release the hold and complete.
+            ledgerClient.releaseHold(holdId);
+            saga.complete();
+
+        } catch (Exception failure) {
+            log.error("Transfer saga {} failed at {} - compensating",
+                    saga.getId(), saga.getCurrentStep(), failure);
+            compensate(compensations, saga);
+            saga.fail(failure.getMessage());
+            throw new TransferFailedException(saga.getId(), failure);
+
+        } finally {
+            sagaStates.save(saga);
+        }
+
+        // Step 6: Publish the event (async, via the outbox - never inline)
+        events.publishEvent(new TransferCompleted(saga.getTransaction()));
+
+        return saga.getTransaction();
     }
-    
-    // Step 2: Create hold (Ledger Service)
-    if err := o.createHold(ctx, saga); err != nil {
-        o.compensateValidation(ctx, saga)
-        return nil, err
+
+    private void compensate(Deque<Runnable> compensations, TransferSaga saga) {
+        // Unwind in reverse order. A compensation that fails must not stop the rest.
+        while (!compensations.isEmpty()) {
+            try {
+                compensations.pop().run();
+            } catch (Exception e) {
+                log.error("Compensation failed for saga {} - MANUAL INTERVENTION REQUIRED",
+                        saga.getId(), e);
+                saga.flagForManualReview();
+            }
+        }
     }
-    
-    // Step 3: Debit source (Ledger Service)
-    if err := o.debitSource(ctx, saga); err != nil {
-        o.compensateHold(ctx, saga)
-        return nil, err
-    }
-    
-    // Step 4: Credit destination (Ledger Service)
-    if err := o.creditDestination(ctx, saga); err != nil {
-        o.compensateDebit(ctx, saga)
-        o.compensateHold(ctx, saga)
-        return nil, err
-    }
-    
-    // Step 5: Release hold and complete
-    if err := o.completeTransaction(ctx, saga); err != nil {
-        // Log error but transaction is complete
-        o.logger.Error("Failed to complete transaction", zap.Error(err))
-    }
-    
-    // Step 6: Publish event (async)
-    o.publishTransactionCompleted(ctx, saga)
-    
-    return saga.Transaction, nil
 }
 ```
 
 ---
 
-## Phase 5: API Gateway - Go (Week 8)
+## Phase 5: API Gateway (Week 8)
+
+The gateway is **Spring Cloud Gateway on WebFlux** — a reactive, non-blocking stack. Do
+not add `spring-boot-starter-web` to this service; mixing the servlet stack in will cause
+Spring Boot to start Tomcat instead of Netty and the routes will not work.
 
 ### Step 5.1: Implement Gateway
 
-```go
-// cmd/gateway/main.go
-package main
+```java
+// config/GatewayRoutes.java
+package com.yourbank.gateway.config;
 
-import (
-    "github.com/gin-gonic/gin"
-    "github.com/yourbank/gateway/internal/middleware"
-    "github.com/yourbank/gateway/internal/proxy"
-)
+@Configuration
+public class GatewayRoutes {
 
-func main() {
-    r := gin.New()
-    
-    // Middleware chain
-    r.Use(gin.Recovery())
-    r.Use(middleware.RequestID())
-    r.Use(middleware.Logger())
-    r.Use(middleware.RateLimiter())
-    r.Use(middleware.SecurityHeaders())
-    
-    // Public routes (no auth)
-    public := r.Group("/v1")
-    {
-        public.POST("/auth/register", proxy.To("iam-service"))
-        public.POST("/auth/login", proxy.To("iam-service"))
-        public.POST("/auth/refresh", proxy.To("iam-service"))
+    @Bean
+    public RouteLocator routes(RouteLocatorBuilder builder,
+                               JwtAuthFilter jwtAuth,
+                               RequireMfaFilter requireMfa) {
+        return builder.routes()
+
+            // Public routes - no authentication
+            .route("auth", r -> r
+                .path("/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh")
+                .uri("lb://iam-service"))
+
+            // Protected routes
+            .route("users", r -> r
+                .path("/v1/users/**")
+                .filters(f -> f.filter(jwtAuth))
+                .uri("lb://iam-service"))
+
+            .route("accounts", r -> r
+                .path("/v1/accounts/**")
+                .filters(f -> f.filter(jwtAuth))
+                .uri("lb://account-service"))
+
+            .route("balances", r -> r
+                .path("/v1/balances/**")
+                .filters(f -> f.filter(jwtAuth))
+                .uri("lb://ledger-service"))
+
+            // Transfers additionally require step-up authentication
+            .route("transfers", r -> r
+                .path("/v1/transfers/**")
+                .filters(f -> f.filter(jwtAuth).filter(requireMfa))
+                .uri("lb://transaction-service"))
+
+            .build();
     }
-    
-    // Protected routes
-    protected := r.Group("/v1")
-    protected.Use(middleware.JWTAuth())
-    {
-        // Users
-        protected.GET("/users/me", proxy.To("iam-service"))
-        protected.PATCH("/users/me", proxy.To("iam-service"))
-        
-        // Accounts
-        protected.GET("/accounts", proxy.To("account-service"))
-        protected.POST("/accounts", proxy.To("account-service"))
-        protected.GET("/accounts/:id", proxy.To("account-service"))
-        
-        // Balances
-        protected.GET("/balances/:account_id", proxy.To("ledger-service"))
-        
-        // Transfers
-        protected.POST("/transfers", middleware.Require2FA(), proxy.To("transaction-service"))
-        protected.GET("/transfers/:id", proxy.To("transaction-service"))
-    }
-    
-    r.Run(":8000")
 }
+```
+
+Global filters — order matters, and this order is deliberate:
+
+```java
+// config/GlobalFilters.java
+@Bean
+@Order(-1)
+public GlobalFilter requestId() { ... }        // first: every log line needs it
+
+@Bean
+@Order(0)
+public GlobalFilter rateLimiter() { ... }      // before auth: cheap rejection first
+
+@Bean
+@Order(1)
+public GlobalFilter securityHeaders() { ... }
+```
+
+`application.yml`:
+
+```yaml
+server:
+  port: 8000
+
+spring:
+  cloud:
+    gateway:
+      default-filters:
+        - name: Retry
+          args:
+            retries: 2
+            methods: GET          # NEVER retry POST without an idempotency key
+        - name: CircuitBreaker
+          args:
+            name: default
+            fallbackUri: forward:/fallback
 ```
 
 ---
@@ -622,7 +741,7 @@ func main() {
 - Wire transfers
 - Card processing
 
-### Week 11: Notification Service (Go)
+### Week 11: Notification Service (Spring Boot)
 - Push notifications
 - Email/SMS delivery
 - User preferences
@@ -638,112 +757,158 @@ func main() {
 
 ### Unit Tests
 
-```go
-// internal/service/ledger_service_test.go
-func TestTransfer_Success(t *testing.T) {
-    // Setup
-    ctx := context.Background()
-    db := setupTestDB(t)
-    service := NewLedgerService(db)
-    
-    // Create test accounts with balances
-    source := createTestAccount(t, db, "1000.00")
-    dest := createTestAccount(t, db, "0.00")
-    
-    // Execute transfer
-    req := TransferRequest{
-        IdempotencyKey: "test-" + uuid.NewString(),
-        FromAccountID:  source.ID,
-        ToAccountID:    dest.ID,
-        Amount:         "100.00",
-        Currency:       "USD",
-    }
-    
-    entry, err := service.Transfer(ctx, req)
-    
-    // Assertions
-    require.NoError(t, err)
-    require.NotNil(t, entry)
-    
-    // Verify balances
-    sourceBalance := getBalance(t, db, source.ID)
-    destBalance := getBalance(t, db, dest.ID)
-    
-    assert.Equal(t, "900.00", sourceBalance.String())
-    assert.Equal(t, "100.00", destBalance.String())
-}
+JUnit 5 + AssertJ. Note `usingComparator(BigDecimal::compareTo)` — `isEqualTo` on
+`BigDecimal` compares scale too, so `100.00` and `100.0` would fail a naive assertion.
 
-func TestTransfer_InsufficientFunds(t *testing.T) {
-    ctx := context.Background()
-    db := setupTestDB(t)
-    service := NewLedgerService(db)
-    
-    source := createTestAccount(t, db, "50.00")
-    dest := createTestAccount(t, db, "0.00")
-    
-    req := TransferRequest{
-        IdempotencyKey: "test-" + uuid.NewString(),
-        FromAccountID:  source.ID,
-        ToAccountID:    dest.ID,
-        Amount:         "100.00",
-        Currency:       "USD",
+```java
+// src/test/java/com/yourbank/ledger/LedgerServiceTest.java
+@SpringBootTest
+@Testcontainers
+class LedgerServiceTest {
+
+    @Container
+    static PostgreSQLContainer<?> postgres =
+            new PostgreSQLContainer<>("postgres:15-alpine");
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
     }
-    
-    _, err := service.Transfer(ctx, req)
-    
-    assert.ErrorIs(t, err, ErrInsufficientFunds)
+
+    @Autowired LedgerService service;
+    @Autowired TestDataFactory factory;
+
+    @Test
+    void transferMovesMoneyAndKeepsLedgerBalanced() {
+        LedgerAccount source = factory.accountWithBalance("1000.00");
+        LedgerAccount dest   = factory.accountWithBalance("0.00");
+
+        JournalEntry entry = service.transfer(new TransferRequest(
+                UUID.randomUUID().toString(),   // idempotency key
+                source.getId(), dest.getId(),
+                new BigDecimal("100.00"), "USD", "test transfer"));
+
+        assertThat(entry).isNotNull();
+        assertThat(factory.balanceOf(source))
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(new BigDecimal("900.00"));
+        assertThat(factory.balanceOf(dest))
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(new BigDecimal("100.00"));
+
+        // The invariant that must hold after every single operation
+        assertThat(factory.totalDebits())
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(factory.totalCredits());
+    }
+
+    @Test
+    void transferIsRejectedWhenFundsAreInsufficient() {
+        LedgerAccount source = factory.accountWithBalance("50.00");
+        LedgerAccount dest   = factory.accountWithBalance("0.00");
+
+        assertThatThrownBy(() -> service.transfer(new TransferRequest(
+                UUID.randomUUID().toString(),
+                source.getId(), dest.getId(),
+                new BigDecimal("100.00"), "USD", "should fail")))
+            .isInstanceOf(InsufficientFundsException.class);
+
+        assertThat(factory.balanceOf(source))
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(new BigDecimal("50.00"));
+    }
+
+    @Test
+    void replayingTheSameIdempotencyKeyPostsOnlyOnce() {
+        LedgerAccount source = factory.accountWithBalance("1000.00");
+        LedgerAccount dest   = factory.accountWithBalance("0.00");
+        String key = UUID.randomUUID().toString();
+
+        TransferRequest req = new TransferRequest(
+                key, source.getId(), dest.getId(),
+                new BigDecimal("100.00"), "USD", "retry me");
+
+        JournalEntry first  = service.transfer(req);
+        JournalEntry second = service.transfer(req);   // the retry
+
+        assertThat(second.getId()).isEqualTo(first.getId());
+        assertThat(factory.balanceOf(source))
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(new BigDecimal("900.00"));   // debited once, not twice
+    }
+
+    @Test
+    void concurrentTransfersCannotOverdrawTheAccount() throws Exception {
+        LedgerAccount source = factory.accountWithBalance("100.00");
+        LedgerAccount dest   = factory.accountWithBalance("0.00");
+
+        // Both threads try to move the entire balance. Exactly one may win.
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        List<Future<?>> results = pool.invokeAll(List.of(
+                transferTask(source, dest, "100.00"),
+                transferTask(source, dest, "100.00")));
+
+        long succeeded = results.stream().filter(this::completedNormally).count();
+
+        assertThat(succeeded).isEqualTo(1);
+        assertThat(factory.balanceOf(source))
+                .usingComparator(BigDecimal::compareTo)
+                .isEqualTo(BigDecimal.ZERO);
+    }
 }
 ```
 
+That last test is the one worth writing first. If it ever passes with `succeeded == 2`,
+your locking is wrong and the system creates money out of nothing.
+
 ### Integration Tests
 
-```go
-// tests/integration/transfer_test.go
-func TestEndToEndTransfer(t *testing.T) {
-    // Setup test environment
-    env := setupTestEnvironment(t)
-    defer env.Cleanup()
-    
-    // Create users
-    user1 := env.CreateUser(t, "user1@test.com")
-    user2 := env.CreateUser(t, "user2@test.com")
-    
-    // Create accounts
-    account1 := env.CreateAccount(t, user1.ID, "1000.00")
-    account2 := env.CreateAccount(t, user2.ID, "0.00")
-    
-    // Execute transfer via API Gateway
-    token := env.Login(t, user1.Email, "password")
-    
-    resp := env.Client.POST("/v1/transfers",
-        WithHeader("Authorization", "Bearer "+token),
-        WithHeader("X-Idempotency-Key", uuid.NewString()),
-        WithJSON(map[string]interface{}{
-            "from_account_id": account1.ID,
-            "to_account_id":   account2.ID,
-            "amount":          "100.00",
-            "currency":        "USD",
-        }),
-    )
-    
-    assert.Equal(t, 201, resp.StatusCode)
-    
-    // Verify transfer completed
-    var transfer TransferResponse
-    json.Unmarshal(resp.Body, &transfer)
-    assert.Equal(t, "completed", transfer.Status)
-    
-    // Verify balances
-    balance1 := env.GetBalance(t, account1.ID)
-    balance2 := env.GetBalance(t, account2.ID)
-    
-    assert.Equal(t, "900.00", balance1)
-    assert.Equal(t, "100.00", balance2)
-    
-    // Verify notification sent
-    notifications := env.GetNotifications(t, user2.ID)
-    assert.Len(t, notifications, 1)
-    assert.Contains(t, notifications[0].Body, "received $100.00")
+```java
+// src/test/java/com/yourbank/e2e/EndToEndTransferTest.java
+@SpringBootTest(webEnvironment = RANDOM_PORT)
+@Testcontainers
+class EndToEndTransferTest {
+
+    @Autowired TestRestTemplate http;
+    @Autowired TestEnvironment env;
+
+    @Test
+    void transferFlowsThroughEveryServiceAndNotifiesTheRecipient() {
+        var user1 = env.createUser("user1@test.com");
+        var user2 = env.createUser("user2@test.com");
+
+        var account1 = env.createAccount(user1.id(), "1000.00");
+        var account2 = env.createAccount(user2.id(), "0.00");
+
+        String token = env.login(user1.email(), "SecureP@ss123!");
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        headers.set("X-Idempotency-Key", UUID.randomUUID().toString());
+
+        var response = http.exchange("/v1/transfers", POST,
+                new HttpEntity<>(Map.of(
+                        "from_account_id", account1.id(),
+                        "to_account_id",   account2.id(),
+                        "amount",          "100.00",
+                        "currency",        "USD"), headers),
+                TransferResponse.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(response.getBody().status()).isEqualTo("completed");
+
+        assertThat(env.balanceOf(account1)).isEqualTo("900.00");
+        assertThat(env.balanceOf(account2)).isEqualTo("100.00");
+
+        // The notification is asynchronous - poll, never Thread.sleep()
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            var notifications = env.notificationsFor(user2.id());
+            assertThat(notifications).hasSize(1);
+            assertThat(notifications.get(0).body()).contains("received $100.00");
+        });
+    }
 }
 ```
 

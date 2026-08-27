@@ -1,0 +1,5 @@
+services:
+  bank_db_primary:
+    image: postgres:15-alpine
+    container_name: bank_db_primary
+

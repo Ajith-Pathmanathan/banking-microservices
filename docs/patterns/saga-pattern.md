@@ -540,192 +540,244 @@ CREATE INDEX idx_saga_steps_status ON saga_steps(status);
 
 ### Background Recovery Job
 
-```go
-// saga/recovery.go
-package saga
+A saga that dies mid-flight — the pod is killed, the JVM OOMs — leaves money in an
+intermediate state. Nothing recovers it unless a job goes looking. This is the difference
+between a saga that works in a demo and one that works in production.
 
-type SagaRecoveryJob struct {
-    repo         SagaRepository
-    orchestrator *SagaOrchestrator
-    logger       *zap.Logger
-}
+```java
+// saga/SagaRecoveryJob.java
+package com.yourbank.transaction.saga;
 
-// Run periodically (e.g., every minute)
-func (j *SagaRecoveryJob) Run(ctx context.Context) error {
-    // Find stuck sagas
-    stuckSagas, err := j.repo.FindStuck(ctx, 5*time.Minute)
-    if err != nil {
-        return err
-    }
-    
-    for _, saga := range stuckSagas {
-        j.logger.Info("Recovering stuck saga",
-            zap.String("saga_id", saga.ID),
-            zap.String("status", string(saga.Status)),
-        )
-        
-        switch saga.Status {
-        case SagaStatusExecuting:
-            // Resume execution from current step
-            go j.orchestrator.Execute(ctx, saga)
-            
-        case SagaStatusCompensating:
-            // Resume compensation
-            go j.orchestrator.Compensate(ctx, saga)
-            
-        case SagaStatusFailed:
-            // Retry compensation
-            go j.orchestrator.Compensate(ctx, saga)
+@Component
+public class SagaRecoveryJob {
+
+    private static final Logger log = LoggerFactory.getLogger(SagaRecoveryJob.class);
+    private static final Duration STUCK_THRESHOLD = Duration.ofMinutes(5);
+
+    private final SagaRepository sagas;
+    private final SagaOrchestrator orchestrator;
+    private final MeterRegistry metrics;
+
+    @Scheduled(fixedDelay = 60_000)          // every minute
+    @SchedulerLock(name = "sagaRecovery")    // ShedLock: only one instance may run this
+    public void recoverStuckSagas() {
+
+        List<Saga> stuck = sagas.findStuck(Instant.now().minus(STUCK_THRESHOLD));
+        metrics.gauge("saga_stuck_count", stuck.size());
+
+        for (Saga saga : stuck) {
+            log.warn("Recovering stuck saga id={} status={} step={}",
+                    saga.getId(), saga.getStatus(), saga.getCurrentStep());
+
+            try {
+                switch (saga.getStatus()) {
+                    // Resume forward from the last completed step
+                    case EXECUTING    -> orchestrator.resume(saga);
+
+                    // Compensation itself was interrupted - finish unwinding
+                    case COMPENSATING -> orchestrator.compensate(saga);
+
+                    // Compensation previously failed - retry it
+                    case FAILED       -> orchestrator.compensate(saga);
+
+                    default -> log.debug("Saga {} needs no recovery", saga.getId());
+                }
+            } catch (Exception e) {
+                // One bad saga must never stop the others from being recovered
+                log.error("Recovery failed for saga {}", saga.getId(), e);
+                saga.incrementRecoveryAttempts();
+                if (saga.getRecoveryAttempts() > 5) {
+                    saga.flagForManualReview();
+                    metrics.counter("saga_manual_review_total").increment();
+                }
+                sagas.save(saga);
+            }
         }
     }
-    
-    return nil
 }
 ```
+
+> **`@SchedulerLock` is not optional.** With three replicas running, three recovery jobs
+> would try to resume the same saga simultaneously and you would compensate twice — which
+> in a ledger means creating money. Use ShedLock, or a `SELECT ... FOR UPDATE SKIP LOCKED`
+> claim on the row.
 
 ### Saga Timeout Handling
 
-```go
-func (o *SagaOrchestrator) ExecuteWithTimeout(ctx context.Context, saga *Saga) error {
-    ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-    defer cancel()
-    
-    done := make(chan error, 1)
-    go func() {
-        done <- o.Execute(ctx, saga)
-    }()
-    
-    select {
-    case err := <-done:
-        return err
-    case <-ctx.Done():
-        saga.Status = SagaStatusFailed
-        saga.Error = "saga timed out"
-        o.repo.Update(context.Background(), saga)
-        return o.Compensate(context.Background(), saga)
+```java
+// saga/SagaOrchestrator.java
+
+private static final Duration SAGA_TIMEOUT = Duration.ofSeconds(30);
+
+public Transaction executeWithTimeout(Saga saga) {
+    CompletableFuture<Transaction> future =
+            CompletableFuture.supplyAsync(() -> execute(saga), sagaExecutor);
+
+    try {
+        return future.orTimeout(SAGA_TIMEOUT.toSeconds(), TimeUnit.SECONDS).join();
+
+    } catch (CompletionException e) {
+        if (e.getCause() instanceof TimeoutException) {
+            log.error("Saga {} timed out after {}", saga.getId(), SAGA_TIMEOUT);
+            saga.fail("saga timed out");
+            sagas.save(saga);
+            compensate(saga);            // must run outside the timed-out scope
+            throw new SagaTimeoutException(saga.getId());
+        }
+        throw e;
     }
 }
 ```
+
+> **The ambiguity trap**: a timeout does not tell you the step did not happen — only that
+> you did not hear back. Before compensating a step that crossed a service boundary, query
+> it by idempotency key to find out whether it actually completed. Compensating a step that
+> never ran is just as damaging as failing to compensate one that did.
 
 ---
 
 ## Event-Based Saga (Alternative)
 
-For systems preferring choreography:
+For systems preferring choreography. Note there is no coordinator — each participant
+reacts to events and emits the next one. That is the appeal, and also the problem: no
+single place tells you where a transfer is.
 
-```kotlin
-// Kotlin/Spring example
+```java
+// saga/TransferSagaParticipant.java
+package com.yourbank.transaction.saga;
+
 @Component
-class TransferSagaParticipant(
-    private val kafkaTemplate: KafkaTemplate<String, String>
-) {
-    
-    @KafkaListener(topics = ["transfer.initiated"])
-    fun onTransferInitiated(event: TransferInitiatedEvent) {
+public class TransferSagaParticipant {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(TransferSagaParticipant.class);
+
+    private final LedgerService ledgerService;
+    private final TransactionService transactionService;
+    private final KafkaTemplate<String, Object> kafka;
+
+    @KafkaListener(topics = "banking.transfer.initiated")
+    public void onTransferInitiated(TransferInitiatedEvent event) {
         try {
-            // Validate and create hold
-            val hold = ledgerService.createHold(event.fromAccountId, event.amount)
-            
-            // Emit success event
-            kafkaTemplate.send("transfer.hold_created", HoldCreatedEvent(
-                transferId = event.transferId,
-                holdId = hold.id
-            ))
-        } catch (e: Exception) {
-            // Emit failure event
-            kafkaTemplate.send("transfer.failed", TransferFailedEvent(
-                transferId = event.transferId,
-                reason = e.message,
-                step = "create_hold"
-            ))
+            Hold hold = ledgerService.createHold(
+                    event.fromAccountId(), event.amount(),
+                    idempotencyKey(event, "create_hold"));
+
+            kafka.send("banking.transfer.hold_created",
+                    event.userId().toString(),
+                    new HoldCreatedEvent(event.transferId(), hold.getId()));
+
+        } catch (Exception e) {
+            log.error("Hold failed for transfer {}", event.transferId(), e);
+            kafka.send("banking.transfer.failed", event.userId().toString(),
+                    new TransferFailedEvent(event.transferId(), e.getMessage(), "create_hold"));
         }
     }
-    
-    @KafkaListener(topics = ["transfer.hold_created"])
-    fun onHoldCreated(event: HoldCreatedEvent) {
+
+    @KafkaListener(topics = "banking.transfer.hold_created")
+    public void onHoldCreated(HoldCreatedEvent event) {
         try {
-            // Debit source account
-            ledgerService.debit(event.fromAccountId, event.amount)
-            
-            kafkaTemplate.send("transfer.debited", TransferDebitedEvent(
-                transferId = event.transferId
-            ))
-        } catch (e: Exception) {
-            // Compensate: release hold
-            ledgerService.releaseHold(event.holdId)
-            
-            kafkaTemplate.send("transfer.failed", TransferFailedEvent(
-                transferId = event.transferId,
-                reason = e.message,
-                step = "debit"
-            ))
+            ledgerService.debit(event.fromAccountId(), event.amount(),
+                    idempotencyKey(event, "debit"));
+
+            kafka.send("banking.transfer.debited", event.userId().toString(),
+                    new TransferDebitedEvent(event.transferId()));
+
+        } catch (Exception e) {
+            // Compensate locally, then announce the failure
+            ledgerService.releaseHold(event.holdId());
+            kafka.send("banking.transfer.failed", event.userId().toString(),
+                    new TransferFailedEvent(event.transferId(), e.getMessage(), "debit"));
         }
     }
-    
-    @KafkaListener(topics = ["transfer.failed"])
-    fun onTransferFailed(event: TransferFailedEvent) {
-        // Orchestrate compensation based on which step failed
-        when (event.step) {
-            "credit" -> {
-                // Reverse debit
-                ledgerService.credit(event.fromAccountId, event.amount)
-                ledgerService.releaseHold(event.holdId)
+
+    @KafkaListener(topics = "banking.transfer.failed")
+    public void onTransferFailed(TransferFailedEvent event) {
+        // Compensate everything that had already succeeded before this step
+        switch (event.step()) {
+            case "credit" -> {
+                ledgerService.credit(event.fromAccountId(), event.amount(),
+                        idempotencyKey(event, "reverse_debit"));
+                ledgerService.releaseHold(event.holdId());
             }
-            "debit" -> {
-                // Just release hold
-                ledgerService.releaseHold(event.holdId)
-            }
-            "create_hold" -> {
-                // Nothing to compensate
-            }
+            case "debit"       -> ledgerService.releaseHold(event.holdId());
+            case "create_hold" -> { /* nothing had succeeded yet */ }
+            default -> log.error("Unknown failure step '{}' for transfer {} "
+                               + "- MANUAL REVIEW", event.step(), event.transferId());
         }
-        
-        // Mark transaction as failed
-        transactionService.markFailed(event.transferId, event.reason)
+
+        transactionService.markFailed(event.transferId(), event.reason());
+    }
+
+    /** Stable per saga *and* per step, so a redelivery is a no-op rather than a repeat. */
+    private String idempotencyKey(SagaEvent event, String step) {
+        return event.transferId() + "_" + step;
     }
 }
 ```
+
+**Why this project uses orchestration instead** (see `DECISION.md`): with choreography,
+answering "where is transfer X right now?" means reading six services' logs, and the
+compensation logic is smeared across every participant — as the `onTransferFailed` switch
+above shows. Orchestration keeps both in one file you can read.
 
 ---
 
 ## Best Practices
 
 ### 1. Make Steps Idempotent
-Each step must be idempotent in case of retries:
-```go
-entry, err := ledger.CreateJournalEntry(ctx, &CreateJournalEntryRequest{
-    IdempotencyKey: sagaID + "_step_" + stepNumber,  // Unique per step
-    // ...
-})
+Each step must be idempotent in case of retries. Derive the key from the saga and step so
+it is identical on every retry — a random UUID here defeats the entire mechanism:
+
+```java
+JournalEntry entry = ledgerClient.createJournalEntry(CreateJournalEntryRequest.builder()
+        .idempotencyKey(saga.getId() + "_step_" + stepNumber)   // stable across retries
+        .transactionId(saga.getTransactionId())
+        .amount(saga.getAmount())
+        .build());
 ```
 
 ### 2. Log Every State Change
-```go
-logger.Info("Saga state changed",
-    zap.String("saga_id", saga.ID),
-    zap.String("from_status", string(oldStatus)),
-    zap.String("to_status", string(newStatus)),
-    zap.Int("step", saga.CurrentStep),
-)
+```java
+log.info("Saga state changed sagaId={} from={} to={} step={}",
+        saga.getId(), oldStatus, newStatus, saga.getCurrentStep());
 ```
 
+Use structured logging (`logstash-logback-encoder`) so these are queryable in ELK, and
+always include the trace id so the saga joins up with the rest of the request in Jaeger.
+
 ### 3. Use Timeouts
-```go
-ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-defer cancel()
+Every outbound call needs one. A step with no timeout is a saga that can hang forever:
+
+```java
+@Bean
+public RestClient ledgerClient() {
+    return RestClient.builder()
+            .requestFactory(ClientHttpRequestFactoryBuilder.simple()
+                    .withCustomizer(f -> {
+                        f.setConnectTimeout(Duration.ofSeconds(2));
+                        f.setReadTimeout(Duration.ofSeconds(5));
+                    }).build())
+            .build();
+}
 ```
 
 ### 4. Handle Partial Failures
-If compensation fails, don't lose track:
-```go
-step.CompensationAttempts++
-step.LastCompensationError = err.Error()
-step.Status = StepStatusCompensationFailed
-// Background job will retry
+If compensation fails, don't lose track of it:
+
+```java
+step.incrementCompensationAttempts();
+step.setLastCompensationError(e.getMessage());
+step.setStatus(StepStatus.COMPENSATION_FAILED);
+sagas.save(saga);
+// The recovery job above will retry; after N attempts it flags for manual review.
 ```
 
+A saga stuck in `COMPENSATION_FAILED` means money is in an inconsistent state right now.
+Alert on it — `saga_compensation_failed_total > 0` is a page, not a dashboard tile.
+
 ### 5. Avoid Long-Running Sagas
-- Set maximum duration
+- Set a maximum duration
 - Use async processing where possible
 - Consider breaking into smaller sagas
 

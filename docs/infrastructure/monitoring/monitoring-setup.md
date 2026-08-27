@@ -91,148 +91,140 @@ scrape_configs:
         target_label: kubernetes_pod_name
 ```
 
-### Service Metrics (Go)
+### Service Metrics (Micrometer)
 
-```go
-// internal/metrics/metrics.go
-package metrics
+Every service is Spring Boot, so metrics come from **Micrometer** with the Prometheus
+registry. Add the starter and Actuator exposes `/actuator/prometheus` for free:
 
-import (
-    "github.com/prometheus/client_golang/prometheus"
-    "github.com/prometheus/client_golang/prometheus/promauto"
-)
-
-var (
-    // Request metrics
-    HTTPRequestsTotal = promauto.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "http_requests_total",
-            Help: "Total number of HTTP requests",
-        },
-        []string{"method", "endpoint", "status"},
-    )
-    
-    HTTPRequestDuration = promauto.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name:    "http_request_duration_seconds",
-            Help:    "HTTP request duration in seconds",
-            Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
-        },
-        []string{"method", "endpoint"},
-    )
-    
-    // Business metrics
-    TransfersTotal = promauto.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "transfers_total",
-            Help: "Total number of transfers",
-        },
-        []string{"status", "type"},
-    )
-    
-    TransferAmount = promauto.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name:    "transfer_amount_usd",
-            Help:    "Transfer amount in USD",
-            Buckets: []float64{10, 50, 100, 500, 1000, 5000, 10000, 50000},
-        },
-        []string{"type"},
-    )
-    
-    // Database metrics
-    DBQueryDuration = promauto.NewHistogramVec(
-        prometheus.HistogramOpts{
-            Name:    "db_query_duration_seconds",
-            Help:    "Database query duration",
-            Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1},
-        },
-        []string{"query"},
-    )
-    
-    DBConnectionsActive = promauto.NewGauge(
-        prometheus.GaugeOpts{
-            Name: "db_connections_active",
-            Help: "Number of active database connections",
-        },
-    )
-    
-    // Circuit breaker metrics
-    CircuitBreakerState = promauto.NewGaugeVec(
-        prometheus.GaugeOpts{
-            Name: "circuit_breaker_state",
-            Help: "Circuit breaker state (0=closed, 1=open, 2=half-open)",
-        },
-        []string{"circuit"},
-    )
-    
-    // Kafka metrics
-    KafkaMessagesProduced = promauto.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "kafka_messages_produced_total",
-            Help: "Total Kafka messages produced",
-        },
-        []string{"topic"},
-    )
-    
-    KafkaMessagesConsumed = promauto.NewCounterVec(
-        prometheus.CounterOpts{
-            Name: "kafka_messages_consumed_total",
-            Help: "Total Kafka messages consumed",
-        },
-        []string{"topic", "consumer_group"},
-    )
-    
-    KafkaConsumerLag = promauto.NewGaugeVec(
-        prometheus.GaugeOpts{
-            Name: "kafka_consumer_lag",
-            Help: "Kafka consumer lag",
-        },
-        []string{"topic", "partition", "consumer_group"},
-    )
-)
+```xml
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-actuator</artifactId>
+</dependency>
+<dependency>
+    <groupId>io.micrometer</groupId>
+    <artifactId>micrometer-registry-prometheus</artifactId>
+    <scope>runtime</scope>
+</dependency>
 ```
 
-### Service Metrics (Spring Boot)
+```yaml
+# application.yml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    tags:
+      application: ${spring.application.name}
+      environment: ${ENVIRONMENT:local}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true     # required for accurate P99 across instances
+      slo:
+        http.server.requests: 50ms,100ms,200ms,500ms
+  tracing:
+    sampling:
+      probability: 1.0                 # 1.0 in dev; sample down in production
+```
 
-```kotlin
-// config/MetricsConfig.kt
-@Configuration
-class MetricsConfig {
-    
-    @Bean
-    fun customMeterRegistry(registry: MeterRegistry): MeterRegistry {
-        // Add custom tags to all metrics
-        registry.config()
-            .commonTags("application", "iam-service")
-            .commonTags("environment", System.getenv("ENVIRONMENT") ?: "local")
-        
-        return registry
+### Domain Metrics
+
+Technical metrics tell you the service is up. These tell you the *bank* is working.
+
+```java
+// config/BankingMetrics.java
+package com.yourbank.ledger.metrics;
+
+@Component
+public class BankingMetrics {
+
+    private final Counter transfersCompleted;
+    private final Counter transfersFailed;
+    private final Counter idempotencyConflicts;
+    private final Timer  transferDuration;
+    private final MeterRegistry registry;
+
+    public BankingMetrics(MeterRegistry registry) {
+        this.registry = registry;
+
+        this.transfersCompleted = Counter.builder("transfers_completed_total")
+                .description("Transfers that reached a completed state")
+                .register(registry);
+
+        this.transfersFailed = Counter.builder("transfers_failed_total")
+                .description("Transfers that failed and were compensated")
+                .register(registry);
+
+        this.idempotencyConflicts = Counter.builder("idempotency_conflicts_total")
+                .description("Duplicate requests caught by the idempotency key")
+                .register(registry);
+
+        this.transferDuration = Timer.builder("transfer_duration_seconds")
+                .description("End-to-end transfer latency")
+                .publishPercentileHistogram()
+                .register(registry);
+
+        // THE metric. Anything other than zero means money is wrong right now.
+        Gauge.builder("ledger_imbalance_amount", this::currentImbalance)
+                .description("SUM(debits) - SUM(credits). MUST always be 0.")
+                .register(registry);
     }
-}
 
-// service/AuthService.kt
-@Service
-class AuthService(
-    private val meterRegistry: MeterRegistry
-) {
-    private val loginCounter = meterRegistry.counter("auth.login.total")
-    private val loginFailedCounter = meterRegistry.counter("auth.login.failed")
-    private val loginTimer = meterRegistry.timer("auth.login.duration")
-    
-    fun login(request: LoginRequest): AuthResponse {
-        return loginTimer.recordCallable {
+    public Transaction recordTransfer(Supplier<Transaction> work, String rail) {
+        return transferDuration.record(() -> {
             try {
-                val result = doLogin(request)
-                loginCounter.increment()
-                result
-            } catch (e: InvalidCredentialsException) {
-                loginFailedCounter.increment()
-                throw e
+                Transaction tx = work.get();
+                transfersCompleted.increment();
+                return tx;
+            } catch (RuntimeException e) {
+                registry.counter("transfers_failed_total",
+                        "reason", e.getClass().getSimpleName()).increment();
+                throw e;
             }
-        }!!
+        });
     }
 }
 ```
+
+> **Cardinality warning**: never tag a metric with `user_id`, `account_id`, or a
+> transaction id. Each distinct tag value creates a new time series; a million users means
+> a million series and a dead Prometheus. Tag with bounded values only — status, currency,
+> rail, error class.
+
+```java
+// service/AuthService.java  - counting logins the same way
+@Service
+public class AuthService {
+
+    private final Counter loginSucceeded;
+    private final Counter loginFailed;
+    private final Timer   loginDuration;
+
+    public AuthService(MeterRegistry registry) {
+        this.loginSucceeded = registry.counter("auth_login_total", "result", "success");
+        this.loginFailed    = registry.counter("auth_login_total", "result", "failure");
+        this.loginDuration  = registry.timer("auth_login_duration_seconds");
+    }
+
+    public AuthResponse login(LoginRequest request) {
+        return loginDuration.record(() -> {
+            try {
+                AuthResponse response = doLogin(request);
+                loginSucceeded.increment();
+                return response;
+            } catch (InvalidCredentialsException e) {
+                loginFailed.increment();
+                throw e;
+            }
+        });
+    }
+}
+```
+
+Alternatively use the declarative annotations — `@Timed` and `@Counted` — when you only
+need the default behaviour and do not need to branch on the outcome.
 
 ---
 
@@ -342,108 +334,70 @@ groups:
 
 ## Distributed Tracing
 
-### OpenTelemetry Setup (Go)
+### OpenTelemetry Setup
 
-```go
-// internal/tracing/tracing.go
-package tracing
+Spring Boot 3 ships tracing through Micrometer Tracing, so most of this is configuration
+rather than code:
 
-import (
-    "context"
-    
-    "go.opentelemetry.io/otel"
-    "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
-    "go.opentelemetry.io/otel/propagation"
-    "go.opentelemetry.io/otel/sdk/resource"
-    sdktrace "go.opentelemetry.io/otel/sdk/trace"
-    semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
-)
-
-func InitTracer(serviceName, endpoint string) (*sdktrace.TracerProvider, error) {
-    ctx := context.Background()
-    
-    exporter, err := otlptracegrpc.New(ctx,
-        otlptracegrpc.WithEndpoint(endpoint),
-        otlptracegrpc.WithInsecure(),
-    )
-    if err != nil {
-        return nil, err
-    }
-    
-    res, err := resource.New(ctx,
-        resource.WithAttributes(
-            semconv.ServiceName(serviceName),
-            semconv.ServiceVersion("1.0.0"),
-        ),
-    )
-    if err != nil {
-        return nil, err
-    }
-    
-    tp := sdktrace.NewTracerProvider(
-        sdktrace.WithBatcher(exporter),
-        sdktrace.WithResource(res),
-        sdktrace.WithSampler(sdktrace.TraceIDRatioBased(0.1)), // 10% sampling
-    )
-    
-    otel.SetTracerProvider(tp)
-    otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
-        propagation.TraceContext{},
-        propagation.Baggage{},
-    ))
-    
-    return tp, nil
-}
+```xml
+<dependency>
+    <groupId>io.micrometer</groupId>
+    <artifactId>micrometer-tracing-bridge-otel</artifactId>
+</dependency>
+<dependency>
+    <groupId>io.opentelemetry</groupId>
+    <artifactId>opentelemetry-exporter-otlp</artifactId>
+</dependency>
 ```
 
-### Tracing Middleware
+```yaml
+# application.yml
+spring:
+  application:
+    name: ledger-service
+management:
+  otlp:
+    tracing:
+      endpoint: http://jaeger:4318/v1/traces
+  tracing:
+    propagation:
+      type: w3c          # traceparent header - the standard, use it
+    sampling:
+      probability: 1.0
+```
 
-```go
-// middleware/tracing.go
-package middleware
+That is the whole setup. Incoming HTTP requests, outgoing `RestClient` calls, JDBC
+statements, and Kafka sends are instrumented automatically.
 
-import (
-    "github.com/gin-gonic/gin"
-    "go.opentelemetry.io/otel"
-    "go.opentelemetry.io/otel/attribute"
-    "go.opentelemetry.io/otel/trace"
-)
+### Custom Spans
 
-func TracingMiddleware(serviceName string) gin.HandlerFunc {
-    tracer := otel.Tracer(serviceName)
-    
-    return func(c *gin.Context) {
-        ctx := c.Request.Context()
-        
-        spanName := c.Request.Method + " " + c.FullPath()
-        ctx, span := tracer.Start(ctx, spanName,
-            trace.WithSpanKind(trace.SpanKindServer),
-        )
-        defer span.End()
-        
-        // Add request attributes
-        span.SetAttributes(
-            attribute.String("http.method", c.Request.Method),
-            attribute.String("http.url", c.Request.URL.String()),
-            attribute.String("http.user_agent", c.Request.UserAgent()),
-            attribute.String("http.client_ip", c.ClientIP()),
-        )
-        
-        // Add user context if authenticated
-        if userID, exists := c.Get("user_id"); exists {
-            span.SetAttributes(attribute.String("user.id", userID.(string)))
-        }
-        
-        // Propagate context
-        c.Request = c.Request.WithContext(ctx)
-        
-        c.Next()
-        
-        // Record response status
-        span.SetAttributes(attribute.Int("http.status_code", c.Writer.Status()))
-        
-        if c.Writer.Status() >= 500 {
-            span.RecordError(fmt.Errorf("HTTP %d", c.Writer.Status()))
+Add spans only where the automatic instrumentation cannot see — around a business
+operation you want to time as a unit:
+
+```java
+// service/LedgerService.java
+@Service
+public class LedgerService {
+
+    private final Tracer tracer;
+
+    @Transactional
+    public JournalEntry transfer(TransferRequest req) {
+        Span span = tracer.nextSpan().name("ledger.transfer").start();
+
+        try (Tracer.SpanInScope scope = tracer.withSpan(span)) {
+            // Bounded values only - never put an account id in a tag
+            span.tag("currency", req.currency());
+            span.tag("entry.type", "transfer");
+
+            return post(req);
+
+        } catch (InsufficientFundsException e) {
+            span.tag("error", "insufficient_funds");
+            span.error(e);
+            throw e;
+        } finally {
+            span.end();
         }
     }
 }
@@ -451,87 +405,127 @@ func TracingMiddleware(serviceName string) gin.HandlerFunc {
 
 ### Cross-Service Tracing
 
-```go
-// client/grpc_client.go
-package client
+HTTP propagates the `traceparent` header automatically. **Kafka does not** — the trace
+dies at the producer unless you carry the context through the record headers. This is the
+single most common reason a trace looks truncated:
 
-import (
-    "context"
-    
-    "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-    "google.golang.org/grpc"
-)
+```java
+// messaging/TracedEventPublisher.java
+@Component
+public class TracedEventPublisher {
 
-func NewGRPCClient(address string) (*grpc.ClientConn, error) {
-    return grpc.Dial(address,
-        grpc.WithTransportCredentials(insecure.NewCredentials()),
-        grpc.WithUnaryInterceptor(otelgrpc.UnaryClientInterceptor()),
-        grpc.WithStreamInterceptor(otelgrpc.StreamClientInterceptor()),
-    )
+    private final KafkaTemplate<String, Object> kafka;
+    private final Propagator propagator;
+
+    public void publish(String topic, String key, Object event) {
+        ProducerRecord<String, Object> record = new ProducerRecord<>(topic, key, event);
+
+        // Inject the current trace context into the Kafka headers
+        propagator.inject(tracer.currentTraceContext().context(), record.headers(),
+                (headers, name, value) ->
+                        headers.add(name, value.getBytes(StandardCharsets.UTF_8)));
+
+        kafka.send(record);
+    }
+}
+
+// On the consumer side, restore it before doing any work:
+@KafkaListener(topics = "banking.transaction.events")
+public void onEvent(ConsumerRecord<String, TransactionEvent> record) {
+    Span span = propagator.extract(record.headers(), (headers, name) -> {
+        Header header = headers.lastHeader(name);
+        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
+    }).name("consume.transaction.event").start();
+
+    try (Tracer.SpanInScope scope = tracer.withSpan(span)) {
+        handle(record.value());
+    } finally {
+        span.end();
+    }
 }
 ```
-
----
 
 ## Logging
 
-### Structured Logging (Go)
+### Structured Logging
 
-```go
-// internal/logging/logger.go
-package logging
+JSON logs, with the trace id on every line so ELK, Jaeger, and the audit log join up.
 
-import (
-    "context"
-    "os"
-    
-    "go.uber.org/zap"
-    "go.uber.org/zap/zapcore"
-)
-
-var Logger *zap.Logger
-
-func Init(environment string) {
-    var config zap.Config
-    
-    if environment == "production" {
-        config = zap.NewProductionConfig()
-        config.EncoderConfig.TimeKey = "timestamp"
-        config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-    } else {
-        config = zap.NewDevelopmentConfig()
-        config.EncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
-    }
-    
-    var err error
-    Logger, err = config.Build(
-        zap.AddCaller(),
-        zap.AddStacktrace(zapcore.ErrorLevel),
-    )
-    if err != nil {
-        panic(err)
-    }
-}
-
-// WithContext extracts trace context and adds to logger
-func WithContext(ctx context.Context) *zap.Logger {
-    span := trace.SpanFromContext(ctx)
-    if span.SpanContext().IsValid() {
-        return Logger.With(
-            zap.String("trace_id", span.SpanContext().TraceID().String()),
-            zap.String("span_id", span.SpanContext().SpanID().String()),
-        )
-    }
-    return Logger
-}
-
-// Example usage:
-// logging.WithContext(ctx).Info("Processing transfer",
-//     zap.String("from_account", req.FromAccountID),
-//     zap.String("to_account", req.ToAccountID),
-//     zap.String("amount", req.Amount),
-// )
+```xml
+<dependency>
+    <groupId>net.logstash.logback</groupId>
+    <artifactId>logstash-logback-encoder</artifactId>
+    <version>7.4</version>
+</dependency>
 ```
+
+```xml
+<!-- src/main/resources/logback-spring.xml -->
+<configuration>
+
+    <springProfile name="local">
+        <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder>
+                <pattern>%d{HH:mm:ss} %-5level [%X{traceId:-}] %logger{20} - %msg%n</pattern>
+            </encoder>
+        </appender>
+        <root level="INFO"><appender-ref ref="CONSOLE"/></root>
+    </springProfile>
+
+    <springProfile name="production">
+        <appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+                <timeZone>UTC</timeZone>
+                <customFields>{"application":"${spring.application.name}"}</customFields>
+                <!-- traceId and spanId come from MDC automatically -->
+                <includeMdcKeyName>traceId</includeMdcKeyName>
+                <includeMdcKeyName>spanId</includeMdcKeyName>
+                <includeMdcKeyName>userId</includeMdcKeyName>
+            </encoder>
+        </appender>
+        <root level="INFO"><appender-ref ref="JSON"/></root>
+    </springProfile>
+
+</configuration>
+```
+
+Usage — always parameterised, never string concatenation:
+
+```java
+private static final Logger log = LoggerFactory.getLogger(LedgerService.class);
+
+log.info("Processing transfer fromAccount={} toAccount={} amount={} currency={}",
+        req.fromAccountId(), req.toAccountId(), req.amount(), req.currency());
+```
+
+### Redacting PII at the appender
+
+Never rely on every developer remembering not to log a card number. Enforce it centrally,
+so a mistake in a service cannot leak into the log store:
+
+```java
+// logging/PiiMaskingConverter.java
+public class PiiMaskingConverter extends MessageConverter {
+
+    private static final Pattern PAN   = Pattern.compile("\\b\\d{13,19}\\b");
+    private static final Pattern EMAIL = Pattern.compile("[\\w.-]+@[\\w.-]+\\.\\w+");
+    private static final Pattern BEARER = Pattern.compile("Bearer\\s+[\\w-.]+");
+
+    @Override
+    public String convert(ILoggingEvent event) {
+        String message = super.convert(event);
+        message = PAN.matcher(message).replaceAll(m -> "****" + m.group().substring(
+                Math.max(0, m.group().length() - 4)));
+        message = EMAIL.matcher(message).replaceAll(m ->
+                m.group().charAt(0) + "***@" + m.group().split("@")[1]);
+        message = BEARER.matcher(message).replaceAll("Bearer ***");
+        return message;
+    }
+}
+```
+
+Register it in `logback-spring.xml` with
+`<conversionRule conversionWord="msg" converterClass="com.yourbank.logging.PiiMaskingConverter"/>`.
 
 ### Log Aggregation with Loki
 

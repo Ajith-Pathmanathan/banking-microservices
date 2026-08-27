@@ -479,22 +479,35 @@ partition = hash(user_id) % num_partitions
 
 **Counter** (only increases): Total requests, total errors
 
-```go
+```
 requests_total{service="iam", method="POST", endpoint="/login"} 1523
+```
+```java
+registry.counter("requests_total", "service", "iam",
+                 "method", "POST", "endpoint", "/login").increment();
 ```
 
 **Gauge** (can increase/decrease): Active connections, queue size
 
-```go
+```
 active_connections{service="ledger"} 42
+```
+```java
+Gauge.builder("active_connections", pool, HikariDataSource::getActiveConnections)
+     .tag("service", "ledger").register(registry);
 ```
 
 **Histogram** (distribution): Request duration, response size
 
-```go
+```
 http_request_duration_seconds_bucket{le="0.1"} 8000
 http_request_duration_seconds_bucket{le="0.5"} 9500
 http_request_duration_seconds_bucket{le="1.0"} 10000
+```
+```java
+Timer.builder("http_request_duration_seconds")
+     .publishPercentileHistogram()      // required for cross-instance P99
+     .register(registry);
 ```
 
 ---
@@ -522,12 +535,19 @@ Span 1: API Gateway      [--------------------] 500ms
 
 ### Problem: Floating-Point Arithmetic
 
-```go
-❌ var balance float64 = 0.1 + 0.2  // 0.30000000000000004
+```java
+❌ double balance = 0.1 + 0.2;                     // 0.30000000000000004
 
-✅ import "github.com/shopspring/decimal"
-   balance := decimal.NewFromFloat(0.1).Add(decimal.NewFromFloat(0.2))
-   // Exactly 0.3
+❌ BigDecimal bad = new BigDecimal(0.1);           // 0.1000000000000000055511151231...
+   // Constructing from a double keeps the binary error!
+
+✅ BigDecimal a = new BigDecimal("0.1");           // always the String constructor
+   BigDecimal b = new BigDecimal("0.2");
+   BigDecimal balance = a.add(b);                  // exactly 0.3
+
+// And beware equals():
+new BigDecimal("100.00").equals(new BigDecimal("100.0"))       // false! (scale differs)
+new BigDecimal("100.00").compareTo(new BigDecimal("100.0")) == 0 // true - use this
 ```
 
 **Rule**: NEVER use `float` or `double` for money. Use `Decimal` or store as cents (integer).
@@ -536,49 +556,71 @@ Span 1: API Gateway      [--------------------] 500ms
 
 ### Problem: Time Zones
 
-```go
-❌ now := time.Now()  // Local time (ambiguous)
+```java
+❌ LocalDateTime now = LocalDateTime.now();   // no zone - ambiguous, unorderable
 
-✅ now := time.Now().UTC()  // Always UTC
-   // Store in DB as TIMESTAMP WITH TIME ZONE
-   // Convert to user's timezone in client
+✅ Instant now = Instant.now();               // always UTC, always unambiguous
+   // Column type: TIMESTAMP WITH TIME ZONE
+   // Convert to the user's zone only at the presentation edge:
+   ZonedDateTime shown = now.atZone(ZoneId.of(user.getTimezone()));
 ```
+
+Set the JVM to UTC too, so a developer laptop behaves like production:
+`-Duser.timezone=UTC`
 
 ---
 
 ### Problem: Password Comparison Timing Attack
 
-```go
-❌ if input_hash == stored_hash { ... }  // Fast exit reveals info
+```java
+❌ if (inputHash.equals(storedHash)) { ... }   // early exit leaks length/prefix
 
-✅ if bcrypt.CompareHashAndPassword(stored_hash, input_password) == nil { ... }
-   // Constant time comparison
+✅ if (passwordEncoder.matches(rawPassword, storedHash)) { ... }
+   // BCryptPasswordEncoder compares in constant time
+
+// For comparing raw tokens or HMAC signatures:
+✅ MessageDigest.isEqual(expectedBytes, actualBytes);
 ```
 
 ---
 
 ### Problem: SQL Injection
 
-```go
-❌ query := "SELECT * FROM users WHERE email = '" + email + "'"
-   // If email = "'; DROP TABLE users; --" → Database destroyed
+```java
+❌ String sql = "SELECT * FROM users WHERE email = '" + email + "'";
+   // email = "'; DROP TABLE users; --"  → database destroyed
 
-✅ query := "SELECT * FROM users WHERE email = ?"
-   db.Query(query, email)  // Parameterized query (safe)
+✅ jdbcTemplate.queryForObject(
+       "SELECT * FROM users WHERE email = ?", User.class, email);
+
+✅ @Query("select u from User u where u.email = :email")
+   Optional<User> findByEmail(@Param("email") String email);
+
+// Spring Data derived queries are parameterized automatically:
+✅ Optional<User> findByEmail(String email);
 ```
 
 ---
 
 ### Problem: N+1 Query
 
-```go
-❌ accounts := getAccounts(user_id)
-   for account in accounts {
-       balance := getBalance(account.id)  // N queries!
+```java
+❌ List<Account> accounts = accountRepository.findByUserId(userId);
+   for (Account a : accounts) {
+       a.getBalances().size();        // lazy load fires 1 query PER account
    }
 
-✅ accounts := getAccountsWithBalances(user_id)  // 1 query with JOIN
+✅ @EntityGraph(attributePaths = "balances")
+   List<Account> findByUserId(UUID userId);      // one query with a join
+
+// Or an explicit fetch join:
+✅ @Query("select distinct a from Account a left join fetch a.balances "
+        + "where a.userId = :userId")
+   List<Account> findWithBalances(@Param("userId") UUID userId);
 ```
+
+Turn on `spring.jpa.properties.hibernate.generate_statistics=true` in dev — it prints the
+query count per request, which makes N+1 obvious instead of invisible.
 
 ---
 

@@ -275,27 +275,45 @@ Service A → Kafka Topic → Service B (Consumer)
 
 ### Circuit Breaker Pattern
 
-```go
-// Each service-to-service call uses circuit breaker
-CircuitBreaker {
-    FailureThreshold: 5,
-    SuccessThreshold: 2,
-    Timeout: 30s,
-    States: [CLOSED, OPEN, HALF_OPEN]
-}
+Every service-to-service call is wrapped in a Resilience4j circuit breaker:
+
+```yaml
+# application.yml
+resilience4j:
+  circuitbreaker:
+    instances:
+      ledgerService:
+        failureRateThreshold: 50          # % of calls failing to trip OPEN
+        minimumNumberOfCalls: 5
+        permittedNumberOfCallsInHalfOpenState: 2
+        waitDurationInOpenState: 30s
+        slidingWindowType: COUNT_BASED
+        slidingWindowSize: 10
 ```
+
+States: `CLOSED` → `OPEN` → `HALF_OPEN` → `CLOSED`
 
 ### Retry Strategy
 
-```go
-RetryPolicy {
-    MaxRetries: 3,
-    InitialBackoff: 100ms,
-    MaxBackoff: 10s,
-    BackoffMultiplier: 2,
-    RetryableErrors: [UNAVAILABLE, DEADLINE_EXCEEDED]
-}
+```yaml
+resilience4j:
+  retry:
+    instances:
+      ledgerService:
+        maxAttempts: 3
+        waitDuration: 100ms
+        enableExponentialBackoff: true
+        exponentialBackoffMultiplier: 2
+        exponentialMaxWaitDuration: 10s
+        retryExceptions:
+          - java.io.IOException
+          - org.springframework.web.client.ResourceAccessException
+        ignoreExceptions:
+          - com.yourbank.common.InsufficientFundsException
 ```
+
+**Only retry what is safe to retry.** A read is always safe. A mutation is safe only when
+it carries an idempotency key — otherwise a retry is a second transfer.
 
 ### Dead Letter Queue
 
