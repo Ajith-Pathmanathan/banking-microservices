@@ -39,6 +39,31 @@ services:
     networks:
       - banking-network
 
+  # Ledger Service only (ADR-010). Oracle Database 23ai Free:
+  # limits 2 CPU threads / 2 GB RAM / 12 GB user data. First start takes 1-3 minutes.
+  oracle-ledger:
+    image: gvenzl/oracle-free:23-slim          # pin a tag; never :latest
+    container_name: oracle-ledger
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_SYS_PASSWORD}  # SYS/SYSTEM password, from .env (never committed)
+      APP_USER: ledger                         # schema owner, created in FREEPDB1 — Flyway runs as this user
+      APP_USER_PASSWORD: ${LEDGER_OWNER_PASSWORD}
+      LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD}   # read by oracle-init script below
+    ports:
+      - "1521:1521"
+    volumes:
+      - oracle_data:/opt/oracle/oradata
+      - ./oracle-init:/container-entrypoint-initdb.d   # 01-create-ledger-app-user.sh
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    networks:
+      - banking-network
+
   redis:
     image: redis:7-alpine
     container_name: banking-redis
@@ -251,12 +276,17 @@ services:
       - "8003:8003"
       - "50053:50053"
     environment:
-      - DATABASE_URL=postgres://ledger_user:ledger_password@postgres:5432/ledger_db
+      - DB_HOST=oracle-ledger
+      - DB_PORT=1521
+      - DB_USERNAME=ledger_app                  # runtime user with limited grants
+      - DB_PASSWORD=${LEDGER_APP_PASSWORD}
+      - FLYWAY_USER=ledger                      # schema owner, runs DDL
+      - FLYWAY_PASSWORD=${LEDGER_OWNER_PASSWORD}
       - REDIS_URL=redis:6379
       - KAFKA_BROKERS=kafka:29092
       - JAEGER_AGENT_HOST=jaeger
     depends_on:
-      postgres:
+      oracle-ledger:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -339,6 +369,7 @@ services:
 
 volumes:
   postgres_data:
+  oracle_data:
   redis_data:
   zookeeper_data:
   zookeeper_logs:
@@ -363,7 +394,7 @@ networks:
 -- Create separate databases for each service
 CREATE DATABASE iam_db;
 CREATE DATABASE account_db;
-CREATE DATABASE ledger_db;
+-- No ledger_db: the Ledger Service runs on Oracle (see oracle-init below)
 CREATE DATABASE transaction_db;
 CREATE DATABASE payment_db;
 CREATE DATABASE notification_db;
@@ -372,7 +403,6 @@ CREATE DATABASE audit_db;
 -- Create service users with limited permissions
 CREATE USER iam_user WITH PASSWORD 'iam_password';
 CREATE USER account_user WITH PASSWORD 'account_password';
-CREATE USER ledger_user WITH PASSWORD 'ledger_password';
 CREATE USER transaction_user WITH PASSWORD 'transaction_password';
 CREATE USER payment_user WITH PASSWORD 'payment_password';
 CREATE USER notification_user WITH PASSWORD 'notification_password';
@@ -381,7 +411,6 @@ CREATE USER audit_user WITH PASSWORD 'audit_password';
 -- Grant permissions
 GRANT ALL PRIVILEGES ON DATABASE iam_db TO iam_user;
 GRANT ALL PRIVILEGES ON DATABASE account_db TO account_user;
-GRANT ALL PRIVILEGES ON DATABASE ledger_db TO ledger_user;
 GRANT ALL PRIVILEGES ON DATABASE transaction_db TO transaction_user;
 GRANT ALL PRIVILEGES ON DATABASE payment_db TO payment_user;
 GRANT ALL PRIVILEGES ON DATABASE notification_db TO notification_user;
@@ -389,10 +418,6 @@ GRANT ALL PRIVILEGES ON DATABASE audit_db TO audit_user;
 
 -- Enable extensions on each database
 \c iam_db
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
-\c ledger_db
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
@@ -412,61 +437,34 @@ CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
 
 ---
 
+### oracle-init/01-create-ledger-app-user.sh
+
+Scripts in `/container-entrypoint-initdb.d` run once, on first start. A `.sh` script (rather than `.sql`) lets the password come from the environment instead of being written in the file.
+
+```bash
+#!/bin/bash
+# infrastructure/docker/oracle-init/01-create-ledger-app-user.sh
+# Runtime user: may connect, nothing else. Table grants are given by LEDGER
+# in its own Flyway migration (db/grants/V100__grants_to_ledger_app.sql).
+sqlplus -s / as sysdba <<SQL
+ALTER SESSION SET CONTAINER = FREEPDB1;
+CREATE USER ledger_app IDENTIFIED BY "${LEDGER_APP_PASSWORD}";
+GRANT CREATE SESSION TO ledger_app;
+SQL
+```
+
+Connect for debugging:
+
+```bash
+docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1
+# from the host (needs SQLcl or SQL*Plus installed):  sql ledger/<password>@//localhost:1521/FREEPDB1
+```
+
+---
+
 ## Service Dockerfiles
 
-### Go Service Dockerfile
-
-```dockerfile
-# src/ledger-service/Dockerfile
-
-# Build stage
-FROM golang:1.22-alpine AS builder
-
-WORKDIR /app
-
-# Install build dependencies
-RUN apk add --no-cache git ca-certificates
-
-# Copy go mod files
-COPY go.mod go.sum ./
-RUN go mod download
-
-# Copy source code
-COPY . .
-
-# Build binary
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o main ./cmd/server
-
-# Final stage
-FROM alpine:3.19
-
-WORKDIR /app
-
-# Add ca-certificates for HTTPS calls
-RUN apk --no-cache add ca-certificates tzdata
-
-# Create non-root user
-RUN adduser -D -g '' appuser
-
-# Copy binary from builder
-COPY --from=builder /app/main .
-
-# Copy migrations
-COPY --from=builder /app/db/migrations ./db/migrations
-
-# Use non-root user
-USER appuser
-
-# Expose ports
-EXPOSE 8003 50053
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:8003/health || exit 1
-
-# Run
-CMD ["./main"]
-```
+All services, including the Ledger, are Java 21 / Spring Boot (ADR-001) and use the Spring Boot Dockerfile below.
 
 ### Spring Boot Dockerfile
 

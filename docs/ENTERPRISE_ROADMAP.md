@@ -65,21 +65,26 @@
 
 **Theory**: Real banks NEVER share databases between services. Each service owns its data completely. This enables independent scaling, deployment, and prevents cascade failures. One compromised service can't access another's data.
 
+Database-per-service also means each service may pick its own engine. This project uses that freedom on purpose (ADR-010): the **Ledger runs on Oracle**, everything else on PostgreSQL. In Oracle, "a database per service" is a **schema** (= a user) inside a pluggable database, not a separate `CREATE DATABASE`.
+
 **Task** (2 hours):
 
 1. Create `docker-compose.yml` with:
    - PostgreSQL container
-   - 8 separate databases (one per service)
-   - 8 separate database users with ONLY permissions to their own DB
-2. Write `init-databases.sql` script
-3. Add health checks to all containers
-4. Document WHY we use separate databases in `DECISIONS.md`
+   - One database per PostgreSQL-backed service (IAM, Account, Transaction, Payment, Notification, Audit)
+   - One database user per service with ONLY permissions on its own DB
+   - Oracle container `gvenzl/oracle-free:23-slim` (Oracle Database 23ai Free) for the Ledger — set `ORACLE_PASSWORD`, `APP_USER=ledger`, `APP_USER_PASSWORD`, map port `1521`, give it a named volume and `mem_limit: 2g`
+2. Write `init-databases.sql` script for PostgreSQL
+3. Add health checks to all containers (Oracle: the image ships `healthcheck.sh`; first start takes 1-3 minutes, so use a long `start_period`)
+4. Document WHY we use separate databases — and why Ledger uses a different engine — in `DECISION.md`
 
 **Research Questions**:
 
 - What is database-per-service pattern?
 - What are the tradeoffs vs shared database?
 - How do banks handle GDPR right-to-erasure across services?
+- In Oracle, what is the difference between a CDB, a PDB, a user and a schema?
+- Why does `CREATE USER 'iam_user'` (quoted with single quotes) fail in PostgreSQL? When do you quote identifiers with double quotes, and what does that do to case?
 
 <details>
 <summary><strong>Pseudo-code</strong> — open only after 30 minutes stuck</summary>
@@ -99,7 +104,10 @@ GRANT ALL PRIVILEGES ON DATABASE {service}_db TO {service}_user;
 - [ ] `docker compose up -d postgres` then `docker compose ps` shows **healthy**, not just running
 - [ ] `psql -h localhost -U iam_user -d iam_db -c '\dt'` connects
 - [ ] `psql -h localhost -U iam_user -d accounts_db` is **refused** — run it and see the error
-- [ ] All 8 databases and 8 users exist, each owning only its own database
+- [ ] Every PostgreSQL-backed service has its own database and user, each owning only its own database
+- [ ] `docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1` connects and `SELECT USER FROM dual;` returns `LEDGER`
+- [ ] The `ledger` Oracle user cannot read any other schema (`SELECT * FROM system.help` fails)
+- [ ] `docker compose ps` shows **both** database containers healthy
 
 ---
 
@@ -297,12 +305,14 @@ GRANT ALL PRIVILEGES ON DATABASE {service}_db TO {service}_user;
 3. Design `account_owners` junction table (many-to-many)
 4. Add audit columns (created_by, updated_by, deleted_at)
 5. Define indexes for common queries
+6. Sketch how this schema maps to Hibernate entities (the Account Service uses **native Hibernate**, ADR-010): which column is `@Version`, which relation is `LAZY`, how `deleted_at` will be filtered (`@SQLRestriction`)
 
 **Research Questions**:
 
 - What is a Finite State Machine (FSM)?
 - What is soft delete vs hard delete? When to use each?
 - What is optimistic locking? Why do banks need it?
+- Who should own the schema — Hibernate (`hbm2ddl.auto=update`) or Flyway? Why is letting the ORM generate DDL dangerous in a bank?
 
 **Pseudo-schema**:
 
@@ -329,8 +339,8 @@ CREATE TABLE accounts (
 
 - [ ] The Flyway migration applies cleanly to an empty database
 - [ ] `accounts` has a `version` column (optimistic locking) and `deleted_at` (soft delete)
-- [ ] All four balance columns are `DECIMAL(19,4)`
-- [ ] A CHECK constraint rejects a negative total — proved by a failing INSERT
+- [ ] An invalid status value is rejected by a CHECK constraint — proved by a failing INSERT
+- [ ] Balances are **not** stored here — they belong to the Ledger (Account holds metadata only)
 
 ---
 
@@ -352,12 +362,14 @@ This creates a self-auditing system. If totals don't match, you have a bug.
 **Task** (2 hours):
 
 1. Research double-entry bookkeeping (seriously, spend 30 min on this)
-2. Design three tables:
+2. Design three tables **in Oracle SQL** (the Ledger runs on Oracle, ADR-010):
    - `ledger_accounts` (stores current balances)
    - `journal_entries` (groups related transactions)
    - `journal_lines` (individual debits/credits)
-3. Add check constraint: Each journal entry must balance
-4. Design indexes for balance calculations
+3. Translate types deliberately: `UUID` → `RAW(16)` (default `SYS_GUID()`), `DECIMAL(19,4)` → `NUMBER(19,4)`, `TIMESTAMP ... DEFAULT NOW()` → `TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP`, `TEXT` → `VARCHAR2(4000)` or `CLOB`
+4. Enforce the balance invariant on `ledger_accounts` with a plain CHECK constraint: `available_balance = total_balance - hold_balance - pending_balance`
+5. Enforce "each journal entry must balance" in the database (see the research question on mutating tables)
+6. Design indexes for balance calculations
 
 **Research Questions**:
 
@@ -365,24 +377,26 @@ This creates a self-auditing system. If totals don't match, you have a bug.
 - How do banks calculate available vs pending balance?
 - What is a "hold" on funds?
 - How do banks handle overdrafts?
+- Why does a row-level trigger on `journal_lines` that queries `journal_lines` fail with `ORA-04091: table is mutating`? Compare: a compound trigger, inserting both lines in one `INSERT ALL` statement, and an `ON COMMIT` materialized view with a CHECK constraint. Which one actually checks at commit time?
+- Oracle has no `BOOLEAN` column before 23ai and treats `''` as `NULL`. How does that affect your schema?
 
-**Pseudo-schema**:
+**Pseudo-schema** (Oracle):
 
 ```sql
 CREATE TABLE journal_entries (
-    id UUID PRIMARY KEY,
-    entry_type VARCHAR(50) NOT NULL, -- transfer, deposit, fee, etc
-    idempotency_key VARCHAR(255) UNIQUE NOT NULL,
-    description TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    id              RAW(16)       DEFAULT SYS_GUID() PRIMARY KEY,
+    entry_type      VARCHAR2(50)  NOT NULL, -- transfer, deposit, fee, etc
+    idempotency_key VARCHAR2(255) NOT NULL CONSTRAINT uq_je_idem UNIQUE,
+    description     VARCHAR2(4000),
+    created_at      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL
 );
 
 CREATE TABLE journal_lines (
-    id UUID PRIMARY KEY,
-    journal_entry_id UUID NOT NULL REFERENCES journal_entries(id),
-    ledger_account_id UUID NOT NULL,
-    line_type VARCHAR(10) NOT NULL, -- debit or credit
-    amount DECIMAL(19, 4) NOT NULL,
+    id                RAW(16)      DEFAULT SYS_GUID() PRIMARY KEY,
+    journal_entry_id  RAW(16)      NOT NULL REFERENCES journal_entries(id),
+    ledger_account_id RAW(16)      NOT NULL,
+    line_type         VARCHAR2(10) NOT NULL, -- debit or credit
+    amount            NUMBER(19,4) NOT NULL,
 
     CONSTRAINT positive_amount CHECK (amount > 0)
 );
@@ -396,7 +410,8 @@ CREATE TABLE journal_lines (
 - [ ] `journal_entries` and `journal_lines` exist; a line cannot exist without its entry
 - [ ] An unbalanced entry is rejected by a constraint or trigger, not by application code
 - [ ] `SELECT SUM(debits) - SUM(credits)` returns exactly 0 on seeded data
-- [ ] The service user has no UPDATE or DELETE grant on `journal_lines`
+- [ ] The application user has no UPDATE or DELETE privilege on `journal_lines` (Oracle: the tables live in a separate owner schema; the app connects as a user granted only `SELECT, INSERT` — or block it with a trigger and explain why you chose that)
+- [ ] An UPDATE that breaks `available = total - hold - pending` fails with `ORA-02290`
 
 ---
 
@@ -478,10 +493,8 @@ function handleRequest(request, idempotencyKey):
 
 **Task** (2 hours):
 
-1. Choose migration tool for Spring Boot services:
-   - Preferred: `Flyway`
-   - Alternative: `Liquibase`
-2. Set up migration framework for all 8 databases
+1. Migration tool: **Flyway** with plain SQL (ADR-009). Liquibase is the alternative you should be able to explain.
+2. Set up migration framework for every service database — including the Oracle `LEDGER` schema (needs the `flyway-database-oracle` module) and the native-Hibernate Account Service (`hbm2ddl.auto=validate`, Flyway owns the schema)
 3. Create naming convention:
    ```
    V001__initial_schema.sql
@@ -497,10 +510,11 @@ function handleRequest(request, idempotencyKey):
 - How do you rename a column without downtime?
 - What if a migration fails halfway through?
 - How do you test migrations on production-sized data?
+- PostgreSQL runs DDL inside transactions; Oracle **auto-commits** every DDL statement. What does that mean for a migration that fails halfway on Oracle?
 
 **DONE WHEN**:
 
-- [ ] `mvn flyway:migrate` applies every migration in order on an empty database
+- [ ] `mvn flyway:migrate` applies every migration in order on an empty database — on PostgreSQL **and** on Oracle
 - [ ] Running it a second time is a no-op
 - [ ] An expand/contract example for renaming a column with zero downtime is written
 - [ ] The rollback strategy is documented (forward-only, and how to undo)
@@ -1131,8 +1145,14 @@ pending → active → frozen → closed
 
 Not all transitions are valid (can't go from closed → active). FSM prevents invalid state transitions.
 
+**Data access for this service: native Hibernate, no Spring Data** (ADR-010). Do not add `spring-boot-starter-data-jpa`.
+
 **Task** (2 hours):
 
+0. Set up the persistence layer by hand:
+   - Dependencies: `spring-boot-starter-jdbc` (DataSource + HikariCP), `org.hibernate.orm:hibernate-core`, `spring-orm`, `flyway-core`, PostgreSQL driver
+   - A `HibernateConfig` `@Configuration` that defines a `LocalSessionFactoryBean` (packages to scan, dialect, `hbm2ddl.auto=validate`, `show_sql`, `format_sql`, `generate_statistics`) and a `HibernateTransactionManager`
+   - Repositories are plain `@Repository` classes calling `sessionFactory.getCurrentSession()` — write `persist`, `find`, and one HQL query yourself
 1. Create `accounts` table (from Day 7 design)
 2. Implement state machine:
    ```
@@ -1158,6 +1178,8 @@ Not all transitions are valid (can't go from closed → active). FSM prevents in
 - How do banks generate account numbers?
 - What's IBAN vs account number?
 - Can account numbers be reused after closure? (NO!)
+- What are the four Hibernate entity states (transient, managed, detached, removed)? Which one is your `Account` in after the transaction commits?
+- What does `getCurrentSession()` need in order to work, and why does it fail outside `@Transactional`?
 
 <details>
 <summary><strong>Pseudo-code</strong> — open only after 30 minutes stuck</summary>
@@ -1235,6 +1257,8 @@ function createAccount(userId, accountType):
 - [ ] An illegal transition is rejected — a test proves CLOSED → ACTIVE fails
 - [ ] Account numbers stay unique under 10,000 concurrent creates
 - [ ] An event lands on `banking.account.events`
+- [ ] `spring-boot-starter-data-jpa` is **not** on the classpath (`mvn dependency:tree | grep data-jpa` is empty)
+- [ ] With SQL logging on, you can point to the exact INSERT Hibernate issued and explain **when** it was flushed
 
 ---
 
@@ -1260,6 +1284,14 @@ function createAccount(userId, accountType):
    - Verify account belongs to user
 4. Handle errors gracefully:
    - 404 vs 403 (don't leak information)
+5. Implement PATCH with Hibernate dirty checking — load the entity, change fields, commit; **no explicit `update()` call**. Then do it once with a detached entity and `merge()` and compare the SQL
+6. Handle `OptimisticLockException` / `StaleObjectStateException` from `@Version` and map it to **409 Conflict**
+
+**Research Questions**:
+
+- What is dirty checking, and when does Hibernate flush (`FlushMode.AUTO`)?
+- What is the first-level cache? Why does a second `session.find()` for the same id issue no SQL?
+- `persist` vs `merge` vs `update` — what are the differences?
 
 **DONE WHEN**:
 
@@ -1267,6 +1299,7 @@ function createAccount(userId, accountType):
 - [ ] Requesting another user's account id returns **404**, not 403
 - [ ] PATCH updates only permitted fields — mass assignment is blocked
 - [ ] `version` increments on every update
+- [ ] Two concurrent PATCHes on the same account: one succeeds, the other gets **409** (test proves it)
 
 ---
 
@@ -1348,6 +1381,8 @@ function createAccount(userId, accountType):
 
 - What's the difference between joint vs authorized user?
 - How do disputes between joint owners get resolved?
+- Map `account_holders` with `@OneToMany(fetch = LAZY)`. Listing 20 accounts and touching `getHolders()` issues how many queries? Fix the N+1 with `JOIN FETCH` (HQL) and with `@BatchSize` — compare the SQL.
+- What is `LazyInitializationException` and why is "open session in view" an anti-pattern?
 
 **DONE WHEN**:
 
@@ -1355,6 +1390,7 @@ function createAccount(userId, accountType):
 - [ ] Each role's permissions are enforced by a test
 - [ ] Removing the last owner is rejected
 - [ ] Every role combination has an authorization test
+- [ ] Listing accounts with holders runs a **fixed** number of queries regardless of account count (assert with Hibernate `Statistics.getPrepareStatementCount()`)
 
 ---
 
@@ -1408,26 +1444,33 @@ function createAccount(userId, accountType):
 
 Separation of concerns allows scaling independently.
 
+**Data access for this service: JDBC only — no JPA, no Hibernate. Database: Oracle** (ADR-010).
+
 **Task** (2 hours):
 
 1. Set up Spring Boot project with:
    - Java 21 + Spring Boot 3.x
-   - Spring Web + Spring Data JPA
-   - Flyway migrations
+   - Spring Web + `spring-boot-starter-jdbc` (**not** Spring Data JPA)
+   - Oracle JDBC driver `com.oracle.database.jdbc:ojdbc11`
+   - Flyway migrations + `flyway-database-oracle`
    - BigDecimal for precise monetary calculations
    - Java gRPC starter/client for internal service communication
-2. Create `ledger_accounts` table (from Day 8 design)
-3. Implement gRPC service `CreateLedgerAccount`:
+2. **Raw JDBC first** (throw-away, but do it): write `createLedgerAccount` using only `DataSource` → `Connection` → `PreparedStatement` → `executeUpdate()`, with `setAutoCommit(false)`, `commit()`, `rollback()` in `catch`, and try-with-resources. Then refactor it to `JdbcTemplate` and write down every line Spring removed.
+3. Create `ledger_accounts` table (from Day 8 design)
+4. Implement gRPC service `CreateLedgerAccount`:
    - Called by Account service when account created
    - Initialize with zero balance
    - Set currency
    - Return ledger_account_id
-4. Implement idempotency (account_id is natural idempotency key)
+5. Implement idempotency (account_id is natural idempotency key — enforce it with a UNIQUE constraint and translate `DuplicateKeyException`)
+6. Write a `RowMapper<LedgerAccount>`; convert `RAW(16)` ↔ `java.util.UUID` yourself (16-byte array)
 
 **Research Questions**:
 
 - Why use Decimal type instead of float?
 - What precision is needed? (cents: 2 decimals, stock trading: 4 decimals)
+- What does `@Transactional` actually do? (proxy → `DataSourceTransactionManager` → binds a `Connection` to the thread → `setAutoCommit(false)`). Why does calling a `@Transactional` method from the same class bypass it?
+- Why must `ResultSet`, `Statement` and `Connection` be closed, and in what order? What happens to the pool if you forget?
 
 <details>
 <summary><strong>Pseudo-code</strong> — open only after 30 minutes stuck</summary>
@@ -1466,6 +1509,8 @@ function createLedgerAccount(accountId, currency):
 - [ ] The normal balance side is enforced by the account type
 - [ ] Creating a duplicate ledger account for the same account is prevented
 - [ ] `SUM(debits) = SUM(credits)` still holds afterwards
+- [ ] The raw-JDBC version exists in your notes/commit history and a test proves its `rollback()` path
+- [ ] No `jakarta.persistence` / `org.hibernate` import exists in the Ledger codebase
 
 ---
 
@@ -1493,8 +1538,9 @@ Available balance = total - pending - hold
    - Cache balance for 5 seconds
    - Invalidate cache on any transaction
    - Handle cache stampede (only one worker thread refreshes)
-3. Implement optimistic locking (version field):
-   - Prevents concurrent updates
+3. Implement optimistic locking (version field) **by hand in SQL**:
+   - `UPDATE ledger_accounts SET ..., version = version + 1 WHERE id = ? AND version = ?`
+   - `jdbcTemplate.update(...)` returns the row count — `0` means someone else won; throw and let the caller retry or 409
 4. Add monitoring: P99 latency must be < 10ms
 
 **Research Questions**:
@@ -1539,8 +1585,14 @@ Every credit creates a journal entry with two lines:
    - Update ledger_account.total_balance
    - Check constraint: Sum(debits) = Sum(credits)
    - Use database transaction (ACID)
+   - Insert both journal lines with one `jdbcTemplate.batchUpdate(...)` call
 2. Implement idempotency (critical!)
-3. Publish "balance.updated" event
+3. Publish "balance.updated" event (via the outbox table, in the same transaction — never directly to Kafka inside the transaction)
+
+**Research Questions**:
+
+- In PostgreSQL a failed statement aborts the whole transaction; in Oracle only that statement is rolled back. What does that change for "catch `DuplicateKeyException` on the idempotency key and re-read" inside one transaction?
+- Which Oracle isolation levels exist, and why is READ COMMITTED + `SELECT ... FOR UPDATE` usually preferred over SERIALIZABLE (`ORA-08177`)?
 
 <details>
 <summary><strong>Pseudo-code</strong> — open only after 30 minutes stuck</summary>
@@ -1624,6 +1676,7 @@ function creditAccount(accountId, amount, description, idempotencyKey):
 - [ ] `SUM(debits) = SUM(credits)` after 1,000 randomized postings
 - [ ] Concurrent credits to one account show no lost update
 - [ ] A negative or zero amount is rejected
+- [ ] A test forces the **second** line insert to fail and proves the entry, first line and balance change were all rolled back
 
 ---
 
@@ -1655,12 +1708,15 @@ function creditAccount(accountId, amount, description, idempotencyKey):
    - Two requests to withdraw $50 each
    - Balance only $60
    - Both should not succeed
-   - Solution: Row-level locking
+   - Solution: Row-level locking — write the `SELECT ... FROM ledger_accounts WHERE id = ? FOR UPDATE` yourself
+4. Prevent deadlocks on transfers: always lock the two accounts in a fixed order (e.g. by id). Reproduce `ORA-00060: deadlock detected` first by locking in request order, then fix it
+5. Try `FOR UPDATE WAIT 3` and `FOR UPDATE NOWAIT` and map `ORA-30006` / `ORA-00054` to a retryable error
 
 **Research Questions**:
 
 - What is optimistic vs pessimistic locking?
 - How do banks handle overdraft fees?
+- Oracle readers never block writers and writers never block readers (multi-version read consistency via undo). What exactly does `FOR UPDATE` block, and what does a plain `SELECT` see while another transaction holds the lock?
 
 **DONE WHEN**:
 
@@ -1668,6 +1724,7 @@ function creditAccount(accountId, amount, description, idempotencyKey):
 - [ ] Two concurrent full-balance debits: **exactly one** succeeds
 - [ ] Any overdraft rule follows your documented policy
 - [ ] The ledger still balances after the concurrency test
+- [ ] A test with 50 concurrent transfers in both directions between A and B finishes with **no** `ORA-00060`
 
 ---
 
@@ -1848,6 +1905,7 @@ This detects bugs early.
    - Create adjustment entry
    - Update account balance
 4. Send alerts to ops team on mismatch
+5. Do the per-account recalculation as **one set-based SQL statement** (`GROUP BY ledger_account_id` joined to `ledger_accounts`), not a Java loop of queries — compare the timings
 
 **Research Questions**:
 
@@ -1945,9 +2003,10 @@ This detects bugs early.
    - Database connection pool exhausted?
    - CPU bound or I/O bound?
 4. Implement optimizations:
-   - Add indexes on common queries
+   - Add indexes on common queries — read the plan with `EXPLAIN PLAN FOR ...` and `SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST'))`
    - Tune connection pool size
-   - Add read replicas for balance checks
+   - Tune JDBC: statement caching, `fetchSize`, batch size for inserts
+   - Add read replicas for balance checks (design only — Oracle Free has no Data Guard; explain how Active Data Guard would serve reads)
 5. Set SLOs:
    - P99 < 100ms for balance checks
    - P99 < 500ms for transactions
@@ -1957,13 +2016,14 @@ This detects bugs early.
 
 - What's the difference between latency and throughput?
 - How do you scale a ledger horizontally?
+- Oracle Free is capped at 2 CPU threads and 2 GB RAM. Which of your numbers are limited by that cap rather than by your code?
 
 **DONE WHEN**:
 
 - [ ] 1M journal lines are seeded
 - [ ] Balance query p99 < 100ms
 - [ ] Transfer p99 < 500ms under concurrent load
-- [ ] `EXPLAIN` confirms the index is used — you did not assume it
+- [ ] `DBMS_XPLAN` output confirms the index is used — you did not assume it
 
 ---
 
@@ -3684,7 +3744,8 @@ function handleWebhook(rawBody, headers, provider):
 3. Add covering and composite indexes with correct column order (equality columns first, range last)
 4. Add partial indexes for the common filtered case (`WHERE status = 'active'`)
 5. Verify each index is actually used, and drop the ones that are not — every index taxes writes
-6. Check for N+1 queries from JPA; fix with `@EntityGraph` or explicit joins
+6. Check for N+1 queries from JPA; fix with `@EntityGraph` or explicit joins (Account Service: native Hibernate — use `JOIN FETCH` / `@BatchSize`, as on Day 24)
+7. Ledger (Oracle): rank SQL by elapsed time from `V$SQL` / `V$SQLSTATS` and read plans with `DBMS_XPLAN.DISPLAY_CURSOR` — the Oracle counterpart of `pg_stat_statements`
 
 **Research Questions**:
 
@@ -3710,6 +3771,7 @@ function handleWebhook(rawBody, headers, provider):
 1. Size HikariCP deliberately: `pool = ((core_count * 2) + effective_spindle_count)` as a starting point, then measure. Bigger is usually worse.
 2. Set aggressive timeouts: connection, socket, statement, and transaction — an unbounded wait is an outage
 3. Add PgBouncer in transaction mode in front of Postgres; understand what breaks (prepared statements, session state, advisory locks)
+4. Ledger (Oracle): compare HikariCP with Oracle UCP (Universal Connection Pool) and read about DRCP (Oracle's server-side pooling). Count sessions in `V$SESSION` under load
 4. Set bounded thread pools with bounded queues for every async executor; unbounded queues turn latency spikes into OOMs
 5. Add bulkheads (Resilience4j) so a slow downstream cannot consume every thread
 
@@ -3793,8 +3855,8 @@ function handleWebhook(rawBody, headers, provider):
 
 **Task** (2 hours):
 
-1. Partition `ledger_entries`, `transactions`, and `audit_log` by month with `PARTITION BY RANGE`
-2. Automate partition creation ahead of time (pg_partman or a scheduled job) — a missing future partition is a production outage
+1. Partition `transactions` and `audit_log` (PostgreSQL) by month with `PARTITION BY RANGE`, and the Ledger's `journal_lines` (Oracle) with **interval partitioning**: `PARTITION BY RANGE (created_at) INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))`
+2. Automate partition creation ahead of time on PostgreSQL (pg_partman or a scheduled job) — a missing future partition is a production outage. Note that Oracle interval partitioning creates them automatically; write down what you gain and lose
 3. Verify partition pruning actually happens in `EXPLAIN` for your common queries
 4. Implement archival: detach old partitions and move to cold storage rather than deleting
 5. Benchmark the same query before and after partitioning to quantify the win
@@ -4177,7 +4239,8 @@ function handleWebhook(rawBody, headers, provider):
 2. Deploy Kafka with Strimzi; configure `replication.factor=3` and `min.insync.replicas=2` so a single broker loss cannot lose an event
 3. Configure StorageClasses and confirm PVCs survive a pod delete
 4. Test failover: kill the Postgres primary and time the promotion
-5. Write an ADR recording whether you would run this self-managed in production, and why
+5. Decide where the Ledger's Oracle runs: outside the cluster (a managed Oracle service, or a VM) vs. the Oracle Database Operator for Kubernetes. For this project, keep it outside the cluster and connect via a `Service` of type `ExternalName` + a Secret
+6. Write an ADR recording whether you would run this self-managed in production, and why
 
 **Research Questions**:
 
@@ -4389,6 +4452,7 @@ function handleWebhook(rawBody, headers, provider):
 3. Follow 3-2-1: three copies, two media types, one off-site. Add immutability (object-lock) so ransomware cannot delete your backups.
 4. Encrypt backups and store the keys separately from the data — a backup encrypted with a key only that cluster holds is not a backup
 5. Back up more than Postgres: Kafka topic configs, Vault, Kubernetes manifests (already in git), and the schema migration history
+6. Ledger (Oracle): put the database in `ARCHIVELOG` mode and take RMAN backups (`BACKUP DATABASE PLUS ARCHIVELOG`). Also take a Data Pump export (`expdp`) of the `LEDGER` schema and explain why a logical export is **not** a substitute for RMAN
 
 **Research Questions**:
 
@@ -4399,6 +4463,7 @@ function handleWebhook(rawBody, headers, provider):
 **DONE WHEN**:
 
 - [ ] WAL archiving to object storage is running
+- [ ] The Oracle ledger is in `ARCHIVELOG` mode and an RMAN backup completes (`LIST BACKUP SUMMARY` shows it)
 - [ ] Base backups run on a schedule with defined retention
 - [ ] Backups are encrypted with keys stored separately from the data
 - [ ] Object-lock or equivalent immutability is enabled
@@ -4413,6 +4478,8 @@ function handleWebhook(rawBody, headers, provider):
 
 1. Restore the full database to a scratch environment from backup. Time it. Compare against your RTO.
 2. Perform a PITR to a specific timestamp — simulate "a bad migration ran at 14:32, recover to 14:31"
+   - PostgreSQL: base backup + WAL replay to `recovery_target_time`
+   - Oracle ledger: RMAN `RECOVER ... UNTIL TIME`, and separately try `FLASHBACK TABLE ... TO TIMESTAMP` for a single bad UPDATE — compare cost and blast radius
 3. Verify integrity after restore: row counts, the ledger balance invariant, and the Day 62 audit hash chain
 4. Document every surprise you hit. There will be several; that is the point of the drill.
 5. Schedule this drill monthly and record results in `docs/operations/restore-drills.md`

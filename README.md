@@ -53,6 +53,7 @@ Before you begin, ensure you have the following installed:
 | **Docker**         | 24.0+   | Containerization                                             |
 | **Docker Compose** | 2.20+   | Local development orchestration                              |
 | **PostgreSQL**     | 15+     | Primary database                                             |
+| **Oracle Free**    | 23ai    | Ledger Service database (runs in Docker, `gvenzl/oracle-free`) |
 | **Redis**          | 7+      | Caching and sessions                                         |
 | **Apache Kafka**   | 3.5+    | Event streaming                                              |
 | **kubectl**        | 1.28+   | Kubernetes management                                        |
@@ -277,6 +278,8 @@ A complete digital banking platform with the following capabilities:
 | Layer                 | Technology                    | Why                                              |
 | --------------------- | ----------------------------- | ------------------------------------------------ |
 | **Primary Database**  | PostgreSQL 15                 | ACID-compliant, battle-tested for financial data |
+| **Ledger Database**   | Oracle Database 23ai Free     | The engine most banks run; learn its locking/MVCC model (ADR-010) |
+| **Data Access**       | Spring JDBC (Ledger), native Hibernate (Account), Spring Data JPA (others) | Learn each layer from the bottom up (ADR-010) |
 | **Cache**             | Redis 7                       | Sessions, rate limiting, quick lookups           |
 | **Message Broker**    | Apache Kafka                  | Event streaming, decoupled services              |
 | **Container Runtime** | Docker                        | Consistent environments                          |

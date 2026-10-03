@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Status
 
-This is a **documentation-first** learning project. All architecture is documented in `docs/` but no source code has been written yet. Implementation follows the 120-day roadmap in `ENTERPRISE_ROADMAP.md`. Read relevant docs before implementing any service.
+This is a **documentation-first** learning project. All architecture is documented in `docs/` but no source code has been written yet. Implementation follows the 120-day roadmap in `docs/ENTERPRISE_ROADMAP.md`. Read relevant docs before implementing any service.
 
 ## Tech Stack
 
@@ -13,7 +13,9 @@ All microservices use **Java 21 + Spring Boot 3.2+** — single-language strateg
 | Layer | Technology |
 |-------|-----------|
 | Build | Maven 3.9+ or Gradle 8.5+ |
-| Databases | PostgreSQL 15+ (primary), Redis 7+ (cache/sessions) |
+| Databases | PostgreSQL 15+ (default), Oracle Database 23ai Free (Ledger only), Redis 7+ (cache/sessions) |
+| Data access | Spring Data JPA (default); **plain Spring JDBC** in Ledger; **native Hibernate** (no Spring Data) in Account — see ADR-010 in `DECISION.md` |
+| Migrations | Flyway, plain SQL (ADR-009); Hibernate never generates DDL |
 | Messaging | Apache Kafka 3.5+ |
 | Internal RPC | gRPC + Protobuf 3.21+ |
 | Orchestration | Docker Compose (dev), Kubernetes (prod) |
@@ -35,6 +37,9 @@ docker-compose logs -f <service_name>
 # Connect to PostgreSQL
 psql -h localhost -U banking_user -d iam_db
 
+# Connect to Oracle (Ledger)
+docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1
+
 # List Kafka topics
 kafka-topics --bootstrap-server localhost:9092 --list
 
@@ -44,14 +49,14 @@ kafka-console-consumer --bootstrap-server localhost:9092 --topic user.events
 
 ## Architecture: 8 Microservices
 
-Each service runs independently with its own PostgreSQL database. Services never share databases.
+Each service runs independently with its own database. Services never share databases.
 
 | Service | Port | Database |
 |---------|------|----------|
 | API Gateway | 8000 | Redis |
 | IAM Service | 8001 | iam_db |
-| Account Service | 8002 | accounts_db |
-| Ledger Service | 8003 | ledger_db |
+| Account Service | 8002 | accounts_db (PostgreSQL, native Hibernate) |
+| Ledger Service | 8003 | `LEDGER` schema in Oracle `FREEPDB1` (Spring JDBC, no ORM) |
 | Transaction Service | 8004 | transactions_db |
 | Payment Service | 8005 | payments_db |
 | Notification Service | 8006 | notifications_db |
@@ -79,6 +84,14 @@ These patterns are non-negotiable in a banking system. See `docs/patterns/` for 
 
 **Soft Delete**: Financial records are never hard-deleted. Mark as deleted for compliance/audit requirements.
 
+## Data Access Rules (ADR-010)
+
+These exist for learning; do not "simplify" them away.
+
+- **Ledger Service**: no JPA/Hibernate dependency at all. SQL lives in repository classes using `JdbcTemplate`/`NamedParameterJdbcTemplate`. Row locks via explicit `SELECT ... FOR UPDATE`; optimistic locking via `UPDATE ... WHERE id = ? AND version = ?` and checking the update count. Oracle SQL dialect (`NUMBER(19,4)`, `RAW(16)` ids, `SYSTIMESTAMP`).
+- **Account Service**: no `spring-boot-starter-data-jpa`, no `JpaRepository`. Repositories are classes that use `SessionFactory.getCurrentSession()`; transactions via `HibernateTransactionManager`. `hibernate.show_sql`/`format_sql` on in dev.
+- **All other services**: Spring Data JPA.
+
 ## Security Architecture
 
 - **JWT tokens**: RS256 (asymmetric) signing
@@ -102,7 +115,8 @@ Account balances have four components: `total`, `available`, `pending`, `hold`. 
 - `docs/architecture/communication-patterns.md` — REST, gRPC, Kafka patterns
 - `docs/services/<service-name>/overview.md` — per-service specs
 - `docs/patterns/` — idempotency, saga, circuit breaker
+- `DECISION.md` — ADRs (ADR-010: per-service data access strategy)
 - `docs/security/security-overview.md` — auth and secrets
 - `docs/infrastructure/docker/docker-setup.md` — Docker Compose config
-- `ENTERPRISE_ROADMAP.md` — 120-day implementation plan with daily tasks
+- `docs/ENTERPRISE_ROADMAP.md` — 120-day implementation plan with daily tasks
 - `QUICK_REFERENCE.md` — patterns and commands cheat sheet

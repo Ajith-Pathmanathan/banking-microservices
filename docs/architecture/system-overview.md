@@ -34,22 +34,25 @@ All service interfaces are designed and documented before implementation.
 
 ### Core Services
 
-| Service | Domain | Port | Database | Description |
-|---------|--------|------|----------|-------------|
-| **API Gateway** | Routing | 8000 | Redis | Entry point, authentication, rate limiting |
-| **IAM Service** | Identity | 8001 | PostgreSQL | User management, authentication, authorization |
-| **Account Service** | Accounts | 8002 | PostgreSQL | Bank account lifecycle management |
-| **Ledger Service** | Money | 8003 | PostgreSQL | Double-entry bookkeeping, balances |
-| **Transaction Service** | Transactions | 8004 | PostgreSQL | Money movement orchestration |
-| **Payment Service** | Payments | 8005 | PostgreSQL | External payment processing |
-| **Notification Service** | Communications | 8006 | Redis + PostgreSQL | Push, email, SMS notifications |
-| **Audit Service** | Compliance | 8007 | PostgreSQL + TimescaleDB | Audit logs, compliance reporting |
+| Service | Domain | Port | Database | Data access | Description |
+|---------|--------|------|----------|-------------|-------------|
+| **API Gateway** | Routing | 8000 | Redis | — | Entry point, authentication, rate limiting |
+| **IAM Service** | Identity | 8001 | PostgreSQL | Spring Data JPA | User management, authentication, authorization |
+| **Account Service** | Accounts | 8002 | PostgreSQL | Native Hibernate (no Spring Data) | Bank account lifecycle management |
+| **Ledger Service** | Money | 8003 | **Oracle 23ai Free** | Spring JDBC (no ORM) | Double-entry bookkeeping, balances |
+| **Transaction Service** | Transactions | 8004 | PostgreSQL | Spring Data JPA | Money movement orchestration |
+| **Payment Service** | Payments | 8005 | PostgreSQL | Spring Data JPA | External payment processing |
+| **Notification Service** | Communications | 8006 | Redis + PostgreSQL | Spring Data JPA | Push, email, SMS notifications |
+| **Audit Service** | Compliance | 8007 | PostgreSQL + TimescaleDB | Spring Data JPA | Audit logs, compliance reporting |
+
+Data access styles differ on purpose — see ADR-010 in `DECISION.md`.
 
 ### Infrastructure Services
 
 | Service | Purpose | Port |
 |---------|---------|------|
 | **PostgreSQL** | Primary database | 5432 |
+| **Oracle Database 23ai Free** | Ledger Service database (`FREEPDB1`) | 1521 |
 | **Redis** | Caching, sessions | 6379 |
 | **Kafka** | Event streaming | 9092 |
 | **Zookeeper** | Kafka coordination | 2181 |
@@ -99,8 +102,8 @@ All service interfaces are designed and documented before implementation.
 │ • Password Reset  │         │ • Account Types   │         │ • Reconciliation  │
 │                   │         │                   │         │                   │
 │ ┌───────────────┐ │         │ ┌───────────────┐ │         │ ┌───────────────┐ │
-│ │  PostgreSQL   │ │         │ │  PostgreSQL   │ │         │ │  PostgreSQL   │ │
-│ │   iam_db      │ │         │ │  accounts_db  │ │         │ │  ledger_db    │ │
+│ │  PostgreSQL   │ │         │ │  PostgreSQL   │ │         │ │    Oracle     │ │
+│ │   iam_db      │ │         │ │  accounts_db  │ │         │ │ LEDGER schema │ │
 │ └───────────────┘ │         │ └───────────────┘ │         │ └───────────────┘ │
 └─────────┬─────────┘         └─────────┬─────────┘         └─────────┬─────────┘
           │                             │                             │
@@ -266,6 +269,7 @@ Service A → Kafka Topic → Service B (Consumer)
 | Database | Strategy |
 |----------|----------|
 | PostgreSQL | Read replicas, connection pooling (PgBouncer) |
+| Oracle (Ledger) | Active Data Guard standby for reads, RAC for scale-out (enterprise editions — design only here), interval partitioning |
 | Redis | Redis Cluster, Redis Sentinel |
 | Kafka | Partitioning, multiple brokers |
 

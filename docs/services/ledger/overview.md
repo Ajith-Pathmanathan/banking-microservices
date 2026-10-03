@@ -4,14 +4,15 @@
 
 The Ledger Service is the **heart of the banking system** - the single source of truth for all account balances and financial transactions. It implements double-entry bookkeeping and ensures that every financial operation is atomic, consistent, and auditable.
 
-> **Tech Choice: Spring Boot (Java)**
+> **Tech Choice: Spring Boot + plain Spring JDBC on Oracle (no ORM)** — see ADR-010 in `DECISION.md`
 > 
-> The Ledger is built with Spring Boot because:
-> - Spring's `@Transactional` with `Isolation.SERIALIZABLE` provides the highest consistency guarantees required for financial data
-> - `java.math.BigDecimal` is the correct type for monetary arithmetic — no floating-point errors
-> - Spring Data JPA with pessimistic locking (`SELECT FOR UPDATE`) prevents balance races under concurrency
-> - Mature ecosystem for Flyway migrations, Resilience4j, and Micrometer observability
-> - Consistent with the rest of the platform (single-language strategy)
+> The Ledger is built this way because:
+> - A ledger is append-only and SQL-shaped. An ORM adds little here; real core-banking ledgers are usually written close to the SQL
+> - You write every statement, every row lock (`SELECT ... FOR UPDATE`) and every transaction boundary yourself — nothing is hidden
+> - You learn JDBC from the bottom: raw `Connection`/`PreparedStatement` first, then `JdbcTemplate`
+> - Oracle is the dominant database in real banks; running the Ledger on it teaches its transaction, locking and MVCC model next to PostgreSQL in the other services
+> - `java.math.BigDecimal` ↔ `NUMBER(19,4)` is the correct type pairing for money — no floating-point errors
+> - Still Spring Boot (Web, Actuator, Kafka, gRPC, Flyway) — consistent with the rest of the platform
 
 ---
 
@@ -38,165 +39,216 @@ The Ledger Service is the **heart of the banking system** - the single source of
 | **Framework** | Spring Boot 3.2+ |
 | **HTTP** | Spring Web MVC |
 | **gRPC** | grpc-spring-boot-starter |
-| **Database** | PostgreSQL 15 |
-| **ORM** | Spring Data JPA / Hibernate |
-| **Migrations** | Flyway |
+| **Database** | Oracle Database 23ai Free (`gvenzl/oracle-free:23-slim`), schema `LEDGER` in PDB `FREEPDB1` |
+| **Data access** | Raw JDBC (learning step) → Spring JDBC (`JdbcTemplate`, `NamedParameterJdbcTemplate`). **No JPA / Hibernate** |
+| **JDBC driver** | `com.oracle.database.jdbc:ojdbc11` |
+| **Connection pool** | HikariCP (Spring Boot default); Oracle UCP as a comparison exercise |
+| **Transactions** | `@Transactional` → `DataSourceTransactionManager` |
+| **Migrations** | Flyway + `flyway-database-oracle` |
 | **Decimal Math** | `java.math.BigDecimal` (built-in) |
 | **Resilience** | Resilience4j |
 | **Logging** | SLF4J + Logback |
 | **Metrics** | Micrometer + Prometheus |
 | **Tracing** | Micrometer Tracing + OpenTelemetry |
 | **API Docs** | SpringDoc OpenAPI |
+| **Testing** | Testcontainers `oracle-free` module |
+
+### Oracle notes for this service
+
+- **Isolation**: Oracle offers only READ COMMITTED (default) and SERIALIZABLE. The Ledger uses **READ COMMITTED + explicit `SELECT ... FOR UPDATE`** on the account rows it changes. SERIALIZABLE on Oracle fails with `ORA-08177: can't serialize access` under contention and needs retry loops — row locks give the same safety for this workload with predictable behaviour.
+- **Statement-level atomicity**: when one statement fails (e.g. `ORA-00001` unique violation), Oracle rolls back *only that statement*; the transaction stays usable. PostgreSQL aborts the whole transaction. The idempotency "insert, catch duplicate, re-read" pattern relies on this.
+- **Lock ordering**: a transfer locks two accounts. Always lock them in ascending id order or concurrent opposite-direction transfers deadlock (`ORA-00060`).
+- **DDL auto-commits**: a Flyway migration that fails halfway on Oracle leaves the earlier statements applied. Keep one DDL change per migration file.
+- **UUIDs**: stored as `RAW(16)`. Convert `UUID` ↔ `byte[16]` in one helper (`UuidBytes`) used by every repository.
 
 ---
 
 ## Database Schema
 
+Oracle SQL. Applied by Flyway as user `LEDGER` (the schema owner). The application connects as `LEDGER_APP`, which is granted only what it needs — notably **no UPDATE or DELETE on `journal_lines` / `journal_entries`**.
+
 ```sql
 -- Accounts (ledger perspective - balances only)
 CREATE TABLE ledger_accounts (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    account_id UUID NOT NULL UNIQUE,  -- Reference to Account Service
-    currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    available_balance DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    pending_balance DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    hold_balance DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    -- available_balance = total - pending - hold
-    total_balance DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    version BIGINT NOT NULL DEFAULT 0,  -- Optimistic locking
-    status VARCHAR(20) NOT NULL DEFAULT 'active',
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    
-    CONSTRAINT positive_available CHECK (available_balance >= 0),
-    CONSTRAINT positive_total CHECK (total_balance >= 0)
+    id                RAW(16)       DEFAULT SYS_GUID() PRIMARY KEY,
+    account_id        RAW(16)       NOT NULL CONSTRAINT uq_ledger_accounts_account UNIQUE, -- Account Service id
+    account_type      VARCHAR2(20)  DEFAULT 'liability' NOT NULL,
+    -- asset, liability, equity, income, expense (customer deposits are liabilities of the bank)
+    currency          VARCHAR2(3)   DEFAULT 'USD' NOT NULL,
+    available_balance NUMBER(19,4)  DEFAULT 0 NOT NULL,
+    pending_balance   NUMBER(19,4)  DEFAULT 0 NOT NULL,
+    hold_balance      NUMBER(19,4)  DEFAULT 0 NOT NULL,
+    total_balance     NUMBER(19,4)  DEFAULT 0 NOT NULL,
+    overdraft_enabled NUMBER(1)     DEFAULT 0 NOT NULL,
+    overdraft_limit   NUMBER(19,4)  DEFAULT 0 NOT NULL,
+    version           NUMBER(19)    DEFAULT 0 NOT NULL,   -- Optimistic locking (checked by hand in SQL)
+    status            VARCHAR2(20)  DEFAULT 'active' NOT NULL,
+    created_at        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    updated_at        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    deleted_at        TIMESTAMP WITH TIME ZONE,           -- Soft delete only
+
+    CONSTRAINT chk_la_type      CHECK (account_type IN ('asset','liability','equity','income','expense')),
+    CONSTRAINT chk_la_status    CHECK (status IN ('active','frozen','closed')),
+    CONSTRAINT chk_la_overdraft CHECK (overdraft_enabled IN (0, 1)),
+    CONSTRAINT chk_la_available CHECK (available_balance >= -overdraft_limit),
+    -- Balance invariant: a plain row-level CHECK — no trigger needed
+    CONSTRAINT chk_la_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
 );
 
-CREATE INDEX idx_ledger_accounts_account_id ON ledger_accounts(account_id);
 CREATE INDEX idx_ledger_accounts_status ON ledger_accounts(status);
 
 -- Journal entries (immutable audit trail)
 CREATE TABLE journal_entries (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    idempotency_key VARCHAR(255) UNIQUE NOT NULL,
-    transaction_id UUID,  -- Reference to Transaction Service
-    entry_type VARCHAR(50) NOT NULL,
+    id              RAW(16)        DEFAULT SYS_GUID() PRIMARY KEY,
+    idempotency_key VARCHAR2(255)  NOT NULL CONSTRAINT uq_je_idempotency UNIQUE,
+    transaction_id  RAW(16),       -- Reference to Transaction Service
+    entry_type      VARCHAR2(50)   NOT NULL,
     -- transfer, deposit, withdrawal, fee, interest, reversal, hold, release
-    description TEXT,
-    metadata JSONB DEFAULT '{}',
-    status VARCHAR(20) NOT NULL DEFAULT 'completed',
+    description     VARCHAR2(4000),
+    metadata        JSON,          -- native JSON type (23ai); use CLOB + IS JSON on older versions
+    status          VARCHAR2(20)   DEFAULT 'completed' NOT NULL,
     -- pending, completed, reversed
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    created_by VARCHAR(255)
+    reversal_of     RAW(16)        REFERENCES journal_entries(id),
+    created_at      TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    created_by      VARCHAR2(255),
+
+    CONSTRAINT chk_je_status CHECK (status IN ('pending','completed','reversed'))
 );
 
+-- No separate index on idempotency_key: the UNIQUE constraint already created one.
 CREATE INDEX idx_journal_entries_transaction ON journal_entries(transaction_id);
-CREATE INDEX idx_journal_entries_idempotency ON journal_entries(idempotency_key);
-CREATE INDEX idx_journal_entries_created ON journal_entries(created_at);
-CREATE INDEX idx_journal_entries_type ON journal_entries(entry_type);
+CREATE INDEX idx_journal_entries_created     ON journal_entries(created_at);
+CREATE INDEX idx_journal_entries_type        ON journal_entries(entry_type);
 
 -- Journal lines (double-entry: debits and credits)
 CREATE TABLE journal_lines (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    journal_entry_id UUID NOT NULL REFERENCES journal_entries(id),
-    ledger_account_id UUID NOT NULL REFERENCES ledger_accounts(id),
-    entry_type VARCHAR(10) NOT NULL, -- 'debit' or 'credit'
-    amount DECIMAL(19, 4) NOT NULL,
-    currency VARCHAR(3) NOT NULL,
-    balance_after DECIMAL(19, 4) NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    
-    CONSTRAINT positive_amount CHECK (amount > 0),
-    CONSTRAINT valid_entry_type CHECK (entry_type IN ('debit', 'credit'))
+    id                RAW(16)       DEFAULT SYS_GUID() PRIMARY KEY,
+    journal_entry_id  RAW(16)       NOT NULL REFERENCES journal_entries(id),
+    ledger_account_id RAW(16)       NOT NULL REFERENCES ledger_accounts(id),
+    entry_type        VARCHAR2(10)  NOT NULL, -- 'debit' or 'credit'
+    amount            NUMBER(19,4)  NOT NULL,
+    currency          VARCHAR2(3)   NOT NULL,
+    balance_after     NUMBER(19,4)  NOT NULL,
+    created_at        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+
+    CONSTRAINT chk_jl_amount CHECK (amount > 0),
+    CONSTRAINT chk_jl_type   CHECK (entry_type IN ('debit', 'credit'))
 );
 
-CREATE INDEX idx_journal_lines_entry ON journal_lines(journal_entry_id);
-CREATE INDEX idx_journal_lines_account ON journal_lines(ledger_account_id);
-CREATE INDEX idx_journal_lines_created ON journal_lines(created_at);
+-- Oracle does NOT index foreign keys automatically. Unindexed FKs cause
+-- table-level locks on the child when the parent is updated/deleted.
+CREATE INDEX idx_journal_lines_entry   ON journal_lines(journal_entry_id);
+CREATE INDEX idx_journal_lines_account ON journal_lines(ledger_account_id, created_at);
 
 -- Balance holds (pending transactions, card authorizations)
 CREATE TABLE balance_holds (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    ledger_account_id UUID NOT NULL REFERENCES ledger_accounts(id),
-    hold_type VARCHAR(50) NOT NULL,
+    id                RAW(16)       DEFAULT SYS_GUID() PRIMARY KEY,
+    ledger_account_id RAW(16)       NOT NULL REFERENCES ledger_accounts(id),
+    hold_type         VARCHAR2(50)  NOT NULL,
     -- card_authorization, pending_transfer, regulatory_hold
-    amount DECIMAL(19, 4) NOT NULL,
-    currency VARCHAR(3) NOT NULL,
-    reference_id VARCHAR(255),  -- External reference
-    expires_at TIMESTAMP WITH TIME ZONE,
-    released_at TIMESTAMP WITH TIME ZONE,
-    status VARCHAR(20) NOT NULL DEFAULT 'active',
+    amount            NUMBER(19,4)  NOT NULL,
+    currency          VARCHAR2(3)   NOT NULL,
+    reference_id      VARCHAR2(255),  -- External reference
+    expires_at        TIMESTAMP WITH TIME ZONE,
+    released_at       TIMESTAMP WITH TIME ZONE,
+    status            VARCHAR2(20)  DEFAULT 'active' NOT NULL,
     -- active, released, expired, captured
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    
-    CONSTRAINT positive_hold CHECK (amount > 0)
+    version           NUMBER(19)    DEFAULT 0 NOT NULL,
+    created_at        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+
+    CONSTRAINT chk_bh_amount CHECK (amount > 0),
+    CONSTRAINT chk_bh_status CHECK (status IN ('active','released','expired','captured'))
 );
 
 CREATE INDEX idx_holds_account ON balance_holds(ledger_account_id);
-CREATE INDEX idx_holds_status ON balance_holds(status);
-CREATE INDEX idx_holds_expires ON balance_holds(expires_at) WHERE status = 'active';
+-- Oracle has no partial indexes. A function-based index that is NULL for
+-- non-active rows gives the same effect: only active holds are indexed.
+CREATE INDEX idx_holds_active_expiry ON balance_holds(
+    CASE WHEN status = 'active' THEN expires_at END
+);
 
 -- Daily balance snapshots (for statements and reconciliation)
 CREATE TABLE daily_balances (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    ledger_account_id UUID NOT NULL REFERENCES ledger_accounts(id),
-    balance_date DATE NOT NULL,
-    opening_balance DECIMAL(19, 4) NOT NULL,
-    closing_balance DECIMAL(19, 4) NOT NULL,
-    total_debits DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    total_credits DECIMAL(19, 4) NOT NULL DEFAULT 0,
-    transaction_count INT NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    
-    UNIQUE(ledger_account_id, balance_date)
-);
+    id                RAW(16)      DEFAULT SYS_GUID() PRIMARY KEY,
+    ledger_account_id RAW(16)      NOT NULL REFERENCES ledger_accounts(id),
+    balance_date      DATE         NOT NULL,
+    opening_balance   NUMBER(19,4) NOT NULL,
+    closing_balance   NUMBER(19,4) NOT NULL,
+    total_debits      NUMBER(19,4) DEFAULT 0 NOT NULL,
+    total_credits     NUMBER(19,4) DEFAULT 0 NOT NULL,
+    transaction_count NUMBER(10)   DEFAULT 0 NOT NULL,
+    created_at        TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
 
-CREATE INDEX idx_daily_balances_account_date ON daily_balances(ledger_account_id, balance_date);
+    CONSTRAINT uq_daily_balance UNIQUE (ledger_account_id, balance_date)
+);
 
 -- Idempotency keys storage
 CREATE TABLE idempotency_keys (
-    key VARCHAR(255) PRIMARY KEY,
-    response JSONB NOT NULL,
-    status_code INT NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+    idem_key    VARCHAR2(255) PRIMARY KEY,   -- "key" is a reserved word in some contexts; avoid it
+    response    JSON          NOT NULL,
+    status_code NUMBER(3)     NOT NULL,
+    created_at  TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    expires_at  TIMESTAMP WITH TIME ZONE NOT NULL
 );
 
 CREATE INDEX idx_idempotency_expires ON idempotency_keys(expires_at);
 
--- Function to update updated_at timestamp
-CREATE OR REPLACE FUNCTION update_updated_at()
-RETURNS TRIGGER AS $$
-BEGIN
-    NEW.updated_at = NOW();
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
+-- Outbox (events are written in the same transaction as the ledger change)
+CREATE TABLE ledger_outbox (
+    id           RAW(16)       DEFAULT SYS_GUID() PRIMARY KEY,
+    aggregate_id RAW(16)       NOT NULL,
+    event_type   VARCHAR2(100) NOT NULL,
+    payload      JSON          NOT NULL,
+    status       VARCHAR2(20)  DEFAULT 'pending' NOT NULL,
+    created_at   TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    published_at TIMESTAMP WITH TIME ZONE
+);
 
-CREATE TRIGGER ledger_accounts_updated
+CREATE INDEX idx_ledger_outbox_pending ON ledger_outbox(CASE WHEN status = 'pending' THEN created_at END);
+
+-- Keep updated_at current (PL/SQL trigger — compare with the PL/pgSQL version in other services)
+CREATE OR REPLACE TRIGGER trg_ledger_accounts_updated
     BEFORE UPDATE ON ledger_accounts
     FOR EACH ROW
-    EXECUTE FUNCTION update_updated_at();
-
--- Enforce: available = total - hold - pending (no rounding tolerance > 0.00005)
-CREATE OR REPLACE FUNCTION check_balance_invariant()
-RETURNS TRIGGER AS $$
 BEGIN
-    IF ABS((NEW.total_balance - NEW.hold_balance - NEW.pending_balance) - NEW.available_balance) > 0.00005 THEN
-        RAISE EXCEPTION
-            'Balance invariant violated on account %: available(%) != total(%) - hold(%) - pending(%)',
-            NEW.account_id, NEW.available_balance, NEW.total_balance,
-            NEW.hold_balance, NEW.pending_balance;
-    END IF;
-    RETURN NEW;
+    :NEW.updated_at := SYSTIMESTAMP;
 END;
-$$ LANGUAGE plpgsql;
+/
 
-CREATE TRIGGER enforce_balance_invariant
-    BEFORE INSERT OR UPDATE ON ledger_accounts
-    FOR EACH ROW
-    EXECUTE FUNCTION check_balance_invariant();
+-- Journal rows are immutable, even for the schema owner
+CREATE OR REPLACE TRIGGER trg_journal_lines_immutable
+    BEFORE UPDATE OR DELETE ON journal_lines
+BEGIN
+    RAISE_APPLICATION_ERROR(-20001, 'journal_lines is append-only');
+END;
+/
 ```
+
+> **Flyway + PL/SQL**: a trigger body contains `;`, so Flyway needs the `/` terminator on its own line (as above) to know where the block ends.
+
+### Grants (run once, as `LEDGER`)
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON ledger_accounts  TO ledger_app;
+GRANT SELECT, INSERT         ON journal_entries  TO ledger_app;  -- status changes go through a reversal entry
+GRANT SELECT, INSERT         ON journal_lines    TO ledger_app;  -- never UPDATE/DELETE
+GRANT SELECT, INSERT, UPDATE ON balance_holds    TO ledger_app;
+GRANT SELECT, INSERT, UPDATE ON daily_balances   TO ledger_app;
+GRANT SELECT, INSERT, DELETE ON idempotency_keys TO ledger_app;  -- DELETE only for expired keys
+GRANT SELECT, INSERT, UPDATE ON ledger_outbox    TO ledger_app;
+```
+
+> `journal_entries.status` must change to `reversed` when an entry is reversed. Either grant `UPDATE (status)` as a **column-level** grant, or derive "reversed" from the existence of a row with `reversal_of = id`. Decide and record it.
+
+### Enforcing "every journal entry balances" in Oracle
+
+A row-level trigger on `journal_lines` that sums `journal_lines` fails with `ORA-04091: table is mutating`. Options, from simplest to strongest:
+
+1. **Insert all lines of an entry in a single `INSERT ALL` statement** and validate with a **compound trigger** (collect entry ids in `AFTER EACH ROW`, sum them in `AFTER STATEMENT`). Works because the entry is complete within one statement.
+2. **`ON COMMIT` fast-refresh materialized view** of `SUM(debit) - SUM(credit)` per entry with `CHECK (imbalance = 0)`. The check runs at commit time — the true deferred constraint. Heavier; a good research exercise.
+3. **Application check + nightly reconciliation** (always do this as well — see Reconciliation Service).
+
+Pick one of 1 or 2, implement it on Day 8, and keep 3 regardless.
 
 ---
 
@@ -765,11 +817,11 @@ ledger-service/
 │   │   │   └── com/yourbank/ledger/
 │   │   │       ├── LedgerServiceApplication.java
 │   │   │       ├── config/
-│   │   │       │   ├── JpaConfig.java
+│   │   │       │   ├── JdbcConfig.java           # NamedParameterJdbcTemplate, tx manager tuning
 │   │   │       │   ├── KafkaConfig.java
 │   │   │       │   └── RedisConfig.java
-│   │   │       ├── domain/
-│   │   │       │   ├── entity/
+│   │   │       ├── domain/                       # plain Java — no persistence annotations
+│   │   │       │   ├── model/
 │   │   │       │   │   ├── LedgerAccount.java
 │   │   │       │   │   ├── JournalEntry.java
 │   │   │       │   │   ├── JournalLine.java
@@ -779,11 +831,14 @@ ledger-service/
 │   │   │       │   └── enums/
 │   │   │       │       ├── EntryType.java
 │   │   │       │       └── HoldStatus.java
-│   │   │       ├── repository/
+│   │   │       ├── repository/                   # hand-written SQL, one class per table
+│   │   │       │   ├── UuidBytes.java            # UUID <-> RAW(16)
 │   │   │       │   ├── LedgerAccountRepository.java
 │   │   │       │   ├── JournalEntryRepository.java
 │   │   │       │   ├── JournalLineRepository.java
-│   │   │       │   └── BalanceHoldRepository.java
+│   │   │       │   ├── BalanceHoldRepository.java
+│   │   │       │   └── rawjdbc/
+│   │   │       │       └── RawJdbcLedgerAccountDao.java   # Day 26 learning step, kept for reference
 │   │   │       ├── service/
 │   │   │       │   ├── LedgerService.java
 │   │   │       │   ├── HoldService.java
@@ -802,23 +857,155 @@ ledger-service/
 │   │   │       └── exception/
 │   │   │           ├── InsufficientFundsException.java
 │   │   │           ├── UnbalancedEntryException.java
+│   │   │           ├── ConcurrentModificationException.java
 │   │   │           └── GlobalExceptionHandler.java
 │   │   ├── proto/
 │   │   │   └── ledger/v1/ledger.proto
 │   │   └── resources/
 │   │       ├── application.yml
-│   │       └── db/migration/
-│   │           ├── V1__create_ledger_accounts.sql
-│   │           ├── V2__create_journal_entries.sql
-│   │           └── V3__create_balance_holds.sql
+│   │       └── db/
+│   │           ├── migration/                    # Oracle SQL — schema
+│   │           │   ├── V001__create_ledger_accounts.sql
+│   │           │   ├── V002__create_journal_entries.sql
+│   │           │   ├── V003__create_journal_lines.sql
+│   │           │   └── V004__create_balance_holds.sql
+│   │           └── grants/                       # skipped in tests (LEDGER_APP doesn't exist there)
+│   │               └── V100__grants_to_ledger_app.sql
 │   └── test/
 │       └── java/com/yourbank/ledger/
 │           ├── service/LedgerServiceTest.java
-│           └── integration/LedgerIntegrationTest.java
+│           └── integration/LedgerRepositoryIT.java   # Testcontainers oracle-free
 ├── pom.xml
 ├── Dockerfile
 └── README.md
 ```
+
+### Dependencies (pom.xml excerpt)
+
+```xml
+<dependencies>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <!-- DataSource + HikariCP + JdbcTemplate + DataSourceTransactionManager. NOT data-jpa. -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>com.oracle.database.jdbc</groupId>
+        <artifactId>ojdbc11</artifactId>
+        <scope>runtime</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.flywaydb</groupId>
+        <artifactId>flyway-core</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.flywaydb</groupId>
+        <artifactId>flyway-database-oracle</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+    <dependency>
+        <groupId>org.springframework.kafka</groupId>
+        <artifactId>spring-kafka</artifactId>
+    </dependency>
+
+    <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>oracle-free</artifactId>
+        <scope>test</scope>
+    </dependency>
+    <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>junit-jupiter</artifactId>
+        <scope>test</scope>
+    </dependency>
+</dependencies>
+```
+
+### application.yml
+
+```yaml
+spring:
+  application:
+    name: ledger-service
+  datasource:
+    url: jdbc:oracle:thin:@//${DB_HOST:localhost}:${DB_PORT:1521}/FREEPDB1
+    username: ${DB_USERNAME:ledger_app}      # runtime user: limited grants
+    password: ${DB_PASSWORD}                  # from Vault / env — never committed
+    hikari:
+      maximum-pool-size: 10
+      auto-commit: false                      # Spring manages commits; know why this matters
+      data-source-properties:
+        oracle.jdbc.implicitStatementCacheSize: 50
+        defaultRowPrefetch: 100
+  flyway:
+    enabled: true
+    user: ${FLYWAY_USER:ledger}               # schema owner runs DDL
+    password: ${FLYWAY_PASSWORD}
+    schemas: LEDGER
+    locations: classpath:db/migration,classpath:db/grants
+
+logging:
+  level:
+    org.springframework.jdbc.core.JdbcTemplate: DEBUG                 # logs every SQL statement
+    org.springframework.jdbc.core.StatementCreatorUtils: TRACE        # logs bound parameters
+    org.springframework.jdbc.datasource.DataSourceTransactionManager: DEBUG  # logs begin/commit/rollback
+
+server:
+  port: 8003
+```
+
+> The app connects as `LEDGER_APP` but the tables live in schema `LEDGER`. Either qualify table names (`ledger.journal_lines`), create synonyms, or run `ALTER SESSION SET CURRENT_SCHEMA = LEDGER` via Hikari's `connection-init-sql`. Pick one and know why.
+
+### Step 0 — Raw JDBC (Day 26 learning step)
+
+Write this once before touching `JdbcTemplate`. Everything Spring does later is a refactoring of this.
+
+```java
+// repository/rawjdbc/RawJdbcLedgerAccountDao.java
+public class RawJdbcLedgerAccountDao {
+
+    private final DataSource dataSource;
+
+    public RawJdbcLedgerAccountDao(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    public UUID createLedgerAccount(UUID accountId, String currency) throws SQLException {
+        UUID id = UUID.randomUUID();
+        String sql = """
+            INSERT INTO ledger_accounts (id, account_id, currency)
+            VALUES (?, ?, ?)
+            """;
+
+        try (Connection con = dataSource.getConnection()) {         // borrowed from the pool
+            con.setAutoCommit(false);                                // begin transaction
+            try (PreparedStatement ps = con.prepareStatement(sql)) { // precompiled, injection-safe
+                ps.setBytes(1, UuidBytes.toBytes(id));
+                ps.setBytes(2, UuidBytes.toBytes(accountId));
+                ps.setString(3, currency);
+                ps.executeUpdate();
+                con.commit();
+                return id;
+            } catch (SQLException e) {
+                con.rollback();                                      // undo everything since setAutoCommit(false)
+                if (e.getErrorCode() == 1) {                         // ORA-00001: unique constraint violated
+                    throw new DuplicateLedgerAccountException(accountId, e);
+                }
+                throw e;
+            }
+        }                                                            // close() returns the connection to the pool
+    }
+}
+```
+
+What `JdbcTemplate` + `@Transactional` will take over: getting/closing the connection, `setAutoCommit`, commit/rollback, closing statements, and translating `SQLException` + vendor codes into `DataAccessException` subclasses (`DuplicateKeyException` for `ORA-00001`).
 
 ### Money Value Object (BigDecimal — Never Use Double/Float for Money)
 
@@ -900,67 +1087,63 @@ public final class Money {
 }
 ```
 
-### LedgerAccount Entity
+### LedgerAccount (plain domain object)
+
+No `@Entity`, no `@Column`, no `@Version` — persistence is the repository's job, done in SQL.
 
 ```java
-// domain/entity/LedgerAccount.java
-package com.yourbank.ledger.domain.entity;
+// domain/model/LedgerAccount.java
+package com.yourbank.ledger.domain.model;
 
-import jakarta.persistence.*;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-@Entity
-@Table(name = "ledger_accounts")
 public class LedgerAccount {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-    @Column(name = "account_id", unique = true, nullable = false)
     private UUID accountId;
-
-    @Column(nullable = false, length = 3)
+    private String accountType;          // asset, liability, ...
     private String currency;
-
-    @Column(name = "available_balance", nullable = false,
-            precision = 19, scale = 4)
     private BigDecimal availableBalance = BigDecimal.ZERO;
-
-    @Column(name = "pending_balance", nullable = false,
-            precision = 19, scale = 4)
     private BigDecimal pendingBalance = BigDecimal.ZERO;
-
-    @Column(name = "hold_balance", nullable = false,
-            precision = 19, scale = 4)
     private BigDecimal holdBalance = BigDecimal.ZERO;
-
-    @Column(name = "total_balance", nullable = false,
-            precision = 19, scale = 4)
     private BigDecimal totalBalance = BigDecimal.ZERO;
+    private boolean overdraftEnabled;
+    private BigDecimal overdraftLimit = BigDecimal.ZERO;
 
-    // Kept for last-resort conflict detection only.
-    // Primary concurrency control is PESSIMISTIC_WRITE in LedgerAccountRepository.
-    // If an OptimisticLockException surfaces here it means a non-locked code path
-    // touched this row — treat it as a bug, not a retryable condition.
-    @Version
-    private Long version;
+    // Read from the row; the repository's UPDATE uses it in "WHERE version = ?".
+    // Primary concurrency control is SELECT ... FOR UPDATE in LedgerAccountRepository.
+    // If the version check ever fails, a non-locked code path touched this row — treat it as a bug.
+    private long version;
 
-    @Column(nullable = false)
     private String status = "active";
-
-    @Column(name = "created_at")
-    private Instant createdAt = Instant.now();
-
-    @Column(name = "updated_at")
-    private Instant updatedAt = Instant.now();
-
-    @PreUpdate
-    void onUpdate() { this.updatedAt = Instant.now(); }
+    private Instant createdAt;
+    private Instant updatedAt;
 
     // getters and setters omitted for brevity
+}
+```
+
+### UUID ↔ RAW(16)
+
+```java
+// repository/UuidBytes.java
+public final class UuidBytes {
+
+    private UuidBytes() {}
+
+    public static byte[] toBytes(UUID uuid) {
+        return ByteBuffer.allocate(16)
+            .putLong(uuid.getMostSignificantBits())
+            .putLong(uuid.getLeastSignificantBits())
+            .array();
+    }
+
+    public static UUID fromBytes(byte[] bytes) {
+        ByteBuffer bb = ByteBuffer.wrap(bytes);
+        return new UUID(bb.getLong(), bb.getLong());
+    }
 }
 ```
 
@@ -970,7 +1153,7 @@ public class LedgerAccount {
 // service/LedgerService.java
 package com.yourbank.ledger.service;
 
-import com.yourbank.ledger.domain.entity.*;
+import com.yourbank.ledger.domain.model.*;
 import com.yourbank.ledger.domain.enums.EntryType;
 import com.yourbank.ledger.domain.vo.Money;
 import com.yourbank.ledger.dto.request.*;
@@ -980,14 +1163,17 @@ import com.yourbank.ledger.kafka.LedgerEventProducer;
 import com.yourbank.ledger.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -1001,18 +1187,22 @@ public class LedgerService {
 
     /**
      * Creates a balanced journal entry atomically.
-     * Uses SERIALIZABLE isolation to prevent phantom reads during multi-account updates.
+     * Concurrency: READ COMMITTED + SELECT ... FOR UPDATE on every touched account, locked in
+     * account_id order (no deadlocks). SERIALIZABLE is deliberately not used — on Oracle it
+     * fails with ORA-08177 under contention.
      * The idempotency check is wrapped in a try/catch to handle the race where two
-     * concurrent requests both see "key not found" and race to insert.
+     * concurrent requests both see "key not found" and race to insert. The re-read after
+     * the duplicate works on Oracle because only the failed INSERT is rolled back
+     * (statement-level atomicity); on PostgreSQL the whole transaction would be aborted.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public JournalEntryResult createJournalEntry(CreateJournalEntryRequest request) {
         return journalEntryRepository.findByIdempotencyKey(request.getIdempotencyKey())
             .map(JournalEntryResult::from)
             .orElseGet(() -> {
                 try {
                     return doCreateJournalEntry(request);
-                } catch (DataIntegrityViolationException e) {
+                } catch (DuplicateKeyException e) {   // ORA-00001 on uq_je_idempotency
                     // Another concurrent request inserted the same idempotency key.
                     // Re-fetch and return the stored result rather than propagating the error.
                     return journalEntryRepository.findByIdempotencyKey(request.getIdempotencyKey())
@@ -1026,18 +1216,23 @@ public class LedgerService {
         validateBalanced(request.getLines());
 
         JournalEntry entry = new JournalEntry();
+        entry.setId(UUID.randomUUID());
         entry.setIdempotencyKey(request.getIdempotencyKey());
         entry.setEntryType(request.getEntryType());
         entry.setDescription(request.getDescription());
         entry.setTransactionId(request.getTransactionId());
         entry.setStatus("completed");
-        journalEntryRepository.save(entry);
+        journalEntryRepository.insert(entry);   // first statement: a duplicate key fails here, before any lock
 
+        // Lock every touched account up front, in account_id order (deadlock-free).
+        List<UUID> accountIds = request.getLines().stream()
+            .map(JournalLineInput::getAccountId).distinct().toList();
+        Map<UUID, LedgerAccount> locked = accountRepository.findAllByAccountIdForUpdate(accountIds)
+            .stream().collect(Collectors.toMap(LedgerAccount::getAccountId, a -> a));
+
+        List<JournalLine> lines = new ArrayList<>();
         for (JournalLineInput line : request.getLines()) {
-            // PESSIMISTIC_WRITE: blocks any concurrent writer for this account row
-            // until our transaction commits. Ensures balance reads are stable.
-            LedgerAccount account = accountRepository
-                .findByAccountIdWithLock(line.getAccountId())
+            LedgerAccount account = Optional.ofNullable(locked.get(line.getAccountId()))
                 .orElseThrow(() -> new AccountNotFoundException(line.getAccountId()));
 
             Money lineAmount = Money.of(line.getAmount(), line.getCurrency());
@@ -1056,18 +1251,20 @@ public class LedgerService {
                 account.setTotalBalance(account.getTotalBalance().add(lineAmount.getAmount()));
             }
 
-            accountRepository.save(account);
+            accountRepository.updateBalances(account);   // UPDATE ... WHERE version = ?
 
             JournalLine journalLine = new JournalLine();
-            journalLine.setJournalEntry(entry);
-            journalLine.setLedgerAccount(account);
+            journalLine.setId(UUID.randomUUID());
+            journalLine.setJournalEntryId(entry.getId());
+            journalLine.setLedgerAccountId(account.getId());
             journalLine.setEntryType(line.getType());
             journalLine.setAmount(lineAmount.getAmount());
             journalLine.setCurrency(lineAmount.getCurrency());
             // Snapshot the available balance at the moment this line was written
             journalLine.setBalanceAfter(account.getAvailableBalance());
-            journalLineRepository.save(journalLine);
+            lines.add(journalLine);
         }
+        journalLineRepository.insertAll(lines);   // one JDBC batch
 
         log.info("Journal entry created: {} idempotencyKey={}", entry.getId(), request.getIdempotencyKey());
         eventProducer.publishJournalCreated(entry);
@@ -1079,9 +1276,9 @@ public class LedgerService {
      * Reduces available immediately; total stays unchanged until the debit journal entry runs.
      * Formula after reserve: available = total - hold - pending (pending increases).
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public void reservePending(UUID accountId, BigDecimal amount, String currency) {
-        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+        LedgerAccount account = accountRepository.findByAccountIdForUpdate(accountId)
             .orElseThrow(() -> new AccountNotFoundException(accountId));
 
         Money available = Money.of(account.getAvailableBalance(), account.getCurrency());
@@ -1092,7 +1289,7 @@ public class LedgerService {
 
         account.setAvailableBalance(account.getAvailableBalance().subtract(amount));
         account.setPendingBalance(account.getPendingBalance().add(amount));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
         log.info("Reserved pending {} {} on account {}", amount, currency, accountId);
     }
 
@@ -1100,14 +1297,14 @@ public class LedgerService {
      * Release a pending reservation without debiting — called on transfer failure/cancel.
      * Restores available; total was never touched.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public void releasePending(UUID accountId, BigDecimal amount, String currency) {
-        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+        LedgerAccount account = accountRepository.findByAccountIdForUpdate(accountId)
             .orElseThrow(() -> new AccountNotFoundException(accountId));
 
         account.setAvailableBalance(account.getAvailableBalance().add(amount));
         account.setPendingBalance(account.getPendingBalance().subtract(amount));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
         log.info("Released pending {} {} on account {}", amount, currency, accountId);
     }
 
@@ -1116,21 +1313,21 @@ public class LedgerService {
      * Called after the actual debit journal entry has been created.
      * Available was already reduced at reserve time, so it stays unchanged here.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public void settlePending(UUID accountId, BigDecimal amount, String currency) {
-        LedgerAccount account = accountRepository.findByAccountIdWithLock(accountId)
+        LedgerAccount account = accountRepository.findByAccountIdForUpdate(accountId)
             .orElseThrow(() -> new AccountNotFoundException(accountId));
 
         account.setTotalBalance(account.getTotalBalance().subtract(amount));
         account.setPendingBalance(account.getPendingBalance().subtract(amount));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
         log.info("Settled pending {} {} on account {}", amount, currency, accountId);
     }
 
     /**
      * Convenience method: full internal transfer via paired journal lines.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public JournalEntryResult transfer(TransferRequest request) {
         return createJournalEntry(CreateJournalEntryRequest.builder()
             .idempotencyKey(request.getIdempotencyKey())
@@ -1173,32 +1370,179 @@ public class LedgerService {
 }
 ```
 
-### LedgerAccountRepository (with Pessimistic Lock)
+### LedgerAccountRepository (Spring JDBC, with explicit row lock)
 
 ```java
 // repository/LedgerAccountRepository.java
 package com.yourbank.ledger.repository;
 
-import com.yourbank.ledger.domain.entity.LedgerAccount;
-import jakarta.persistence.LockModeType;
-import org.springframework.data.jpa.repository.*;
+import com.yourbank.ledger.domain.model.LedgerAccount;
+import com.yourbank.ledger.exception.ConcurrentModificationException;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.yourbank.ledger.repository.UuidBytes.fromBytes;
+import static com.yourbank.ledger.repository.UuidBytes.toBytes;
+
 @Repository
-public interface LedgerAccountRepository extends JpaRepository<LedgerAccount, UUID> {
+public class LedgerAccountRepository {
 
-    Optional<LedgerAccount> findByAccountId(UUID accountId);
+    private static final String COLUMNS = """
+        id, account_id, account_type, currency, available_balance, pending_balance,
+        hold_balance, total_balance, overdraft_enabled, overdraft_limit, version,
+        status, created_at, updated_at
+        """;
 
-    // PESSIMISTIC_WRITE locks the row until the transaction commits.
-    // Prevents two concurrent debits from both seeing the same balance.
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT la FROM LedgerAccount la WHERE la.accountId = :accountId")
-    Optional<LedgerAccount> findByAccountIdWithLock(UUID accountId);
+    private static final RowMapper<LedgerAccount> ROW_MAPPER = (rs, rowNum) -> {
+        LedgerAccount a = new LedgerAccount();
+        a.setId(fromBytes(rs.getBytes("id")));
+        a.setAccountId(fromBytes(rs.getBytes("account_id")));
+        a.setAccountType(rs.getString("account_type"));
+        a.setCurrency(rs.getString("currency"));
+        a.setAvailableBalance(rs.getBigDecimal("available_balance"));
+        a.setPendingBalance(rs.getBigDecimal("pending_balance"));
+        a.setHoldBalance(rs.getBigDecimal("hold_balance"));
+        a.setTotalBalance(rs.getBigDecimal("total_balance"));
+        a.setOverdraftEnabled(rs.getInt("overdraft_enabled") == 1);
+        a.setOverdraftLimit(rs.getBigDecimal("overdraft_limit"));
+        a.setVersion(rs.getLong("version"));
+        a.setStatus(rs.getString("status"));
+        a.setCreatedAt(rs.getTimestamp("created_at").toInstant());
+        a.setUpdatedAt(rs.getTimestamp("updated_at").toInstant());
+        return a;
+    };
+
+    private final NamedParameterJdbcTemplate jdbc;
+
+    public LedgerAccountRepository(NamedParameterJdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public void insert(LedgerAccount a) {
+        jdbc.update("""
+            INSERT INTO ledger_accounts (id, account_id, account_type, currency)
+            VALUES (:id, :accountId, :accountType, :currency)
+            """, new MapSqlParameterSource()
+                .addValue("id", toBytes(a.getId()))
+                .addValue("accountId", toBytes(a.getAccountId()))
+                .addValue("accountType", a.getAccountType())
+                .addValue("currency", a.getCurrency()));
+        // ORA-00001 on account_id surfaces as DuplicateKeyException — the caller treats it as idempotent success.
+    }
+
+    public Optional<LedgerAccount> findByAccountId(UUID accountId) {
+        return jdbc.query(
+                "SELECT " + COLUMNS + " FROM ledger_accounts WHERE account_id = :accountId",
+                new MapSqlParameterSource("accountId", toBytes(accountId)), ROW_MAPPER)
+            .stream().findFirst();
+    }
+
+    /**
+     * Row lock held until the surrounding transaction commits or rolls back.
+     * A second transaction calling this for the same account blocks here.
+     * Must be called inside @Transactional — outside it, the lock is released immediately (auto-commit).
+     */
+    public Optional<LedgerAccount> findByAccountIdForUpdate(UUID accountId) {
+        return jdbc.query(
+                "SELECT " + COLUMNS + " FROM ledger_accounts WHERE account_id = :accountId FOR UPDATE WAIT 5",
+                new MapSqlParameterSource("accountId", toBytes(accountId)), ROW_MAPPER)
+            .stream().findFirst();
+    }
+
+    /**
+     * Locks several accounts in a deterministic order (by account_id) so two transfers
+     * in opposite directions cannot deadlock (ORA-00060).
+     */
+    public List<LedgerAccount> findAllByAccountIdForUpdate(List<UUID> accountIds) {
+        List<byte[]> ids = accountIds.stream().sorted().map(UuidBytes::toBytes).toList();
+        return jdbc.query(
+                "SELECT " + COLUMNS + " FROM ledger_accounts WHERE account_id IN (:ids) ORDER BY account_id FOR UPDATE WAIT 5",
+                new MapSqlParameterSource("ids", ids), ROW_MAPPER);
+    }
+
+    /** Optimistic check by hand: 0 rows updated means the row changed since we read it. */
+    public void updateBalances(LedgerAccount a) {
+        int rows = jdbc.update("""
+            UPDATE ledger_accounts
+               SET available_balance = :available,
+                   pending_balance   = :pending,
+                   hold_balance      = :hold,
+                   total_balance     = :total,
+                   version           = version + 1
+             WHERE id = :id
+               AND version = :version
+            """, new MapSqlParameterSource()
+                .addValue("available", a.getAvailableBalance())
+                .addValue("pending", a.getPendingBalance())
+                .addValue("hold", a.getHoldBalance())
+                .addValue("total", a.getTotalBalance())
+                .addValue("id", toBytes(a.getId()))
+                .addValue("version", a.getVersion()));
+        if (rows == 0) {
+            throw new ConcurrentModificationException("ledger_accounts", a.getId());
+        }
+        a.setVersion(a.getVersion() + 1);
+    }
+
+    public List<LedgerAccount> findAll() {
+        return jdbc.query("SELECT " + COLUMNS + " FROM ledger_accounts WHERE deleted_at IS NULL", ROW_MAPPER);
+    }
 }
 ```
+
+> `FOR UPDATE WAIT 5` raises `ORA-30006` after 5 seconds instead of blocking forever. Spring translates it to `CannotAcquireLockException`; map it to a retryable 503.
+
+### JournalEntryRepository / JournalLineRepository (excerpt)
+
+```java
+// repository/JournalLineRepository.java
+@Repository
+public class JournalLineRepository {
+
+    private final NamedParameterJdbcTemplate jdbc;
+
+    public JournalLineRepository(NamedParameterJdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** All lines of one entry in one round trip — JDBC batching. */
+    public void insertAll(List<JournalLine> lines) {
+        SqlParameterSource[] batch = lines.stream()
+            .map(l -> new MapSqlParameterSource()
+                .addValue("id", toBytes(l.getId()))
+                .addValue("entryId", toBytes(l.getJournalEntryId()))
+                .addValue("accountId", toBytes(l.getLedgerAccountId()))
+                .addValue("type", l.getEntryType().dbValue())
+                .addValue("amount", l.getAmount())
+                .addValue("currency", l.getCurrency())
+                .addValue("balanceAfter", l.getBalanceAfter()))
+            .toArray(SqlParameterSource[]::new);
+
+        jdbc.batchUpdate("""
+            INSERT INTO journal_lines
+                (id, journal_entry_id, ledger_account_id, entry_type, amount, currency, balance_after)
+            VALUES (:id, :entryId, :accountId, :type, :amount, :currency, :balanceAfter)
+            """, batch);
+    }
+
+    public BigDecimal computeRunningBalance(UUID ledgerAccountId) {
+        return jdbc.queryForObject("""
+            SELECT NVL(SUM(CASE WHEN entry_type = 'credit' THEN amount ELSE -amount END), 0)
+              FROM journal_lines
+             WHERE ledger_account_id = :id
+            """, new MapSqlParameterSource("id", toBytes(ledgerAccountId)), BigDecimal.class);
+    }
+}
+```
+
+`JournalEntryRepository` follows the same shape: `insert(JournalEntry)` and `findByIdempotencyKey(String)`.
 
 ### HoldService (Spring Boot)
 
@@ -1206,7 +1550,7 @@ public interface LedgerAccountRepository extends JpaRepository<LedgerAccount, UU
 // service/HoldService.java
 package com.yourbank.ledger.service;
 
-import com.yourbank.ledger.domain.entity.*;
+import com.yourbank.ledger.domain.model.*;
 import com.yourbank.ledger.domain.enums.HoldStatus;
 import com.yourbank.ledger.domain.vo.Money;
 import com.yourbank.ledger.dto.request.*;
@@ -1218,7 +1562,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -1241,10 +1584,10 @@ public class HoldService {
      * total_balance is NOT changed — holds reserve funds, they don't debit them.
      * Both ledger_accounts and balance_holds are updated in the same transaction.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public HoldResult placeHold(PlaceHoldRequest request) {
         LedgerAccount account = accountRepository
-            .findByAccountIdWithLock(request.getAccountId())
+            .findByAccountIdForUpdate(request.getAccountId())
             .orElseThrow(() -> new AccountNotFoundException(request.getAccountId()));
 
         Money available = Money.of(account.getAvailableBalance(), account.getCurrency());
@@ -1257,17 +1600,18 @@ public class HoldService {
         // Update denormalized hold_balance and available_balance together
         account.setAvailableBalance(account.getAvailableBalance().subtract(holdAmount.getAmount()));
         account.setHoldBalance(account.getHoldBalance().add(holdAmount.getAmount()));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
 
         BalanceHold hold = new BalanceHold();
-        hold.setLedgerAccount(account);
+        hold.setId(UUID.randomUUID());
+        hold.setLedgerAccountId(account.getId());
         hold.setHoldType(request.getHoldType());
         hold.setAmount(holdAmount.getAmount());
         hold.setCurrency(holdAmount.getCurrency());
         hold.setReferenceId(request.getReferenceId());
         hold.setExpiresAt(request.getExpiresAt());
         hold.setStatus(HoldStatus.ACTIVE);
-        holdRepository.save(hold);
+        holdRepository.insert(hold);
 
         log.info("Hold placed: {} amount={} account={}", hold.getId(), holdAmount, request.getAccountId());
         eventProducer.publishHoldCreated(hold, account);
@@ -1278,9 +1622,10 @@ public class HoldService {
      * Release a hold: restores available_balance and decrements hold_balance.
      * total_balance is NOT changed.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public HoldResult releaseHold(UUID holdId) {
-        BalanceHold hold = holdRepository.findById(holdId)
+        // Lock the hold row too: two concurrent capture/release calls must not both see ACTIVE
+        BalanceHold hold = holdRepository.findByIdForUpdate(holdId)
             .orElseThrow(() -> new HoldNotFoundException(holdId));
 
         if (hold.getStatus() != HoldStatus.ACTIVE) {
@@ -1288,16 +1633,16 @@ public class HoldService {
         }
 
         LedgerAccount account = accountRepository
-            .findByAccountIdWithLock(hold.getLedgerAccount().getAccountId())
-            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccount().getAccountId()));
+            .findByIdForUpdate(hold.getLedgerAccountId())
+            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccountId()));
 
         account.setAvailableBalance(account.getAvailableBalance().add(hold.getAmount()));
         account.setHoldBalance(account.getHoldBalance().subtract(hold.getAmount()));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
 
         hold.setStatus(HoldStatus.RELEASED);
         hold.setReleasedAt(Instant.now());
-        holdRepository.save(hold);
+        holdRepository.updateStatus(hold);
 
         log.info("Hold released: {} account={}", holdId, account.getAccountId());
         eventProducer.publishHoldReleased(hold, account);
@@ -1309,9 +1654,10 @@ public class HoldService {
      * then release any remainder back to available.
      * This is the only path that reduces total_balance for a hold operation.
      */
-    @Transactional(isolation = Isolation.SERIALIZABLE)
+    @Transactional   // READ COMMITTED (Oracle default) + explicit FOR UPDATE row locks
     public CaptureHoldResult captureHold(UUID holdId, BigDecimal captureAmount, String description) {
-        BalanceHold hold = holdRepository.findById(holdId)
+        // Lock the hold row too: two concurrent capture/release calls must not both see ACTIVE
+        BalanceHold hold = holdRepository.findByIdForUpdate(holdId)
             .orElseThrow(() -> new HoldNotFoundException(holdId));
 
         if (hold.getStatus() != HoldStatus.ACTIVE) {
@@ -1326,8 +1672,8 @@ public class HoldService {
         }
 
         LedgerAccount account = accountRepository
-            .findByAccountIdWithLock(hold.getLedgerAccount().getAccountId())
-            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccount().getAccountId()));
+            .findByIdForUpdate(hold.getLedgerAccountId())
+            .orElseThrow(() -> new AccountNotFoundException(hold.getLedgerAccountId()));
 
         BigDecimal remainder = held.getAmount().subtract(captureAmount);
 
@@ -1337,51 +1683,98 @@ public class HoldService {
         account.setHoldBalance(account.getHoldBalance().subtract(held.getAmount()));
         // Release the remainder back to available
         account.setAvailableBalance(account.getAvailableBalance().add(remainder));
-        accountRepository.save(account);
+        accountRepository.updateBalances(account);
 
         hold.setStatus(HoldStatus.CAPTURED);
         hold.setReleasedAt(Instant.now());
-        holdRepository.save(hold);
+        holdRepository.updateStatus(hold);
 
         log.info("Hold captured: {} captureAmount={} released={}", holdId, captureAmount, remainder);
         eventProducer.publishHoldCaptured(hold, account, captureAmount, remainder);
         return CaptureHoldResult.from(hold, account, captureAmount, remainder);
     }
 
+}
+```
+
+### HoldExpiryJob (separate bean — on purpose)
+
+```java
+// service/HoldExpiryJob.java
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class HoldExpiryJob {
+
+    private final BalanceHoldRepository holdRepository;
+    private final HoldService holdService;   // a different bean => calls go through the @Transactional proxy
+
     /**
-     * Scheduled: expire holds past their expiry time.
-     * Runs every 5 minutes. Each expiry goes through releaseHold() to keep
-     * hold_balance and balance_holds in sync within a single transaction.
+     * Runs every 5 minutes. Each expiry is its own transaction via HoldService.releaseHold(),
+     * so one bad hold cannot roll back the others.
+     *
+     * Why not a method inside HoldService? `this.releaseHold()` bypasses Spring's proxy,
+     * so @Transactional is silently ignored. With `auto-commit: false` on the pool, the
+     * UPDATEs would never be committed and Hikari would roll them back on connection return.
      */
     @Scheduled(fixedDelay = 300_000)
     public void expireStaleHolds() {
-        List<BalanceHold> expired = holdRepository.findExpiredActiveHolds(Instant.now());
+        List<UUID> expired = holdRepository.findExpiredActiveHoldIds(Instant.now());
         log.info("Expiring {} stale holds", expired.size());
-        for (BalanceHold hold : expired) {
+        for (UUID holdId : expired) {
             try {
-                releaseHold(hold.getId());
-                log.info("Expired hold: {}", hold.getId());
+                holdService.releaseHold(holdId);
+                log.info("Expired hold: {}", holdId);
             } catch (Exception e) {
-                log.error("Failed to expire hold {}: {}", hold.getId(), e.getMessage(), e);
+                log.error("Failed to expire hold {}: {}", holdId, e.getMessage(), e);
             }
         }
     }
 }
 ```
 
-Add to `BalanceHoldRepository`:
+### BalanceHoldRepository (Spring JDBC, excerpt)
 
 ```java
 // repository/BalanceHoldRepository.java
 @Repository
-public interface BalanceHoldRepository extends JpaRepository<BalanceHold, UUID> {
+public class BalanceHoldRepository {
 
-    List<BalanceHold> findByLedgerAccountAndStatus(LedgerAccount account, HoldStatus status);
+    private final NamedParameterJdbcTemplate jdbc;
 
-    @Query("SELECT h FROM BalanceHold h WHERE h.status = 'ACTIVE' AND h.expiresAt <= :now")
-    List<BalanceHold> findExpiredActiveHolds(@Param("now") Instant now);
+    public BalanceHoldRepository(NamedParameterJdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Optional<BalanceHold> findByIdForUpdate(UUID holdId) {
+        return jdbc.query("SELECT * FROM balance_holds WHERE id = :id FOR UPDATE WAIT 5",
+                new MapSqlParameterSource("id", toBytes(holdId)), ROW_MAPPER)
+            .stream().findFirst();
+    }
+
+    /** The CASE expression matches the function-based index idx_holds_active_expiry exactly. */
+    public List<UUID> findExpiredActiveHoldIds(Instant now) {
+        return jdbc.query("""
+            SELECT id FROM balance_holds
+             WHERE CASE WHEN status = 'active' THEN expires_at END <= :now
+             FETCH FIRST 500 ROWS ONLY
+            """, new MapSqlParameterSource("now", Timestamp.from(now)),
+            (rs, i) -> fromBytes(rs.getBytes("id")));
+    }
+
+    public BigDecimal sumActiveHolds(UUID ledgerAccountId) {
+        return jdbc.queryForObject("""
+            SELECT NVL(SUM(amount), 0) FROM balance_holds
+             WHERE ledger_account_id = :id AND status = 'active'
+            """, new MapSqlParameterSource("id", toBytes(ledgerAccountId)), BigDecimal.class);
+    }
+
+    // insert(BalanceHold) and updateStatus(BalanceHold) — UPDATE ... SET status, released_at,
+    // version = version + 1 WHERE id = :id AND version = :version — follow the LedgerAccountRepository pattern.
 }
 ```
+
+Add to `LedgerAccountRepository`: `findByIdForUpdate(UUID id)` — same as `findByAccountIdForUpdate` but `WHERE id = :id`.
 
 ### Idempotency Filter (Spring Boot)
 
@@ -1499,7 +1892,7 @@ public class ReconciliationService {
     @Transactional(readOnly = true)
     public void reconcileAllAccounts() {
         log.info("Starting nightly reconciliation");
-        List<LedgerAccount> accounts = accountRepository.findAll();
+        List<LedgerAccount> accounts = accountRepository.findAll();   // fine for a learning dataset; see Day 33 exercise
         int discrepancies = 0;
 
         for (LedgerAccount account : accounts) {
@@ -1521,9 +1914,7 @@ public class ReconciliationService {
             .computeRunningBalance(account.getId());
 
         // Recompute active hold total from balance_holds (not the denormalized column)
-        BigDecimal computedHold = holdRepository
-            .sumActiveHolds(account.getId())
-            .orElse(BigDecimal.ZERO);
+        BigDecimal computedHold = holdRepository.sumActiveHolds(account.getId());
 
         // Pending is transient; warn if non-zero holds are present with no hold rows
         BigDecimal storedTotal = account.getTotalBalance();
@@ -1557,23 +1948,9 @@ public class ReconciliationService {
 }
 ```
 
-Add to `JournalLineRepository`:
-```java
-@Query(value = """
-    SELECT COALESCE(
-        SUM(CASE WHEN entry_type = 'credit' THEN amount ELSE -amount END), 0
-    )
-    FROM journal_lines
-    WHERE ledger_account_id = :accountId
-    """, nativeQuery = true)
-BigDecimal computeRunningBalance(@Param("accountId") UUID accountId);
-```
+Uses `JournalLineRepository.computeRunningBalance(...)` and `BalanceHoldRepository.sumActiveHolds(...)` shown above.
 
-Add to `BalanceHoldRepository`:
-```java
-@Query("SELECT SUM(h.amount) FROM BalanceHold h WHERE h.ledgerAccount.id = :accountId AND h.status = 'ACTIVE'")
-Optional<BigDecimal> sumActiveHolds(@Param("accountId") UUID accountId);
-```
+> **Day 33 exercise**: this per-account loop issues 2 queries per account. Rewrite reconciliation as **one** set-based query (`GROUP BY ledger_account_id` over `journal_lines`, joined to `ledger_accounts`, `WHERE` stored ≠ computed) and compare the timing on 1M lines.
 
 ## Kafka Events
 
@@ -1621,21 +1998,21 @@ Optional<BigDecimal> sumActiveHolds(@Param("accountId") UUID accountId);
 
 ### 1. Race Condition Prevention
 
-Handled by `PESSIMISTIC_WRITE` lock in `LedgerAccountRepository.findByAccountIdWithLock`.
-The DB trigger `enforce_balance_invariant` is a last-resort catch for any code path
-that bypasses the service layer.
+Handled by `SELECT ... FOR UPDATE WAIT 5` in `LedgerAccountRepository.findByAccountIdForUpdate`
+(and `findAllByAccountIdForUpdate`, which locks in `account_id` order to avoid `ORA-00060` deadlocks).
+The `version` check in `updateBalances` and the `chk_la_invariant` CHECK constraint are last-resort
+catches for any code path that bypasses the service layer.
 
-```java
-// If two threads debit the same account concurrently, the second blocks at the DB row lock
-// until the first commits. It then reads the updated balance and proceeds correctly.
-@Lock(LockModeType.PESSIMISTIC_WRITE)
-@Query("SELECT la FROM LedgerAccount la WHERE la.accountId = :accountId")
-Optional<LedgerAccount> findByAccountIdWithLock(UUID accountId);
+```sql
+-- If two transactions debit the same account concurrently, the second blocks on this row lock
+-- until the first commits. It then reads the committed balance and proceeds correctly.
+-- Plain SELECTs from other sessions are NOT blocked — they read the last committed version (undo).
+SELECT ... FROM ledger_accounts WHERE account_id = :accountId FOR UPDATE WAIT 5
 ```
 
 ### 2. Prevent Negative Balances
 
-Three-layer defence: application check → DB constraint → DB trigger invariant.
+Three-layer defence: application check → DB constraint → DB invariant constraint.
 
 ```java
 // Layer 1 — application (LedgerService)
@@ -1646,8 +2023,8 @@ if (!available.isGreaterThanOrEqualTo(lineAmount)) {
 // Layer 2 — database constraint
 // CONSTRAINT positive_available CHECK (available_balance >= 0)
 
-// Layer 3 — balance invariant trigger on every INSERT/UPDATE
-// CONSTRAINT: available = total - hold - pending (enforced by trigger)
+// Layer 3 — balance invariant, row-level CHECK on every INSERT/UPDATE
+// CONSTRAINT chk_la_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
 ```
 
 ### 3. Currency Validation
@@ -1665,23 +2042,10 @@ for (JournalLineInput line : lines) {
 
 ### 4. Hold Expiration
 
-Handled by `HoldService.expireStaleHolds()` — a `@Scheduled` method that runs every 5 minutes.
-Each expiry calls `releaseHold()` which updates both `balance_holds` and
-`ledger_accounts.hold_balance` in the same transaction, so they can never drift.
-
-```java
-@Scheduled(fixedDelay = 300_000)
-public void expireStaleHolds() {
-    List<BalanceHold> expired = holdRepository.findExpiredActiveHolds(Instant.now());
-    for (BalanceHold hold : expired) {
-        try {
-            releaseHold(hold.getId());
-        } catch (Exception e) {
-            log.error("Failed to expire hold {}: {}", hold.getId(), e.getMessage(), e);
-        }
-    }
-}
-```
+Handled by `HoldExpiryJob.expireStaleHolds()` — a `@Scheduled` method in a **separate bean** that runs every 5 minutes.
+Each expiry calls `HoldService.releaseHold()` through the Spring proxy, which updates both `balance_holds` and
+`ledger_accounts.hold_balance` in the same transaction, so they can never drift. (Calling it via `this` would
+skip `@Transactional` — see the comment in `HoldExpiryJob`.)
 
 ### 5. Pending Balance Lifecycle
 
@@ -1768,11 +2132,21 @@ spec:
             memory: "1Gi"
             cpu: "1000m"
         env:
-        - name: DB_HOST
+        - name: DB_HOST            # Oracle runs outside the cluster (roadmap Day 94)
           valueFrom:
             secretKeyRef:
               name: ledger-db-secrets
               key: host
+        - name: DB_USERNAME        # LEDGER_APP — runtime user with limited grants
+          valueFrom:
+            secretKeyRef:
+              name: ledger-db-secrets
+              key: username
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: ledger-db-secrets
+              key: password
         livenessProbe:
           httpGet:
             path: /actuator/health/liveness   # Spring Boot Actuator

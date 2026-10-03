@@ -482,7 +482,7 @@ public class TransferRequest {
 
 ### SQL Injection Prevention
 
-Spring Data JPA / Hibernate parameterizes all queries automatically — raw string interpolation is impossible through the ORM:
+Every data-access style used in this project (ADR-010) is safe **only when values are bound as parameters**. None of them prevents you from concatenating strings into SQL yourself:
 
 ```java
 // SAFE — Spring Data JPA uses parameterized queries automatically
@@ -495,6 +495,23 @@ Optional<User> findActiveByEmail(@Param("email") String email,
 
 // NEVER bypass the ORM with raw string concatenation:
 // entityManager.createNativeQuery("SELECT * FROM users WHERE email = '" + email + "'") ← VULNERABLE
+```
+
+```java
+// Account Service — native Hibernate: SAFE with named parameters
+session.createSelectionQuery("from Account a where a.accountNumber = :n", Account.class)
+       .setParameter("n", accountNumber);
+// VULNERABLE: "from Account a where a.accountNumber = '" + accountNumber + "'"  (HQL injection)
+
+// Ledger Service — Spring JDBC: SAFE, values are bound to a PreparedStatement
+jdbc.query("SELECT ... FROM ledger_accounts WHERE account_id = :id",
+           new MapSqlParameterSource("id", toBytes(accountId)), ROW_MAPPER);
+// VULNERABLE: jdbcTemplate.query("... WHERE account_id = '" + id + "'", ...)
+
+// Identifiers (table/column names, ORDER BY) cannot be bound as parameters.
+// Map user input to a fixed allow-list instead of concatenating it:
+String orderBy = switch (sort) { case "date" -> "created_at"; case "amount" -> "amount";
+                                 default -> throw new BadRequestException("sort"); };
 ```
 
 ---

@@ -64,12 +64,12 @@ In microservices, services must be independently deployable and scalable. A shar
 
 ### Decision
 
-**Each service owns its own PostgreSQL database**. No service shares a database with another service.
+**Each service owns its own database**. No service shares a database with another service. PostgreSQL is the default; the Ledger Service uses Oracle (see ADR-010).
 
 Database mapping:
-- IAM Service → `iam_db`
-- Account Service → `accounts_db`
-- Ledger Service → `ledger_db`
+- IAM Service → `iam_db` (PostgreSQL)
+- Account Service → `accounts_db` (PostgreSQL)
+- Ledger Service → `LEDGER` schema in Oracle pluggable database `FREEPDB1` (see ADR-010)
 - Transaction Service → `transactions_db`
 - Payment Service → `payments_db`
 - Notification Service → `notifications_db`
@@ -275,23 +275,27 @@ WHERE id = 'account_123';
 
 ---
 
-## ADR-009: Liquibase for Database Migrations
+## ADR-009: Flyway for Database Migrations
 
-**Date**: 2026-05-03  
+**Date**: 2026-05-03 (revised 2026-10-02: Liquibase → Flyway, to match the roadmap and service docs)  
 **Status**: ✅ Accepted
-(Alternative: Flyway - either is acceptable)
+(Alternative considered: Liquibase)
 
 ### Decision
 
-Each service uses Liquibase (or Flyway) for database schema migrations.
+Each service uses Flyway with plain SQL migrations. Migrations are the **only** thing that creates or alters schema — Hibernate runs with `hbm2ddl.auto=validate` and never generates DDL.
+
+Plain SQL (not YAML/XML changelogs) is deliberate: you write the DDL for PostgreSQL and for Oracle by hand and see the dialect differences.
 
 Naming convention:
 ```
-db/changelog/
-  ├── 001_initial_schema.yml
-  ├── 002_add_accounts_table.yml
-  ├── 003_add_idempotency_keys_table.yml
+src/main/resources/db/migration/
+  ├── V001__initial_schema.sql
+  ├── V002__add_account_status_index.sql
+  ├── V003__add_idempotency_keys_table.sql
 ```
+
+The Oracle-backed Ledger Service additionally needs the `org.flywaydb:flyway-database-oracle` module (Flyway 10+ ships database support as separate modules).
 
 ### Rationale
 
@@ -299,6 +303,71 @@ db/changelog/
 2. **Reproducibility**: Fresh environment can replay all migrations
 3. **Zero-downtime**: Expand-Migrate-Contract pattern for schema changes
 4. **Rollback**: Can rollback previous migrations if needed
+
+---
+
+## ADR-010: Data Access Strategy per Service (Learning-Driven)
+
+**Date**: 2026-10-02  
+**Status**: ✅ Accepted
+
+### Context
+
+This is a learning project whose goal is deep fundamentals, not only productivity. If every service uses Spring Data JPA on PostgreSQL, the layers underneath — JDBC, connections, transactions, locking, what Hibernate actually does, and how another RDBMS behaves — stay hidden. Database-per-service (ADR-002) already makes per-service persistence choices safe: no other service can see the difference.
+
+### Decision
+
+| Service | Data access | Database | Why |
+|---------|-------------|----------|-----|
+| **Ledger** | Raw JDBC first, then **Spring JDBC** (`JdbcTemplate` / `NamedParameterJdbcTemplate`). **No JPA, no Hibernate.** | **Oracle Database 23ai Free** (`LEDGER` schema in `FREEPDB1`) | Append-only, correctness-critical, SQL-shaped. You write every statement, every lock and every transaction boundary yourself. |
+| **Account** | **Plain Hibernate** (native `SessionFactory` / `Session` API) wired with Spring's `LocalSessionFactoryBean` + `HibernateTransactionManager`. **No Spring Data.** | PostgreSQL (`accounts_db`) | Entity lifecycle, dirty checking, flush timing, `@Version` optimistic locking, lazy loading, N+1, first-level cache — all visible because no repository abstraction hides them. |
+| IAM, Transaction, Payment, Notification, Audit | Spring Data JPA (unchanged) | PostgreSQL | The productive industry default — now understood from the bottom up. |
+
+Rules that still apply to all services:
+- Spring Boot stays (no hand-wired Spring Framework apps). The Ledger simply does not include `spring-boot-starter-data-jpa`; the Account Service replaces it with `hibernate-core` + `spring-orm` and configures them by hand.
+- Flyway owns the schema everywhere (ADR-009).
+- Money is `BigDecimal` in Java, `NUMBER(19,4)` in Oracle and `DECIMAL(19,4)` in PostgreSQL.
+- Idempotency, double-entry, optimistic locking and soft delete are mandatory regardless of data-access style.
+
+### Learning progression
+
+1. **Raw JDBC** (Ledger, Day 26): `DataSource` → `Connection` → `PreparedStatement` → `ResultSet`, `setAutoCommit(false)`, `commit()`, `rollback()`, try-with-resources. Write it once by hand, feel the pain.
+2. **Spring JDBC** (Ledger, Days 26-35): refactor to `JdbcTemplate`, `RowMapper`, `batchUpdate`, `@Transactional`. Know exactly what Spring removed.
+3. **Native Hibernate** (Account, Days 21-25): `Session`, `persist`/`merge`/`find`, HQL, `@Version`, fetch plans, SQL logging always on.
+4. **Spring Data JPA** (all other services): the abstraction is no longer magic.
+
+### Alternatives Considered
+
+- **Everything on Spring Data JPA + PostgreSQL** — fastest to build, but the fundamentals stay hidden. Rejected for learning reasons.
+- **Plain Spring Framework without Boot** — teaches what auto-configuration does, but costs days of wiring (Tomcat, Kafka, gRPC, Actuator) unrelated to banking. Better done as a small separate lab.
+- **Oracle for every service** — heavy (≈2 GB RAM for one container) and loses the PostgreSQL-vs-Oracle comparison.
+
+### Consequences
+
+- **Positive**:
+  - Direct experience with JDBC, transaction demarcation, `SELECT ... FOR UPDATE`, and isolation levels on two different engines
+  - Oracle is the dominant database in real banks — directly relevant experience
+  - Contrasting three data-access styles in one system is strong interview material
+- **Negative**:
+  - Two database engines to run, back up and monitor locally
+  - Oracle 23ai Free limits: 2 CPU threads, 2 GB RAM, 12 GB user data — fine for learning, not for load tests beyond that
+  - More code in the Ledger and Account services (no generated repositories)
+  - Oracle-specific SQL in Ledger migrations; Testcontainers needs the `oracle-free` module
+
+### Oracle vs PostgreSQL differences you will hit
+
+| Topic | PostgreSQL | Oracle |
+|-------|------------|--------|
+| Isolation levels | READ COMMITTED, REPEATABLE READ, SERIALIZABLE (SSI) | READ COMMITTED, SERIALIZABLE only (`ORA-08177` on conflict) |
+| Error inside a transaction | Whole transaction aborted until rollback | Only the failing statement is rolled back (statement-level atomicity) |
+| UUID | native `UUID` | `RAW(16)` (or `VARCHAR2(36)`) |
+| Money | `DECIMAL(19,4)` | `NUMBER(19,4)` |
+| Auto-generated keys | `gen_random_uuid()`, `IDENTITY` | `SYS_GUID()`, sequences, `IDENTITY` |
+| Empty string | `''` ≠ `NULL` | `''` **is** `NULL` |
+| Partial index | `WHERE status = 'active'` | Not supported — use function-based index |
+| Row-lock wait control | `NOWAIT`, `SKIP LOCKED` | `NOWAIT`, `WAIT n`, `SKIP LOCKED` |
+| Query plan | `EXPLAIN ANALYZE` | `EXPLAIN PLAN` + `DBMS_XPLAN.DISPLAY_CURSOR` |
+| "Database per service" | one database + user | one schema (= user) inside a pluggable database |
 
 ---
 

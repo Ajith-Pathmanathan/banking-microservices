@@ -652,7 +652,7 @@ query count per request, which makes N+1 obvious instead of invisible.
 
 | Need                | Use                  |
 | ------------------- | -------------------- |
-| ACID transactions   | PostgreSQL           |
+| ACID transactions   | PostgreSQL (Oracle for the Ledger — ADR-010) |
 | Time-series data    | TimescaleDB          |
 | Session storage     | Redis                |
 | Full-text search    | Elasticsearch        |
@@ -723,6 +723,40 @@ psql -h localhost -U banking_user -d iam_db
 # Dump database
 pg_dump -h localhost -U banking_user iam_db > backup.sql
 ```
+
+### Oracle (Ledger Service)
+
+```bash
+# Connect (SQL*Plus inside the container)
+docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1
+```
+
+```sql
+-- List tables / describe one
+SELECT table_name FROM user_tables;
+DESC journal_lines
+
+-- Who holds row locks right now?
+SELECT sid, serial#, blocking_session, event, seconds_in_wait
+  FROM v$session WHERE blocking_session IS NOT NULL;
+
+-- Plan of the last statement actually executed
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY_CURSOR(format => 'ALLSTATS LAST'));
+
+-- Logical export of the schema (not a substitute for RMAN backups)
+-- expdp ledger/<password>@FREEPDB1 schemas=LEDGER directory=DATA_PUMP_DIR dumpfile=ledger.dmp
+```
+
+| PostgreSQL | Oracle |
+|------------|--------|
+| `UUID` | `RAW(16)` |
+| `DECIMAL(19,4)` | `NUMBER(19,4)` |
+| `NOW()` | `SYSTIMESTAMP` |
+| `TEXT` | `VARCHAR2(4000)` / `CLOB` |
+| `LIMIT n` | `FETCH FIRST n ROWS ONLY` |
+| `COALESCE` | `COALESCE` / `NVL` |
+| `EXPLAIN ANALYZE` | `DBMS_XPLAN.DISPLAY_CURSOR` |
+| Error aborts transaction | Error rolls back only the statement |
 
 ### Kafka
 

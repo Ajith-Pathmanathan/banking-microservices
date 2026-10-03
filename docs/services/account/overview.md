@@ -4,14 +4,15 @@
 
 The Account Service manages the lifecycle of bank accounts. It handles account creation, status management, KYC verification, and account settings. This service owns the business logic around accounts but delegates balance management to the Ledger Service.
 
-> **Tech Choice: Spring Boot (Java)**
+> **Tech Choice: Spring Boot + native Hibernate (no Spring Data)** — see ADR-010 in `DECISION.md`
 > 
 > Account Service is built with Spring Boot because:
 > - Complex business rules for account types and KYC levels
 > - Rich validation requirements benefit from Jakarta Validation
-> - Strong ORM support for complex account relationships
 > - Integration with external KYC providers
 > - Flexible account type configurations
+>
+> It uses **Hibernate directly** (`SessionFactory` / `Session`) instead of Spring Data JPA because this is the service where ORM behaviour matters most and is worth seeing: entity states, dirty checking, flush timing, `@Version` optimistic locking on concurrent PATCHes, lazy loading and N+1 on joint-account holders, and the first-level cache. With no generated repositories, every query and every session interaction is code you write.
 
 ---
 
@@ -36,8 +37,10 @@ The Account Service manages the lifecycle of bank accounts. It handles account c
 |-----------|------------|
 | **Language** | Java 21+ |
 | **Framework** | Spring Boot 3.2+ |
-| **Database** | PostgreSQL 15 |
-| **ORM** | Spring Data JPA / Hibernate |
+| **Database** | PostgreSQL 15 (`accounts_db`) |
+| **ORM** | Hibernate ORM 6 — native `Session` API, **no Spring Data JPA** |
+| **Session / Tx wiring** | Spring `LocalSessionFactoryBean` + `HibernateTransactionManager` (configured by hand) |
+| **Connection pool** | HikariCP (via `spring-boot-starter-jdbc`) |
 | **Cache** | Redis (Spring Data Redis) |
 | **Validation** | Jakarta Validation |
 | **API Docs** | SpringDoc OpenAPI |
@@ -114,8 +117,15 @@ CREATE TABLE accounts (
     overdraft_enabled BOOLEAN DEFAULT FALSE,
     overdraft_limit DECIMAL(19, 4) DEFAULT 0,
     
+    -- Optimistic locking (mapped with @Version) and soft delete (never hard-delete accounts)
+    version BIGINT NOT NULL DEFAULT 0,
+    deleted_at TIMESTAMP WITH TIME ZONE,
+    
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    
+    CONSTRAINT valid_status CHECK (status IN
+        ('pending_activation', 'active', 'frozen', 'dormant', 'closing', 'closed'))
 );
 
 CREATE INDEX idx_accounts_user ON accounts(user_id);
@@ -778,14 +788,18 @@ import com.yourbank.account.domain.enums.AccountStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.SQLRestriction;
 import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
+// jakarta.persistence annotations are Hibernate's native mapping too — "no Spring Data"
+// does not mean "no annotations". What changes is who opens sessions and runs queries: you.
 @Entity
 @Table(name = "accounts")
+@SQLRestriction("deleted_at IS NULL")   // soft-deleted rows are invisible to every query
 @Getter
 @Setter
 @NoArgsConstructor
@@ -846,6 +860,14 @@ public class Account {
 
     @Column(name = "last_activity_at")
     private Instant lastActivityAt;
+
+    // Hibernate adds "AND version = ?" to every UPDATE and increments it.
+    // 0 rows updated => StaleObjectStateException / OptimisticLockException => map to 409.
+    @Version
+    private Long version;
+
+    @Column(name = "deleted_at")
+    private Instant deletedAt;
 
     @Column(name = "created_at")
     @Builder.Default
@@ -918,14 +940,66 @@ class NotificationSettings {
 
 ### Account Repository
 
+### HibernateConfig (hand-wired — this replaces Spring Data's auto-configuration)
+
+```java
+// config/HibernateConfig.java
+package com.yourbank.account.config;
+
+import org.hibernate.SessionFactory;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.orm.hibernate5.HibernateTransactionManager;   // see note below
+import org.springframework.orm.hibernate5.LocalSessionFactoryBean;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+
+import javax.sql.DataSource;
+import java.util.Properties;
+
+@Configuration
+@EnableTransactionManagement
+public class HibernateConfig {
+
+    @Bean
+    public LocalSessionFactoryBean sessionFactory(DataSource dataSource) {   // DataSource = HikariCP from spring-boot-starter-jdbc
+        LocalSessionFactoryBean factory = new LocalSessionFactoryBean();
+        factory.setDataSource(dataSource);
+        factory.setPackagesToScan("com.yourbank.account.domain.entity");
+
+        Properties props = new Properties();
+        props.put("hibernate.hbm2ddl.auto", "validate");          // Flyway owns the schema
+        props.put("hibernate.show_sql", "true");                  // learning: see every statement
+        props.put("hibernate.format_sql", "true");
+        props.put("hibernate.generate_statistics", "true");       // count queries in tests (N+1)
+        props.put("hibernate.jdbc.batch_size", "50");
+        props.put("hibernate.order_inserts", "true");
+        props.put("hibernate.order_updates", "true");
+        factory.setHibernateProperties(props);
+        return factory;
+    }
+
+    @Bean
+    public HibernateTransactionManager transactionManager(SessionFactory sessionFactory) {
+        // Binds a Session to the thread for each @Transactional method; flushes + commits at the end
+        return new HibernateTransactionManager(sessionFactory);
+    }
+}
+```
+
+> **Version note**: in Spring Framework 6.x (Spring Boot 3.x) the native-Hibernate support classes live in `org.springframework.orm.hibernate5` even though they work with Hibernate 6 — the package name is historical. Newer Spring generations move/deprecate this package, so check the Javadoc for your exact version before copying imports.
+>
+> **Startup order**: `hbm2ddl.auto=validate` needs the tables to exist, so Flyway must migrate before the `SessionFactory` is built. If startup fails with "missing table", make the `sessionFactory` bean `@DependsOn("flywayInitializer")` — and understand why Spring Data's auto-configuration normally did this for you.
+
+### Account Repository (native Hibernate Session)
+
 ```java
 // repository/AccountRepository.java
 package com.yourbank.account.repository;
 
 import com.yourbank.account.domain.entity.Account;
 import com.yourbank.account.domain.enums.AccountStatus;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import org.hibernate.Session;
+import org.hibernate.SessionFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -933,22 +1007,77 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
-public interface AccountRepository extends JpaRepository<Account, UUID> {
+public class AccountRepository {
 
-    Optional<Account> findByAccountNumber(String accountNumber);
+    private final SessionFactory sessionFactory;
 
-    List<Account> findByUserId(UUID userId);
+    public AccountRepository(SessionFactory sessionFactory) {
+        this.sessionFactory = sessionFactory;
+    }
 
-    List<Account> findByUserIdAndStatus(UUID userId, AccountStatus status);
+    // Only works inside @Transactional: HibernateTransactionManager bound this Session to the thread.
+    private Session session() {
+        return sessionFactory.getCurrentSession();
+    }
 
-    long countByUserId(UUID userId);
+    /** transient -> managed. The INSERT is issued at flush time, not here. */
+    public void persist(Account account) {
+        session().persist(account);
+    }
 
-    @Query("SELECT a FROM Account a WHERE a.userId = :userId AND a.isPrimary = true")
-    Optional<Account> findPrimaryAccountByUserId(UUID userId);
+    /** First-level cache: a second find() for the same id in one transaction issues no SQL. */
+    public Optional<Account> findById(UUID id) {
+        return Optional.ofNullable(session().find(Account.class, id));
+    }
 
-    boolean existsByAccountNumber(String accountNumber);
+    public Optional<Account> findByAccountNumber(String accountNumber) {
+        return session().createSelectionQuery(
+                "from Account a where a.accountNumber = :number", Account.class)
+            .setParameter("number", accountNumber)
+            .uniqueResultOptional();
+    }
+
+    /** JOIN FETCH loads the LAZY accountType in the same query — no N+1 when mapping to DTOs. */
+    public List<Account> findByUserId(UUID userId) {
+        return session().createSelectionQuery("""
+                from Account a
+                join fetch a.accountType
+                where a.userId = :userId
+                order by a.openedAt
+                """, Account.class)
+            .setParameter("userId", userId)
+            .getResultList();
+    }
+
+    public List<Account> findByUserIdAndStatus(UUID userId, AccountStatus status) {
+        return session().createSelectionQuery(
+                "from Account a where a.userId = :userId and a.status = :status", Account.class)
+            .setParameter("userId", userId)
+            .setParameter("status", status)
+            .getResultList();
+    }
+
+    public long countByUserId(UUID userId) {
+        return session().createSelectionQuery(
+                "select count(a) from Account a where a.userId = :userId", Long.class)
+            .setParameter("userId", userId)
+            .getSingleResult();
+    }
+
+    public Optional<Account> findPrimaryAccountByUserId(UUID userId) {
+        return session().createSelectionQuery(
+                "from Account a where a.userId = :userId and a.isPrimary = true", Account.class)
+            .setParameter("userId", userId)
+            .uniqueResultOptional();
+    }
+
+    public boolean existsByAccountNumber(String accountNumber) {
+        return findByAccountNumber(accountNumber).isPresent();
+    }
 }
 ```
+
+> There is no `update()` or `save()` for existing accounts. Load the entity, change it, and let the transaction commit — Hibernate's **dirty checking** compares it with the snapshot taken at load time and issues the `UPDATE ... WHERE id = ? AND version = ?` at flush.
 
 ### AccountHolderRepository
 
@@ -956,24 +1085,43 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 // repository/AccountHolderRepository.java
 package com.yourbank.account.repository;
 
-import com.yourbank.account.domain.entity.AccountHolder;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
+import org.hibernate.SessionFactory;
 import org.springframework.stereotype.Repository;
 
 import java.util.UUID;
 
 @Repository
-public interface AccountHolderRepository extends JpaRepository<AccountHolder, UUID> {
+public class AccountHolderRepository {
 
-    boolean existsByAccountIdAndUserId(UUID accountId, UUID userId);
+    private final SessionFactory sessionFactory;
 
-    @Query(value = """
-        SELECT (permissions->:permission)::boolean
-        FROM account_holders
-        WHERE account_id = :accountId AND user_id = :userId
-        """, nativeQuery = true)
-    Boolean hasPermission(UUID accountId, UUID userId, String permission);
+    public AccountHolderRepository(SessionFactory sessionFactory) {
+        this.sessionFactory = sessionFactory;
+    }
+
+    public boolean existsByAccountIdAndUserId(UUID accountId, UUID userId) {
+        return sessionFactory.getCurrentSession().createSelectionQuery("""
+                select count(h) from AccountHolder h
+                where h.accountId = :accountId and h.userId = :userId
+                """, Long.class)
+            .setParameter("accountId", accountId)
+            .setParameter("userId", userId)
+            .getSingleResult() > 0;
+    }
+
+    /** Native SQL through Hibernate — needed for the PostgreSQL jsonb operator. */
+    public boolean hasPermission(UUID accountId, UUID userId, String permission) {
+        Boolean result = sessionFactory.getCurrentSession().createNativeQuery("""
+                SELECT (permissions->>:permission)::boolean
+                FROM account_holders
+                WHERE account_id = :accountId AND user_id = :userId
+                """, Boolean.class)
+            .setParameter("permission", permission)
+            .setParameter("accountId", accountId)
+            .setParameter("userId", userId)
+            .uniqueResult();
+        return Boolean.TRUE.equals(result);
+    }
 }
 ```
 
@@ -1053,12 +1201,13 @@ public class AccountService {
             .isPrimary(request.getIsPrimary() != null ? request.getIsPrimary() : (existingCount == 0))
             .build();
 
-        Account savedAccount = accountRepository.save(account);
+        accountRepository.persist(account);   // transient -> managed; INSERT happens at flush
+        Account savedAccount = account;
 
         // Write ledger-provision and event-publish commands to the outbox in the same
         // transaction as the account save. A background OutboxWorker delivers them reliably.
-        outboxRepository.save(AccountOutboxEvent.provisionLedger(savedAccount));
-        outboxRepository.save(AccountOutboxEvent.accountCreated(savedAccount));
+        outboxRepository.persist(AccountOutboxEvent.provisionLedger(savedAccount));
+        outboxRepository.persist(AccountOutboxEvent.accountCreated(savedAccount));
 
         log.info("Account created: {} for user: {}", savedAccount.getId(), userId);
         return AccountResponse.from(savedAccount);
@@ -1076,8 +1225,9 @@ public class AccountService {
         account.setStatusChangedAt(Instant.now());
         account.setOpenedAt(Instant.now());
 
-        Account savedAccount = accountRepository.save(account);
-        outboxRepository.save(AccountOutboxEvent.accountActivated(savedAccount));
+        // No save(): the account is managed — dirty checking issues the UPDATE (with version check) at flush
+        Account savedAccount = account;
+        outboxRepository.persist(AccountOutboxEvent.accountActivated(savedAccount));
         return AccountResponse.from(savedAccount);
     }
 
@@ -1097,9 +1247,9 @@ public class AccountService {
         account.setStatusReason(reason);
         account.setStatusChangedAt(Instant.now());
 
-        Account savedAccount = accountRepository.save(account);
+        Account savedAccount = account;   // managed entity — UPDATE issued at flush
         logActivity(accountId, "status_change", frozenBy, reason);
-        outboxRepository.save(AccountOutboxEvent.accountFrozen(savedAccount, reason));
+        outboxRepository.persist(AccountOutboxEvent.accountFrozen(savedAccount, reason));
         return AccountResponse.from(savedAccount);
     }
 
@@ -1160,8 +1310,8 @@ public class AccountService {
         account.setStatusReason(request.getReason());
         account.setStatusChangedAt(Instant.now());
 
-        Account savedAccount = accountRepository.save(account);
-        outboxRepository.save(AccountOutboxEvent.accountClosing(savedAccount, request.getTransferRemainingTo()));
+        Account savedAccount = account;   // managed entity — UPDATE issued at flush
+        outboxRepository.persist(AccountOutboxEvent.accountClosing(savedAccount, request.getTransferRemainingTo()));
         return AccountClosureResponse.from(savedAccount, request.getTransferRemainingTo());
     }
 
@@ -1194,6 +1344,8 @@ package com.yourbank.account.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -1216,6 +1368,8 @@ public class AccountOutboxEvent {
     @Column(name = "event_type", nullable = false)
     private String eventType;
 
+    // Without @JdbcTypeCode, Hibernate binds a varchar and PostgreSQL rejects it for a jsonb column
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb", nullable = false)
     private String payload;
 
@@ -1261,7 +1415,7 @@ public class AccountOutboxEvent {
         return AccountOutboxEvent.builder()
             .aggregateId(account.getId()).aggregateType("account")
             .eventType("account.activated")
-            .payload("""{"account_id":"%s"}""".formatted(account.getId()))
+            .payload("{\"account_id\":\"%s\"}".formatted(account.getId()))   // a text block cannot be single-line
             .build();
     }
 
@@ -1335,7 +1489,7 @@ public class OutboxWorker {
                         event.getId(), MAX_RETRIES);
                 }
             }
-            outboxRepository.save(event);
+            // No save(): rows returned by the native query are managed entities — changes flush at commit
         }
     }
 
@@ -1359,19 +1513,33 @@ public class OutboxWorker {
 }
 ```
 
-Add to `AccountOutboxRepository`:
+`AccountOutboxRepository`:
 ```java
 @Repository
-public interface AccountOutboxRepository extends JpaRepository<AccountOutboxEvent, UUID> {
+public class AccountOutboxRepository {
 
-    @Query(value = """
-        SELECT * FROM account_outbox
-        WHERE status = 'pending'
-        ORDER BY created_at ASC
-        LIMIT :limit
-        FOR UPDATE SKIP LOCKED
-        """, nativeQuery = true)
-    List<AccountOutboxEvent> findPendingBatch(@Param("limit") int limit);
+    private final SessionFactory sessionFactory;
+
+    public AccountOutboxRepository(SessionFactory sessionFactory) {
+        this.sessionFactory = sessionFactory;
+    }
+
+    public void persist(AccountOutboxEvent event) {
+        sessionFactory.getCurrentSession().persist(event);
+    }
+
+    /** Native query mapped to the entity: the returned rows are managed and row-locked. */
+    public List<AccountOutboxEvent> findPendingBatch(int limit) {
+        return sessionFactory.getCurrentSession().createNativeQuery("""
+                SELECT * FROM account_outbox
+                WHERE status = 'pending'
+                ORDER BY created_at ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+                """, AccountOutboxEvent.class)
+            .setParameter("limit", limit)
+            .getResultList();
+    }
 }
 ```
 
@@ -1764,14 +1932,9 @@ spring:
     password: ${DB_PASSWORD:postgres}
     driver-class-name: org.postgresql.Driver
 
-  jpa:
-    hibernate:
-      ddl-auto: validate
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
-        format_sql: true
-    show-sql: false
+  # No spring.jpa.* block: Spring Data JPA is not on the classpath.
+  # Hibernate is configured in HibernateConfig (hbm2ddl.auto=validate, show_sql, statistics).
+  # The dialect is detected from the JDBC connection metadata.
 
   flyway:
     enabled: true
@@ -1787,6 +1950,13 @@ spring:
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+
+logging:
+  level:
+    org.hibernate.SQL: DEBUG                         # every statement Hibernate sends
+    org.hibernate.orm.jdbc.bind: TRACE               # bound parameter values
+    org.hibernate.stat: DEBUG                        # per-session statistics (query counts)
+    org.springframework.orm.hibernate5.HibernateTransactionManager: DEBUG   # begin / flush / commit
 
 server:
   port: 8002
@@ -1843,7 +2013,10 @@ repositories {
 dependencies {
     // Spring Boot
     implementation 'org.springframework.boot:spring-boot-starter-web'
-    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    // Persistence — native Hibernate, deliberately NOT spring-boot-starter-data-jpa (ADR-010)
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'   // DataSource + HikariCP
+    implementation 'org.hibernate.orm:hibernate-core'                     // version managed by Spring Boot
+    implementation 'org.springframework:spring-orm'                       // LocalSessionFactoryBean, HibernateTransactionManager
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
@@ -1909,6 +2082,7 @@ account-service/
 │   │   │   └── com/yourbank/account/
 │   │   │       ├── AccountServiceApplication.java
 │   │   │       ├── config/
+│   │   │       │   ├── HibernateConfig.java     # SessionFactory + HibernateTransactionManager
 │   │   │       │   ├── SecurityConfig.java
 │   │   │       │   ├── GrpcConfig.java
 │   │   │       │   ├── RedisConfig.java
@@ -1923,8 +2097,10 @@ account-service/
 │   │   │       │   └── enums/
 │   │   │       │       └── AccountStatus.java
 │   │   │       ├── repository/
-│   │   │       │   ├── AccountRepository.java
+│   │   │       │   ├── AccountRepository.java          # classes using Session, not interfaces
 │   │   │       │   ├── AccountTypeRepository.java
+│   │   │       │   ├── AccountHolderRepository.java
+│   │   │       │   ├── AccountOutboxRepository.java
 │   │   │       │   └── BeneficiaryRepository.java
 │   │   │       ├── service/
 │   │   │       │   ├── AccountService.java

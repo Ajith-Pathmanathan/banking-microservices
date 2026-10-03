@@ -128,7 +128,7 @@ volumes:
 -- Create separate databases for each service
 CREATE DATABASE iam_db;
 CREATE DATABASE account_db;
-CREATE DATABASE ledger_db;
+-- No ledger_db: the Ledger Service runs on Oracle (ADR-010, docs/infrastructure/docker/docker-setup.md)
 CREATE DATABASE transaction_db;
 CREATE DATABASE payment_db;
 CREATE DATABASE notification_db;
@@ -137,7 +137,6 @@ CREATE DATABASE audit_db;
 -- Create service users with limited permissions
 CREATE USER iam_user WITH PASSWORD 'iam_password';
 CREATE USER account_user WITH PASSWORD 'account_password';
-CREATE USER ledger_user WITH PASSWORD 'ledger_password';
 CREATE USER transaction_user WITH PASSWORD 'transaction_password';
 CREATE USER payment_user WITH PASSWORD 'payment_password';
 CREATE USER notification_user WITH PASSWORD 'notification_password';
@@ -146,7 +145,6 @@ CREATE USER audit_user WITH PASSWORD 'audit_password';
 -- Grant permissions
 GRANT ALL PRIVILEGES ON DATABASE iam_db TO iam_user;
 GRANT ALL PRIVILEGES ON DATABASE account_db TO account_user;
-GRANT ALL PRIVILEGES ON DATABASE ledger_db TO ledger_user;
 GRANT ALL PRIVILEGES ON DATABASE transaction_db TO transaction_user;
 GRANT ALL PRIVILEGES ON DATABASE payment_db TO payment_user;
 GRANT ALL PRIVILEGES ON DATABASE notification_db TO notification_user;
@@ -386,7 +384,7 @@ curl -X POST http://localhost:8001/v1/auth/login \
 cd src/ledger-service
 
 curl https://start.spring.io/starter.zip \
-  -d dependencies=web,data-jpa,validation,actuator,kafka \
+  -d dependencies=web,jdbc,oracle,flyway,validation,actuator,kafka \
   -d type=maven-project \
   -d language=java \
   -d javaVersion=21 \
@@ -398,8 +396,10 @@ curl https://start.spring.io/starter.zip \
 unzip ledger-service.zip && rm ledger-service.zip
 ```
 
-Add to `pom.xml` beyond the starters: `flyway-core`, `postgresql`, `grpc-spring-boot-starter`,
-`micrometer-registry-prometheus`, and `testcontainers`.
+Note: `jdbc`, **not** `data-jpa` — the Ledger uses plain Spring JDBC on Oracle (ADR-010).
+
+Add to `pom.xml` beyond the starters: `flyway-database-oracle`, `grpc-spring-boot-starter`,
+`micrometer-registry-prometheus`, and Testcontainers `oracle-free`.
 
 ### Step 3.2: Project Structure
 
@@ -415,7 +415,8 @@ ledger-service/
 │   │   ├── JournalLine.java
 │   │   ├── BalanceHold.java
 │   │   └── Money.java
-│   ├── repository/
+│   ├── repository/                 # classes with hand-written SQL (JdbcTemplate)
+│   │   ├── UuidBytes.java
 │   │   ├── LedgerAccountRepository.java
 │   │   ├── JournalEntryRepository.java
 │   │   └── JournalLineRepository.java

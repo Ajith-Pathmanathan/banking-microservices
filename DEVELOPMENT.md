@@ -74,6 +74,14 @@ psql (PostgreSQL) 12+
 - Linux: `sudo apt-get install postgresql-client`
 - Windows: Download from [postgresql.org](https://www.postgresql.org/download/windows)
 
+### 4b. Oracle (Ledger Service only — no local install)
+
+The Ledger Service runs on Oracle Database 23ai Free (ADR-010) inside Docker (`gvenzl/oracle-free:23-slim`). You do **not** need a local Oracle client: use `sqlplus` inside the container.
+
+- Give Docker at least **6 GB RAM** in total (Oracle alone takes ~2 GB).
+- First start takes 1-3 minutes while the database is created; wait for the container to be **healthy**.
+- On Apple Silicon, use the `gvenzl/oracle-free` image (it publishes arm64 builds).
+
 ---
 
 ### 5. Git
@@ -219,6 +227,17 @@ psql -h localhost -U banking_user -d iam_db
 Test query:
 ```sql
 SELECT version();
+```
+
+Connect to Oracle (Ledger):
+
+```bash
+docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1
+```
+
+Test query:
+```sql
+SELECT USER, SYS_CONTEXT('USERENV', 'CON_NAME') FROM dual;   -- expect LEDGER, FREEPDB1
 ```
 
 ---

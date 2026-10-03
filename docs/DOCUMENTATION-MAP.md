@@ -108,8 +108,8 @@ banking-microservices/
 |---------|------|------------|------|
 | API Gateway | `docs/services/api-gateway/overview.md` | Spring Boot (Java) | 8000 |
 | IAM Service | `docs/services/iam/overview.md` | Spring Boot (Java) | 8001 |
-| Account Service | `docs/services/account/overview.md` | Spring Boot (Java) | 8002 |
-| Ledger Service | `docs/services/ledger/overview.md` | Spring Boot (Java) | 8003 |
+| Account Service | `docs/services/account/overview.md` | Spring Boot (Java) + native Hibernate, PostgreSQL | 8002 |
+| Ledger Service | `docs/services/ledger/overview.md` | Spring Boot (Java) + Spring JDBC, Oracle | 8003 |
 | Transaction Service | `docs/services/transaction/overview.md` | Spring Boot (Java) | 8004 |
 | Payment Service | `docs/services/payment/overview.md` | Spring Boot (Java) | 8005 |
 | Notification Service | `docs/services/notification/overview.md` | Spring Boot (Java) | 8006 |

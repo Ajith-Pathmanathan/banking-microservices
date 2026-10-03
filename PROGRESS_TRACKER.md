@@ -40,7 +40,7 @@
 
 **Key Deliverables:**
 
-- [ ] Docker Compose with all infrastructure
+- [ ] Docker Compose with all infrastructure (PostgreSQL + Oracle for the Ledger)
 - [ ] Database schemas for all 8 services
 - [ ] API standards document
 - [ ] Security architecture document

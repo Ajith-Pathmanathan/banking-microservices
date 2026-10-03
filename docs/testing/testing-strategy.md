@@ -31,7 +31,7 @@ Testing in a banking microservices system requires a comprehensive, multi-layere
 ### Framework
 
 Every service is Java 21 + Spring Boot, so every test is **JUnit 5 + AssertJ + Mockito**.
-Testcontainers supplies real Postgres and Kafka wherever a fake would hide a bug.
+Testcontainers supplies real Postgres (Oracle for the Ledger Service — ADR-010) and Kafka wherever a fake would hide a bug.
 
 Add to each service `pom.xml`:
 
@@ -48,7 +48,7 @@ Add to each service `pom.xml`:
 </dependency>
 <dependency>
     <groupId>org.testcontainers</groupId>
-    <artifactId>postgresql</artifactId>
+    <artifactId>postgresql</artifactId>   <!-- Ledger Service: oracle-free instead -->
     <scope>test</scope>
 </dependency>
 ```
@@ -178,9 +178,13 @@ class AuthServiceTest {
 
 ### Database Integration Tests
 
-Use a real Postgres via Testcontainers. An in-memory database (H2) does not implement
-`SELECT ... FOR UPDATE`, `DECIMAL(19,4)` semantics, or serializable isolation the same
+Use the real engine via Testcontainers — PostgreSQL for most services, **Oracle Free for the
+Ledger**. An in-memory database (H2) does not implement `SELECT ... FOR UPDATE`, `NUMBER(19,4)`
+/ `DECIMAL(19,4)` semantics, Oracle's statement-level rollback, or its isolation levels the same
 way — so it will pass tests that production would fail.
+
+The Ledger test below runs on Oracle. The Oracle container needs ~1-2 GB RAM and takes longer
+to start than Postgres; the `slim-faststart` image tag keeps that to seconds rather than minutes.
 
 ```java
 // src/test/java/com/yourbank/ledger/integration/LedgerRepositoryIT.java
@@ -189,17 +193,24 @@ way — so it will pass tests that production would fail.
 @Transactional
 class LedgerRepositoryIT {
 
+    // org.testcontainers.oracle.OracleContainer (module: oracle-free)
     @Container
-    static PostgreSQLContainer<?> postgres =
-            new PostgreSQLContainer<>("postgres:15-alpine")
-                    .withDatabaseName("ledger_test");
+    static OracleContainer oracle =
+            new OracleContainer("gvenzl/oracle-free:23-slim-faststart")
+                    .withUsername("ledger")              // schema owner; Flyway and the test both use it
+                    .withPassword("test_only");
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", postgres::getJdbcUrl);
-        registry.add("spring.datasource.username", postgres::getUsername);
-        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("spring.datasource.url", oracle::getJdbcUrl);
+        registry.add("spring.datasource.username", oracle::getUsername);
+        registry.add("spring.datasource.password", oracle::getPassword);
         registry.add("spring.flyway.enabled", () -> true);
+        registry.add("spring.flyway.user", oracle::getUsername);
+        registry.add("spring.flyway.password", oracle::getPassword);
+        // Grants to LEDGER_APP live in db/grants (that user only exists in real environments),
+        // so tests run only the schema migrations:
+        registry.add("spring.flyway.locations", () -> "classpath:db/migration");
     }
 
     @Autowired LedgerService service;
@@ -249,7 +260,7 @@ class LedgerRepositoryIT {
                     service.transfer(request(source, dest, "100.00"));
                     succeeded.incrementAndGet();
                 } catch (InsufficientFundsException
-                       | ObjectOptimisticLockingFailureException expected) { }
+                       | CannotAcquireLockException expected) { }   // FOR UPDATE WAIT 5 timed out (ORA-30006)
                 return null;
             });
         }
@@ -270,11 +281,23 @@ class LedgerRepositoryIT {
 
         service.transfer(request(key, source, dest, "100.00"));
 
-        // Enforced by the UNIQUE constraint, not by application code
+        // Enforced by the UNIQUE constraint, not by application code (ORA-00001 -> DuplicateKeyException)
         assertThatThrownBy(() -> jdbc.update(
                 "INSERT INTO journal_entries (id, idempotency_key, entry_type) "
-              + "VALUES (?, ?, 'transfer')", UUID.randomUUID(), key))
+              + "VALUES (?, ?, 'transfer')", UuidBytes.toBytes(UUID.randomUUID()), key))
             .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
+    void journalLinesCannotBeUpdatedOrDeleted() {
+        LedgerAccount source = createAccount("100.00");
+        LedgerAccount dest   = createAccount("0.00");
+        service.transfer(request(source, dest, "10.00"));
+
+        // trg_journal_lines_immutable raises ORA-20001 even for the schema owner
+        assertThatThrownBy(() -> jdbc.update("UPDATE journal_lines SET amount = 1"))
+            .isInstanceOf(DataAccessException.class)
+            .hasMessageContaining("ORA-20001");
     }
 }
 ```
@@ -416,8 +439,8 @@ that actually prevents the breakage — writing the contract alone proves nothin
 class LedgerProviderPactTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres =
-            new PostgreSQLContainer<>("postgres:15-alpine");
+    static OracleContainer oracle =
+            new OracleContainer("gvenzl/oracle-free:23-slim-faststart");   // Ledger runs on Oracle
 
     @LocalServerPort int port;
     @Autowired TestDataFactory factory;
@@ -783,14 +806,29 @@ Prefer isolation over deletion. In order of preference:
 3. **Truncate between tests** — respect FK order, and never let this code near a real
    database:
 
+Each service truncates only **its own** tables — there is no shared database to reset.
+
 ```java
+// Account Service (PostgreSQL)
 @AfterEach
 void resetDatabase() {
-    jdbc.execute("""
-        TRUNCATE journal_lines, journal_entries, balance_holds,
-                 ledger_accounts, accounts, users
-        RESTART IDENTITY CASCADE
-        """);
+    jdbc.execute("TRUNCATE account_holders, accounts RESTART IDENTITY CASCADE");
+}
+```
+
+```java
+// Ledger Service (Oracle), children before parents.
+// - journal_lines: TRUNCATE, because the append-only trigger blocks DELETE. TRUNCATE is DDL and
+//   fires no DML trigger — which is exactly why the runtime user must never own the tables.
+// - parents: DELETE, because Oracle refuses to TRUNCATE a table referenced by an enabled
+//   foreign key (ORA-02266), even when the child table is empty.
+@AfterEach
+void resetDatabase() {
+    jdbc.execute("TRUNCATE TABLE journal_lines");
+    for (String table : List.of("balance_holds", "journal_entries", "daily_balances",
+                                "ledger_outbox", "ledger_accounts")) {
+        jdbc.execute("DELETE FROM " + table);
+    }
 }
 ```
 
