@@ -1,5 +1,72 @@
 services:
-  bank_db_primary:
+  pg_db_primary:
+#    always mention the image tag rather than the latest because some features or bug fixes might be missing in the latest tag
     image: postgres:15-alpine
-    container_name: bank_db_primary
+    container_name: bank_db_pg
+#    if docker container crassess this command will restart the container
+    restart: unless-stopped
+    environment:
+# here we have to use environmental veriable rather than directly hard code financial compliance standards (PCI-DSS, SOC 2)
+       POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set}
+       POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set}
+       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgData:/var/lib/postgresql/data
+      - ./init-scripts/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 4G
+        reservations:
+          cpus: '0.5'
+          memory: 1G
+    networks:
+      - bank-network
+  oracle_db_primary:
+    image: container-registry.oracle.com/database/express:21.3.0-xe
+    container_name: oracle-ledger
+    restart: unless-stopped
+    environment:
+       ORACLE_PWD: ${ORACLE_PWD:?ORACLE_PWD must be set}
+       ORACLE_CHARACTERSET: AL32UTF8
+    ports:
+# expose only for development purposes
+      - "127.0.0.1:1521:1521"
+      - "127.0.0.1:5500:5500" # Oracle EM Express
+    volumes:
+      - oracleData:/opt/oracle/oradata
+      - ./init-scripts/oracle:/opt/oracle/scripts/startup:ro  # runs on every start (the XE image ships a pre-built DB, so scripts/setup is skipped); script must be idempotent
+    healthcheck:
+      test:  ["CMD-SHELL", "/opt/oracle/checkDBStatus.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: '4.0'
+          memory: 6G
+        reservations:
+          cpus: '0.5'
+          memory: 1G
+    networks:
+      - bank-network
 
+
+volumes:
+   pgData:
+   oracleData:
+
+networks:
+  bank-network:
+    driver: bridge

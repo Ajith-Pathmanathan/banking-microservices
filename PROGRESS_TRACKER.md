@@ -10,20 +10,20 @@
 
 | Phase                          | Days   | Status         | Completion |
 | ------------------------------ | ------ | -------------- | ---------- |
-| Phase 1: Foundation            | 1-15   | 🟡 In Progress | 1/15       |
+| Phase 1: Foundation            | 1-15   | 🟡 In Progress | 2/15       |
 | Phase 2: Core Services         | 16-45  | ⚪ Not Started | 0/30       |
 | Phase 3: External Integrations | 46-65  | ⚪ Not Started | 0/20       |
 | Phase 4: Advanced Features     | 66-90  | ⚪ Not Started | 0/25       |
 | Phase 5: Production Readiness  | 91-120 | ⚪ Not Started | 0/30       |
 
-**Overall Progress**: 1/120 days (0.8%)
+**Overall Progress**: 2/120 days (1.7%)
 
 ---
 
 ## Phase 1: Foundation & Infrastructure (Days 1-15)
 
 - [x] **Day 1**: Project Structure & Development Environment
-- [ ] **Day 2**: Infrastructure as Code - Database Setup
+- [x] **Day 2**: Infrastructure as Code - Database Setup
 - [ ] **Day 3**: Infrastructure - Message Queue Setup
 - [ ] **Day 4**: Observability Stack - Monitoring Setup
 - [ ] **Day 5**: Security Foundation - Secrets Management
@@ -273,6 +273,35 @@
   - Set up 8 separate database users with proper permissions
   - Write init-databases.sql script
   - Add health checks to containers
+
+---
+
+### Day 2: Infrastructure as Code - Database Setup
+
+**Date**: 2026-10-29  
+**Status**: ✅ Completed
+
+**What I Built:**
+
+- ✅ `compose.yml` with PostgreSQL 15 (`bank_db_pg`) and Oracle XE 21c (`oracle-ledger`), both with health checks
+- ✅ Postgres init script: 7 databases (`accounts_db`, `api_gateway_db`, `audit_db`, `iam_db`, `notifications_db`, `payments_db`, `transactions_db`), each with its own `<service>_user`
+- ✅ Isolation: `REVOKE CONNECT ... FROM PUBLIC` + per-user `GRANT CONNECT`; cross-database login is refused
+- ✅ Oracle init script: `ledger` user in `XEPDB1` with limited grants; `system.help` not readable
+
+**Key Learnings:**
+
+- Postgres grants `CONNECT` to `PUBLIC` by default, so `GRANT` alone does not isolate databases
+- The Oracle XE image ships a pre-built DB, so `/opt/oracle/scripts/setup` is skipped; use `scripts/startup` with an idempotent script
+- `ALTER ROLE ... RENAME` clears the password in Postgres
+
+**Challenges Faced:**
+
+- `ledger_user` had no `CREATE SESSION` (init script never ran) -> fixed via startup mount
+- Naming mismatches between docs and setup -> standardized on plural `_db` names and `<service>s_user`
+
+**Tomorrow's Focus:**
+
+- **Day 3**: Message queue setup (Kafka + Zookeeper + Kafka UI, topics)
 
 ---
 

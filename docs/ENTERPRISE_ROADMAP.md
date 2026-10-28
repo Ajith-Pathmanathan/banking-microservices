@@ -101,13 +101,13 @@ GRANT ALL PRIVILEGES ON DATABASE {service}_db TO {service}_user;
 
 **DONE WHEN**:
 
-- [ ] `docker compose up -d postgres` then `docker compose ps` shows **healthy**, not just running
-- [ ] `psql -h localhost -U iam_user -d iam_db -c '\dt'` connects
-- [ ] `psql -h localhost -U iam_user -d accounts_db` is **refused** — run it and see the error
-- [ ] Every PostgreSQL-backed service has its own database and user, each owning only its own database
-- [ ] `docker exec -it oracle-ledger sqlplus ledger/<password>@FREEPDB1` connects and `SELECT USER FROM dual;` returns `LEDGER`
-- [ ] The `ledger` Oracle user cannot read any other schema (`SELECT * FROM system.help` fails)
-- [ ] `docker compose ps` shows **both** database containers healthy
+- [x] `docker compose up -d postgres` then `docker compose ps` shows **healthy**, not just running
+- [x] `psql -h localhost -U iam_user -d iam_db -c '\dt'` connects
+- [x] `psql -h localhost -U iam_user -d accounts_db` is **refused** — run it and see the error
+- [x] Every PostgreSQL-backed service has its own database and user, each owning only its own database
+- [x] `docker exec -it oracle-ledger sqlplus ledger/<password>@//localhost:1521/XEPDB1` connects and `SELECT USER FROM dual;` returns `LEDGER` (Oracle XE 21c uses `XEPDB1`)
+- [x] The `ledger` Oracle user cannot read any other schema (`SELECT * FROM system.help` fails)
+- [x] `docker compose ps` shows **both** database containers healthy
 
 ---
 
