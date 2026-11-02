@@ -24,7 +24,7 @@
 
 - [x] **Day 1**: Project Structure & Development Environment
 - [x] **Day 2**: Infrastructure as Code - Database Setup
-- [ ] **Day 3**: Infrastructure - Message Queue Setup
+- [x] **Day 3**: Infrastructure - Message Queue Setup
 - [ ] **Day 4**: Observability Stack - Monitoring Setup
 - [ ] **Day 5**: Security Foundation - Secrets Management
 - [ ] **Day 6**: Protocol Buffers - Service Contracts
