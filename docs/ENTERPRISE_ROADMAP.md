@@ -158,16 +158,27 @@ GRANT ALL PRIVILEGES ON DATABASE {service}_db TO {service}_user;
 
 **Task** (2 hours):
 
-1. Add to `docker-compose.yml`:
-   - Prometheus (scrape configs for all services)
-   - Grafana (with datasource pre-configured)
-   - Jaeger (distributed tracing)
-2. Create initial Grafana dashboard structure
-3. Define SLOs (Service Level Objectives) for banking:
+> No services exist yet on Day 4, so this day builds the **platform** and proves it works against what *is* running (infrastructure + the observability tools themselves). Service targets are declared now and will show DOWN until each service is built.
+
+1. Add to `compose.yml`:
+   - Prometheus (pinned image, config mounted read-only, data volume)
+   - Grafana (datasource + dashboard provider provisioned from files, credentials from `.env`)
+   - Jaeger (OTLP 4317/4318 enabled, UI on 16686)
+2. Scrape targets that can be UP today:
+   - `prometheus`, `jaeger` (self-metrics on :14269)
+   - Infra exporters: `postgres-exporter`, `redis-exporter`, `kafka-exporter` (attach Kafka to the shared network first)
+   - Container metrics via `cadvisor` (optional)
+3. Declare the 8 service targets (ports 8000-8007) in a separate `file_sd` file so they can be added without editing `prometheus.yml`. Expected state: DOWN until built. Document which metrics path each uses (`/actuator/prometheus`; Gateway is WebFlux but also Actuator).
+4. Create the initial Grafana dashboard structure: scrape health, latency P99 (balance/transfer), availability, infra panels (Postgres connections, Kafka lag). Panels with no data yet are fine.
+5. Add baseline alert rules (`rules/*.yml`): `TargetDown`, `PrometheusConfigReloadFailed`. Alertmanager is deferred to Day 87.
+6. Prove tracing works without a service: send a synthetic span to Jaeger via OTLP (`curl` to `:4318/v1/traces`) and find it in the UI.
+7. Define SLOs (Service Level Objectives) for banking in `docs/operations/slos.md`:
    - P99 latency < 100ms for balance checks
    - P99 latency < 500ms for transfers
    - 99.99% uptime (4 nines = 52 minutes downtime/year)
    - Zero data loss tolerance
+   - Each SLO paired with its SLI PromQL query and measurement window
+8. Record what is deferred: instrumenting services (Micrometer), ELK/Loki logging, Alertmanager, SLO burn-rate alerts.
 
 **Research Questions**:
 
@@ -177,10 +188,11 @@ GRANT ALL PRIVILEGES ON DATABASE {service}_db TO {service}_user;
 
 **DONE WHEN**:
 
-- [ ] Prometheus `/targets` shows every configured scrape target as UP
-- [ ] Grafana starts with the Prometheus datasource already provisioned — no manual clicking
-- [ ] Jaeger UI loads at :16686
-- [ ] `docs/operations/slos.md` states numeric latency and availability targets
+- [ ] Prometheus `/targets` shows every target that exists today (Prometheus, Jaeger, infra exporters) as UP; the 8 service targets are declared and expected DOWN
+- [ ] Grafana starts with the Prometheus datasource and a dashboard already provisioned — no manual clicking
+- [ ] Jaeger UI loads at :16686 and a synthetic OTLP span is searchable
+- [ ] `TargetDown` alert fires when you stop an exporter, then resolves
+- [ ] `docs/operations/slos.md` states numeric latency and availability targets with SLI queries
 
 ---
 
