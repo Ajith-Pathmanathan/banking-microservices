@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Status
 
-This is a **documentation-first** learning project. All architecture is documented in `docs/` but no source code has been written yet. Implementation follows the 120-day roadmap in `docs/ENTERPRISE_ROADMAP.md`. Read relevant docs before implementing any service.
+This is a **documentation-first** learning project. All architecture is documented in `docs/` but no source code has been written yet. Implementation follows the 120-day roadmap in `learning/ENTERPRISE_ROADMAP.md`. Read relevant docs before implementing any service.
 
 ## Tech Stack
 
@@ -118,5 +118,5 @@ Account balances have four components: `total`, `available`, `pending`, `hold`. 
 - `DECISION.md` — ADRs (ADR-010: per-service data access strategy)
 - `docs/security/security-overview.md` — auth and secrets
 - `docs/infrastructure/docker/docker-setup.md` — Docker Compose config
-- `docs/ENTERPRISE_ROADMAP.md` — 120-day implementation plan with daily tasks
-- `QUICK_REFERENCE.md` — patterns and commands cheat sheet
+- `learning/ENTERPRISE_ROADMAP.md` — 120-day implementation plan with daily tasks
+- `learning/QUICK_REFERENCE.md` — patterns and commands cheat sheet

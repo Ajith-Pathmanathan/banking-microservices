@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, and writes a detailed teaching report to reviews/. Use when the user asks to "review my code", "review day N", "review the infra", or "check my work".
+description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, and writes a detailed teaching report to learning/reviews/. Use when the user asks to "review my code", "review day N", "review the infra", or "check my work".
 argument-hint: "[day-number | path | commit-range]  (omit to review uncommitted changes)"
 ---
 
@@ -23,8 +23,8 @@ Don't modify the reviewed files. Only write the review report.
 ## 1. Determine scope
 
 From `$ARGUMENTS`:
-- **number** → day N: read its section in `docs/ENTERPRISE_ROADMAP.md` (incl. DONE WHEN) and
-  `tasks/day-NN.md` if it exists; review the files that day produced (recent `git log --stat`
+- **number** → day N: read its section in `learning/ENTERPRISE_ROADMAP.md` (incl. DONE WHEN) and
+  `learning/tasks/day-NN.md` if it exists; review the files that day produced (recent `git log --stat`
   plus uncommitted changes).
 - **path** → that file/directory.
 - **commit range** (e.g. `HEAD~3..HEAD`) → `git diff <range>` and the touched files.
@@ -185,7 +185,7 @@ issue needs a decision, recommend writing a new ADR and outline its Context/Deci
 
 ## 3. Write the report
 
-Create `reviews/day-NN-review.md` (or `reviews/<yyyy-mm-dd>-<short-scope>.md` when no day). If the
+Create `learning/reviews/day-NN-review.md` (or `learning/reviews/<yyyy-mm-dd>-<short-scope>.md` when no day). If the
 file exists, write `...-v2.md` etc. so earlier reviews stay as history.
 
 ```markdown

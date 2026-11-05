@@ -1,11 +1,11 @@
 # Project Skills — How to Use
 
-Two Claude Code skills support the 120-day roadmap (`docs/ENTERPRISE_ROADMAP.md`):
+Two Claude Code skills support the 120-day roadmap (`learning/ENTERPRISE_ROADMAP.md`):
 
 | Skill | What it does | Output |
 |-------|--------------|--------|
-| `/day-task` | Builds a production-grade learning + task plan for a roadmap day | `tasks/day-NN.md` |
-| `/review-code` | Reviews your code, infra and the whole architecture as a fintech architect / Java tech lead | `reviews/day-NN-review.md` |
+| `/day-task` | Builds a production-grade learning + task plan for a roadmap day | `learning/tasks/day-NN.md` |
+| `/review-code` | Reviews your code, infra and the whole architecture as a fintech architect / Java tech lead | `learning/reviews/day-NN-review.md` |
 
 Skills live in `.claude/skills/<name>/SKILL.md`. Claude Code loads them automatically when you
 start it from this repo's root folder.
@@ -15,13 +15,13 @@ start it from this repo's root folder.
 ## Daily workflow
 
 ```text
-1. /day-task            → read tasks/day-NN.md (Learn → Design → Build)
+1. /day-task            → read learning/tasks/day-NN.md (Learn → Design → Build)
 2. Research + design    → answer the "Check your understanding" questions
 3. Write the code       → type it yourself, commit in small steps
-4. /review-code N       → read reviews/day-NN-review.md
+4. /review-code N       → read learning/reviews/day-NN-review.md
 5. Fix findings         → 🔴 and 🟠 first, then 🟡
 6. /review-code N       → re-review (saved as day-NN-review-v2.md)
-7. Tick the day in PROGRESS_TRACKER.md
+7. Tick the day in learning/PROGRESS_TRACKER.md
 ```
 
 ---
@@ -38,13 +38,13 @@ start it from this repo's root folder.
 
 You can also ask in plain words: "plan day 7", "what should I do next?".
 
-### Basic mode (default) — `tasks/day-NN.md`
+### Basic mode (default) — `learning/tasks/day-NN.md`
 
 A plan that fits in **2 hours**: short Learn section (key concepts, research questions, a few
 links), Build tasks whose estimates add up to ≤ 120 min, DONE WHEN, a few pitfalls, and a
-one-line list of what was deferred. Deferred items are collected in `tasks/ADVANCED_BACKLOG.md`.
+one-line list of what was deferred. Deferred items are collected in `learning/tasks/ADVANCED_BACKLOG.md`.
 
-### Advanced mode — `tasks/advanced/day-NN-advanced.md`
+### Advanced mode — `learning/tasks/advanced/day-NN-advanced.md`
 
 The full plan below, meant for a second pass once the 120-day project is complete.
 
@@ -60,7 +60,7 @@ The full plan below, meant for a second pass once the 120-day project is complet
 - The full production path is usually more than 2 hours. Do the Core path first, and spread the
   Hardening tasks over the next sessions.
 - The plan gives hints, not full code, so you build muscle memory by typing it yourself.
-- If `tasks/day-NN.md` already exists, Claude asks before overwriting it.
+- If `learning/tasks/day-NN.md` already exists, Claude asks before overwriting it.
 
 ---
 
@@ -121,8 +121,8 @@ production-readiness gaps, a learning plan and reflection questions.
 ```text
 .claude/skills/day-task/SKILL.md      # plan generator instructions
 .claude/skills/review-code/SKILL.md   # reviewer instructions
-tasks/                                # generated day plans
-reviews/                              # generated review reports
+learning/tasks/                       # generated day plans
+learning/reviews/                     # generated review reports
 ```
 
 ## Customising

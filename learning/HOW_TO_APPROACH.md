@@ -40,7 +40,7 @@ The real deliverable is understanding. Code is just proof you understood.
 
 **What to do:**
 
-1. Open `docs/ENTERPRISE_ROADMAP.md`
+1. Open `learning/ENTERPRISE_ROADMAP.md`
 2. Read today's Goal + Theory + Task (5 min)
 3. Skim the Research Questions (2 min)
 4. Check if you need any prerequisites from previous days (3 min)

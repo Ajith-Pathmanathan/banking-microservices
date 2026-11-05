@@ -1,7 +1,7 @@
 ---
 name: day-task
 description: Generate a task and learning plan for a roadmap day of the banking-microservices project. Default is a focused 2-hour BASIC plan (core concepts + tasks that meet DONE WHEN); "advanced" gives the full enterprise-depth plan (regulation, hardening, failure modes). Use when the user asks for "today's task", "plan day N", "generate tasks for day N", or "what should I do next".
-argument-hint: "[day-number] [advanced]  (omit the day to use the next unchecked day in PROGRESS_TRACKER.md)"
+argument-hint: "[day-number] [advanced]  (omit the day to use the next unchecked day in learning/PROGRESS_TRACKER.md)"
 ---
 
 # Generate a day plan
@@ -22,13 +22,13 @@ illustrative snippets are fine; full classes and method bodies are not.
 ## 1. Pick the day and mode
 
 - If `$ARGUMENTS` holds a number, use that day. Otherwise use the first unchecked
-  `- [ ] **Day N**` in `PROGRESS_TRACKER.md`.
+  `- [ ] **Day N**` in `learning/PROGRESS_TRACKER.md`.
 - Mode is `advanced` if `$ARGUMENTS` contains that word, else basic.
 - Tell the user which day and mode you picked in one line.
 
 ## 2. Gather context
 
-1. The day's section in `docs/ENTERPRISE_ROADMAP.md` (`grep -n "Day N:"`, read to the next `---`):
+1. The day's section in `learning/ENTERPRISE_ROADMAP.md` (`grep -n "Day N:"`, read to the next `---`):
    Goal, Theory, Task, Research Questions, DONE WHEN.
 2. The docs the day touches: `docs/services/<service>/overview.md`, `docs/patterns/*.md`,
    `docs/architecture/*.md`, `docs/infrastructure/**`. Advanced mode also reads
@@ -43,7 +43,7 @@ illustrative snippets are fine; full classes and method bodies are not.
 
 ## 3a. Basic mode (default) — write the plan
 
-Write to `tasks/day-NN.md` (zero-padded). If it exists, ask before overwriting.
+Write to `learning/tasks/day-NN.md` (zero-padded). If it exists, ask before overwriting.
 
 ```markdown
 # Day N: <title>
@@ -52,7 +52,7 @@ Write to `tasks/day-NN.md` (zero-padded). If it exists, ask before overwriting.
 **Why a bank cares**: <1–2 sentences>
 **Prerequisites**: <prior-day deliverables, ✅/❌>
 **Time**: ~2h (task estimates add up to ≤ 120 min)
-**Advanced version**: `tasks/advanced/day-NN-advanced.md` — after the project is done.
+**Advanced version**: `learning/tasks/advanced/day-NN-advanced.md` — after the project is done.
 
 ## Part 1 — Learn (≤15 min read)
 6–10 bullets: only the concepts needed to do today's tasks, each defined in plain words.
@@ -84,7 +84,7 @@ Basic-mode rules:
   (BigDecimal money, double-entry, idempotency, ADR-010 data access) whenever the day touches them.
 - No sections on regulation, failure-mode tables, threat models, trade-off matrices, production
   checklists or stretch goals — those belong to advanced mode.
-- Append (or update) the day's row in `tasks/ADVANCED_BACKLOG.md`: day, topic, deferred items,
+- Append (or update) the day's row in `learning/tasks/ADVANCED_BACKLOG.md`: day, topic, deferred items,
   link to `advanced/day-NN-advanced.md` (the file may not exist yet; it is generated later
   with `/day-task N advanced`).
 - Finish with a short chat summary: day, file written, task count and total minutes, what was
@@ -92,7 +92,7 @@ Basic-mode rules:
 
 ## 3b. Advanced mode — write the plan
 
-Write to `tasks/advanced/day-NN-advanced.md`. If it exists, ask before overwriting.
+Write to `learning/tasks/advanced/day-NN-advanced.md`. If it exists, ask before overwriting.
 The user wants **enterprise fintech experience** here: teach the topic the way a senior
 engineer at a bank or payments company knows it — domain, regulation, failure modes,
 operations, best practices — nothing skipped. Assume the basic plan for this day is already
@@ -224,6 +224,6 @@ Optional advanced extensions (scale, multi-region, chaos testing, performance tu
 - Use real paths and names from the repo; stay consistent with what already exists.
 - Be accurate. If unsure about a regulation detail or version, verify with WebSearch
   or say it needs checking — never invent facts, numbers or citations.
-- Don't edit `ENTERPRISE_ROADMAP.md` or `PROGRESS_TRACKER.md`.
+- Don't edit `learning/ENTERPRISE_ROADMAP.md` or `learning/PROGRESS_TRACKER.md`.
 - Advanced mode: finish with a short chat summary: day, file written, core vs hardening task
   counts, hours estimate, missing prerequisites.

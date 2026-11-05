@@ -4,7 +4,7 @@
 **Why a bank cares**: A bank must *notice* failures fast (regulators ask "how quickly did you detect it?"). You can't manage what you can't measure.
 **Prerequisites**: Day 2 Postgres/Oracle ✅ · Day 3 Kafka ✅ (but on a different Docker network)
 **Time**: ~2h (task estimates add up to 120 min)
-**Advanced version** (exporters, alert tests, hardening, regulation, runbooks): [`tasks/advanced/day-04-advanced.md`](advanced/day-04-advanced.md) — do it after the project is done.
+**Advanced version** (exporters, alert tests, hardening, regulation, runbooks): [`learning/tasks/advanced/day-04-advanced.md`](advanced/day-04-advanced.md) — do it after the project is done.
 
 ---
 
@@ -112,4 +112,4 @@ Folder for today's config: `infrastructure/monitoring/`
 ## Deferred to the advanced pass (after the project)
 
 Postgres/Redis/Kafka exporters with least-privilege users · Redis in compose · Oracle exporter · Kafka JMX metrics · more alert rules + `promtool` unit tests · recording rules · SLI PromQL queries & error budgets · container hardening · runbook + ADR-011 · regulation (DORA, SOC 2, PCI) · verification script.
-Full details: [`tasks/advanced/day-04-advanced.md`](advanced/day-04-advanced.md)
+Full details: [`learning/tasks/advanced/day-04-advanced.md`](advanced/day-04-advanced.md)

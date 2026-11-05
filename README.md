@@ -10,18 +10,18 @@ Welcome to the comprehensive documentation for building a production-grade banki
 
 | Resource                                                | Purpose                                        | When to Use                                |
 | ------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------ |
-| **[📅 Enterprise Roadmap](docs/ENTERPRISE_ROADMAP.md)** | 120-day day-by-day implementation plan         | **Your primary guide** - Follow this daily |
-| **[📖 How to Approach Each Day](HOW_TO_APPROACH.md)**   | Daily workflow and learning methodology        | Read this first, reference daily           |
-| **[⚡ Quick Reference](QUICK_REFERENCE.md)**            | Patterns, concepts, commands cheat sheet       | Keep open while coding                     |
-| **[📊 Progress Tracker](PROGRESS_TRACKER.md)**          | Track what you've built, challenges, learnings | Update daily                               |
+| **[📅 Enterprise Roadmap](learning/ENTERPRISE_ROADMAP.md)** | 120-day day-by-day implementation plan         | **Your primary guide** - Follow this daily |
+| **[📖 How to Approach Each Day](learning/HOW_TO_APPROACH.md)**   | Daily workflow and learning methodology        | Read this first, reference daily           |
+| **[⚡ Quick Reference](learning/QUICK_REFERENCE.md)**            | Patterns, concepts, commands cheat sheet       | Keep open while coding                     |
+| **[📊 Progress Tracker](learning/PROGRESS_TRACKER.md)**          | Track what you've built, challenges, learnings | Update daily                               |
 | **[🗺️ Documentation Map](docs/DOCUMENTATION-MAP.md)**   | Navigation to all 20+ technical docs           | Reference for deep dives                   |
 
 ### 🚀 Your First Steps
 
-1. **Read**: [How to Approach Each Day](HOW_TO_APPROACH.md) (understand the learning methodology)
-2. **Start**: [Day 1 in the Roadmap](docs/ENTERPRISE_ROADMAP.md) (project structure setup)
-3. **Reference**: [Quick Reference](QUICK_REFERENCE.md) (bookmark for patterns & commands)
-4. **Track**: [Progress Tracker](PROGRESS_TRACKER.md) (log your daily progress)
+1. **Read**: [How to Approach Each Day](learning/HOW_TO_APPROACH.md) (understand the learning methodology)
+2. **Start**: [Day 1 in the Roadmap](learning/ENTERPRISE_ROADMAP.md) (project structure setup)
+3. **Reference**: [Quick Reference](learning/QUICK_REFERENCE.md) (bookmark for patterns & commands)
+4. **Track**: [Progress Tracker](learning/PROGRESS_TRACKER.md) (log your daily progress)
 
 **Time Commitment**: 2 hours/day × 120 days = 240 hours total
 
