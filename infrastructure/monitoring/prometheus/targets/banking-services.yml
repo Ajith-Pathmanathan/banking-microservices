@@ -1,0 +1,47 @@
+- targets:
+    - "api-gateway:8000"
+  labels:
+    service: api-gateway
+    lifecycle: planned
+
+- targets:
+    - "iam-service:8001"
+  labels:
+    service: iam-service
+    lifecycle: planned
+
+- targets:
+    - "account-service:8002"
+  labels:
+    service: account-service
+    lifecycle: planned
+
+- targets:
+    - "ledger-service:8003"
+  labels:
+    service: ledger-service
+    lifecycle: planned
+
+- targets:
+    - "transaction-service:8004"
+  labels:
+    service: transaction-service
+    lifecycle: planned
+
+- targets:
+    - "payment-service:8005"
+  labels:
+    service: payment-service
+    lifecycle: planned
+
+- targets:
+    - "notification-service:8006"
+  labels:
+    service: notification-service
+    lifecycle: planned
+
+- targets:
+    - "audit-service:8007"
+  labels:
+    service: audit-service
+    lifecycle: planned
