@@ -1,7 +1,7 @@
 ---
 name: day-task
-description: Generate a task and learning plan for a roadmap day of the banking-microservices project. Default is a focused 2-hour BASIC plan (core concepts + tasks that meet DONE WHEN); "advanced" gives the full enterprise-depth plan (regulation, hardening, failure modes). Use when the user asks for "today's task", "plan day N", "generate tasks for day N", or "what should I do next".
-argument-hint: "[day-number] [advanced]  (omit the day to use the next unchecked day in learning/PROGRESS_TRACKER.md)"
+description: Generate a task and learning plan for a roadmap day of the banking-microservices project and put it on the day's Jira story (sub-tasks included). Default is a focused 2-hour BASIC plan (core concepts + tasks that meet DONE WHEN); "advanced" gives the full enterprise-depth plan (regulation, hardening, failure modes). Use when the user asks for "today's task", "plan day N", "generate tasks for day N", or "what should I do next".
+argument-hint: "[day-number] [advanced]  (omit the day to use the next roadmap day that is not Done in Jira)"
 ---
 
 # Generate a day plan
@@ -21,8 +21,14 @@ illustrative snippets are fine; full classes and method bodies are not.
 
 ## 1. Pick the day and mode
 
-- If `$ARGUMENTS` holds a number, use that day. Otherwise use the first unchecked
-  `- [ ] **Day N**` in `learning/PROGRESS_TRACKER.md`.
+- If `$ARGUMENTS` holds a number, use that day. Otherwise use the lowest-numbered roadmap
+  story that is not Done in Jira:
+  `.claude/skills/jira/jira.sh search 'project = <KEY> AND labels = roadmap AND statusCategory != Done'`
+  (the project key is in the wrapper's config; `jira.sh meta` prints it).
+- If Jira has no roadmap stories yet, tell the user to run `/jira setup` first and stop.
+- Days 1–5 already have their plan in `learning/tasks/day-NN.md`. If the picked day is one of
+  them and that file exists, point the user to the file and stop; publish it to Jira only if
+  the user asked for that day by number.
 - Mode is `advanced` if `$ARGUMENTS` contains that word, else basic.
 - Tell the user which day and mode you picked in one line.
 
@@ -43,7 +49,9 @@ illustrative snippets are fine; full classes and method bodies are not.
 
 ## 3a. Basic mode (default) — write the plan
 
-Write to `learning/tasks/day-NN.md` (zero-padded). If it exists, ask before overwriting.
+**Where the plan goes: Jira, not a file.** From Day 6 onward nothing is written to
+`learning/tasks/`. (Days 1–5 keep their existing files.) Build the plan with the structure
+below, then publish it as described in section 4.
 
 ```markdown
 # Day N: <title>
@@ -52,7 +60,7 @@ Write to `learning/tasks/day-NN.md` (zero-padded). If it exists, ask before over
 **Why a bank cares**: <1–2 sentences>
 **Prerequisites**: <prior-day deliverables, ✅/❌>
 **Time**: ~2h (task estimates add up to ≤ 120 min)
-**Advanced version**: `learning/tasks/advanced/day-NN-advanced.md` — after the project is done.
+**Advanced version**: run `/day-task N advanced` after the project is done.
 
 ## Part 1 — Learn (≤15 min read)
 6–10 bullets: only the concepts needed to do today's tasks, each defined in plain words.
@@ -84,15 +92,18 @@ Basic-mode rules:
   (BigDecimal money, double-entry, idempotency, ADR-010 data access) whenever the day touches them.
 - No sections on regulation, failure-mode tables, threat models, trade-off matrices, production
   checklists or stretch goals — those belong to advanced mode.
-- Append (or update) the day's row in `learning/tasks/ADVANCED_BACKLOG.md`: day, topic, deferred items,
-  link to `advanced/day-NN-advanced.md` (the file may not exist yet; it is generated later
-  with `/day-task N advanced`).
-- Finish with a short chat summary: day, file written, task count and total minutes, what was
+- Deferred items go on the story as a final "Deferred to the advanced pass" section **and**
+  onto the day's advanced backlog ticket (section 4a). Do not add rows to
+  `learning/tasks/ADVANCED_BACKLOG.md` for Day 6 and later.
+- Finish with a short chat summary: day, story key, sub-task count and total minutes, what was
   deferred, missing prerequisites.
 
 ## 3b. Advanced mode — write the plan
 
-Write to `learning/tasks/advanced/day-NN-advanced.md`. If it exists, ask before overwriting.
+Publish to the day's **advanced backlog ticket** (section 4a), not to the day's story: Parts
+1–2 and 4–9 become that ticket's description, and each Part 3 task becomes a sub-task of it
+labelled `advanced`. The day's story and its basic sub-tasks are left untouched. Nothing is
+written to `learning/tasks/advanced/`.
 The user wants **enterprise fintech experience** here: teach the topic the way a senior
 engineer at a bank or payments company knows it — domain, regulation, failure modes,
 operations, best practices — nothing skipped. Assume the basic plan for this day is already
@@ -209,8 +220,47 @@ Optional advanced extensions (scale, multi-region, chaos testing, performance tu
 
 ## Part 9 — Reflection & log
 - What did I learn? - What would break at 10× load? - What would an auditor ask?
-- Add an entry to the daily log / PROGRESS_TRACKER notes.
+- Add what you learned as a comment on the day's Jira story.
 ```
+
+## 4. Publish to Jira
+
+Use `.claude/skills/jira/jira.sh`; follow the conventions and privacy rules in
+`.claude/skills/jira/SKILL.md` (wiki text, never the site URL or email in any text).
+
+1. Find the day's story: `jira.sh search 'project = <KEY> AND labels = "day-NN"'`.
+   If it is missing, create it the way `/jira setup` would (label, epic, release).
+2. If the story already has sub-tasks, a plan was published before: ask before replacing it,
+   and never delete sub-tasks that are In Progress or Done.
+3. Story description (`jira.sh update <KEY> --desc-file <file>`), converted to wiki text:
+   the header lines (Goal, Why a bank cares, Prerequisites, Time), Part 1 Learn, Part 3 DONE
+   WHEN, Part 4 Pitfalls, and the Deferred list.
+4. One sub-task per task T0…Tn (`jira.sh create --type <subtask type> --parent <KEY>`):
+   summary `T1. <verb-first title> (~20 min)`; description holds Create/modify, Requirements,
+   Hint and Verify.
+5. Remind the user of the workflow: move a sub-task to In Progress when starting it and to
+   Done when its Verify step passes, and write commit messages as
+   `<ticket key> <type>(<scope>): <what>`, for example `KAN-42 feat(vault): add seed script`.
+6. Run `jira.sh export` so the repo backup includes the new plan.
+
+## 4a. The advanced backlog ticket
+
+Advanced work is kept apart from the 2-hour day so it never blocks a sprint. Each day has at
+most one advanced ticket, and it waits in the backlog until the 120 days are done.
+
+- **Find or create** (never duplicate): `jira.sh search 'project = <KEY> AND labels = "adv-day-NN"'`.
+  If missing, create it: type `Task`, summary `Day N (advanced): <roadmap title>`, labels
+  `advanced` and `adv-day-NN` (same zero-padding as `day-NN`), parent = the `Advanced Pass`
+  epic (label `epic-advanced-pass`; create the epic if it does not exist), **no fix version
+  and no sprint**. Then `jira.sh link <advanced KEY> <story KEY>`.
+- It must **not** carry the `roadmap` or `day-NN` labels: those identify the day's story and
+  the progress counts.
+- **Basic mode** writes the Deferred list into this ticket's description as a bullet list
+  under `h2. Deferred from the basic plan`, so the backlog fills up as the days go by.
+- **Advanced mode** replaces the description with the full plan (Parts 1–2 and 4–9, keeping
+  the deferred list at the end) and adds one sub-task per Part 3 task, labelled `advanced`.
+  If the ticket already has sub-tasks, ask before replacing them.
+- Leave the ticket in To Do. It is only pulled into a sprint when the user asks for it.
 
 ## Rules
 
@@ -224,6 +274,7 @@ Optional advanced extensions (scale, multi-region, chaos testing, performance tu
 - Use real paths and names from the repo; stay consistent with what already exists.
 - Be accurate. If unsure about a regulation detail or version, verify with WebSearch
   or say it needs checking — never invent facts, numbers or citations.
-- Don't edit `learning/ENTERPRISE_ROADMAP.md` or `learning/PROGRESS_TRACKER.md`.
-- Advanced mode: finish with a short chat summary: day, file written, core vs hardening task
+- Don't edit `learning/ENTERPRISE_ROADMAP.md` or `learning/PROGRESS_TRACKER.md`. Progress is
+  tracked in Jira from Day 6; the tracker file is history.
+- Advanced mode: finish with a short chat summary: day, story key, core vs hardening task
   counts, hours estimate, missing prerequisites.

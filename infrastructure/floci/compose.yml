@@ -1,0 +1,31 @@
+# Floci - local AWS emulator (free LocalStack alternative)
+# Runs separately from the main stack in infrastructure/docker.
+#
+# Start:  docker compose -f infrastructure/floci/compose.yml up -d
+# Use:    aws --endpoint-url http://localhost:4566 s3 ls
+#         (any dummy credentials work, e.g. AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test)
+
+services:
+  floci:
+    # Official image moved from hectorvent/floci to floci/floci.
+    # Pin FLOCI_VERSION to a real release tag instead of "latest" once you pick one.
+    # Use the "-compat" tag variant if you need the AWS CLI / boto3 inside the container for init scripts.
+    image: floci/floci:${FLOCI_VERSION:-latest}
+    container_name: bank-floci
+    restart: unless-stopped
+    ports:
+      # Bind to localhost only - the emulator has no real authentication
+      - "127.0.0.1:4566:4566"
+    environment:
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    networks:
+      - floci-network
+
+networks:
+  floci-network:
+    driver: bridge

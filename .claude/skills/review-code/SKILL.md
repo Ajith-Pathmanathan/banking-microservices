@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, and writes a detailed teaching report to learning/reviews/. Use when the user asks to "review my code", "review day N", "review the infra", or "check my work".
+description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, and records the findings as Jira tickets linked to the day's story. Use when the user asks to "review my code", "review day N", "review the infra", or "check my work".
 argument-hint: "[day-number | path | commit-range]  (omit to review uncommitted changes)"
 ---
 
@@ -18,14 +18,17 @@ For every finding, explain the concept behind it as if teaching: what the rule i
 the industry follows it, what goes wrong in a real bank if you ignore it, and what to study
 next. Be direct and specific, never condescending. Praise good work concretely.
 
-Don't modify the reviewed files. Only write the review report.
+Don't modify the reviewed files. Only record the review (section 3).
 
 ## 1. Determine scope
 
 From `$ARGUMENTS`:
 - **number** → day N: read its section in `learning/ENTERPRISE_ROADMAP.md` (incl. DONE WHEN) and
-  `learning/tasks/day-NN.md` if it exists; review the files that day produced (recent `git log --stat`
-  plus uncommitted changes).
+  the day's plan (the Jira story labelled `day-NN` and its sub-tasks, via
+  `.claude/skills/jira/jira.sh search`; for Days 1–5, `learning/tasks/day-NN.md`); review the files that day produced (recent `git log --stat`
+  plus uncommitted changes). Also load the day's **Deferred list**: the story's "Deferred to
+  the advanced pass" section and the `adv-day-NN` ticket (for Days 1–5, the day's row in
+  `learning/tasks/ADVANCED_BACKLOG.md`). Section 3 uses it to decide what blocks the day.
 - **path** → that file/directory.
 - **commit range** (e.g. `HEAD~3..HEAD`) → `git diff <range>` and the touched files.
 - **empty** → `git diff HEAD` plus untracked files (`git status --porcelain`); if it maps to
@@ -145,7 +148,8 @@ standards when a finding depends on them — never guess.
 - OpenAPI (springdoc) annotations: summary, request/response schemas, error responses, idempotency header.
 - Proto and Kafka event schemas documented field by field.
 - README/overview updated; ADR added for any architectural decision.
-- Commits: small, focused, Conventional Commits style (`feat(ledger): ...`), meaningful messages;
+- Commits: small, focused, ticket key first and then Conventional Commits style
+  (`KAN-42 feat(ledger): ...`, the project convention in `CLAUDE.md`), meaningful messages;
   PR-sized changes; no unrelated changes mixed in; `.gitignore` covers build output and secrets.
 - Consistent formatting (e.g. Spotless/Checkstyle), no TODOs without a ticket/reason.
 
@@ -183,10 +187,53 @@ explanation depth: what's wrong, why it matters with a failure scenario, the rec
 (with alternatives and trade-offs), which docs/ADRs/code to change, and topics to learn. If an
 issue needs a decision, recommend writing a new ADR and outline its Context/Decision/Consequences.
 
-## 3. Write the report
+## 3. Record the review in Jira
 
-Create `learning/reviews/day-NN-review.md` (or `learning/reviews/<yyyy-mm-dd>-<short-scope>.md` when no day). If the
-file exists, write `...-v2.md` etc. so earlier reviews stay as history.
+From Day 6 onward nothing is written to `learning/reviews/`; the review lives in Jira.
+(Reports for Days 1–5 stay where they are.) Write the review with the structure below, then
+publish it with `.claude/skills/jira/jira.sh`, following the conventions and privacy rules in
+`.claude/skills/jira/SKILL.md` (wiki text; never the site URL or email in any text).
+
+1. Find the story the review belongs to (`labels = "day-NN"`). With no day in scope, use the
+   story of the day the changed files belong to; if none fits, ask the user which ticket.
+2. Search for earlier review tickets of that day (`labels = review AND labels = "day-NN"`).
+   For each earlier finding: fixed → move it to Done; still present → leave it open and add a
+   comment; do not create a second ticket for the same problem.
+3. Sort every new finding into one of three groups before creating anything. The review bar
+   stays the same in all three; only where the finding is recorded and whether it blocks the
+   day changes.
+   - **Deferred**: a 🟠, 🟡 or 🔵 finding about a topic on the day's Deferred list (work the
+     2-hour plan chose to postpone, such as hardening, extra tests or runbooks). No review
+     ticket. Add it to the day's advanced backlog ticket (`adv-day-NN`; create it as
+     `/day-task` section 4a describes if it is missing) as a comment titled
+     `Review findings <yyyy-mm-dd>` in the F-format. It does not block the story.
+     A 🔴 finding is **never** deferred: money loss, data corruption or a security breach in
+     what was actually built (a committed secret, a single-sided posting) blocks the day even
+     if the topic is on the Deferred list.
+   - **Architecture (system)**: a section K finding about the system outside the day's files.
+     Labels `review` and `review-arch`, **no** `day-NN` label. First search the whole project
+     (`labels = "review-arch"`): if a ticket for the same problem exists, add a comment with
+     the new evidence instead of creating another. Link a new one to the story where it was
+     first found. State when it must be fixed (now / before service X is built / before
+     go-live); only "fix now" blocks the day.
+   - **Day finding**: everything else, recorded as below.
+
+   One ticket per new 🔴, 🟠 and 🟡 day finding, labels `review` and `day-NN`, linked to the story
+   (`jira.sh link`):
+   - 🔴 Critical → Bug, priority Highest · 🟠 Major → Bug, priority High · 🟡 Minor → Task,
+     priority Low. (Use `jira.sh meta` for the type and priority names that exist; fall back to
+     Task with label `bug`.)
+   - Summary: `[Review] <short title>`. Description: the full finding in the F-format below
+     (Where, Category, What's wrong, Why it matters, How to fix, Learn more).
+4. One comment on the story (`jira.sh comment`) titled `Code review <yyyy-mm-dd>` holding the
+   Summary, Scorecard, 🔵 Suggestions, Architecture review, Missing tests, What you did well,
+   DONE WHEN checklist, Production-readiness gaps, Learning plan and Questions to reflect on.
+   A later review adds a new comment, so earlier ones stay as history.
+5. If the story is In Progress, move it to `In Review` (`jira.sh transition`). Never move it
+   to Done; say in the chat summary whether it is ready to be Done (DONE WHEN met and no open
+   blocking ticket: 🔴/🟠 day findings and "fix now" architecture findings). Deferred findings
+   never count against it; list how many went to the advanced ticket.
+6. Run `jira.sh export` so the repo backup includes the review.
 
 ```markdown
 # Code Review: <scope>
@@ -270,4 +317,5 @@ Ordered list of topics to study next, each with why it matters and one resource.
 - Explain jargon the first time you use it.
 - Be accurate. Don't invent problems to fill sections; if an area is clean, say so in the scorecard.
   Verify claims about versions, CVEs or standards before stating them.
-- End with a short chat summary: verdict, counts per severity, top 3 fixes, report path.
+- End with a short chat summary: verdict, counts per severity, top 3 fixes, and the keys of
+  the tickets created or closed.

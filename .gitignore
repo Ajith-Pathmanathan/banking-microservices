@@ -66,3 +66,6 @@ kafka_data/
 src/main/proto/**/*.java
 src/main/proto/**/*.grpc.pb.go
 
+*.pem
+*.key
+

@@ -3079,7 +3079,7 @@ function handleWebhook(rawBody, headers, provider):
 3. Add Resilience4j circuit breakers around each rail adapter with a documented fallback
 4. Add metrics: `payment_submitted_total{rail,status}`, `payment_latency_seconds{rail}`, `payment_hold_amount_current`
 5. Write an ADR in `DECISIONS.md`: why you chose an anti-corruption layer over direct SDK usage
-6. Update `PROGRESS_TRACKER.md` and `LEARNINGS.md`
+6. Update `LEARNINGS.md` and move the day's Jira story to Done
 
 **DONE WHEN**:
 
@@ -4951,14 +4951,14 @@ function handleWebhook(rawBody, headers, provider):
    - **Breadth**: cards issuing, lending, or FX
    - **Scale**: implement the Day 82 sharding design for real
    - **Rigor**: formally verify the ledger invariants with TLA+ or property-based testing at scale
-6. Update `PROGRESS_TRACKER.md` to 120/120 and tag the release `v1.0.0`
+6. Move the Day 120 story to Done, run `/jira release` for `v1.0 Production Ready`, and tag the release `v1.0.0`
 
 **DONE WHEN**:
 
 - [ ] Fresh clone → up → seed → transfer verified end to end
 - [ ] All test suites, the load test and the security scan pass, with results in the README
 - [ ] `RETROSPECTIVE.md` is written and states honestly what remains incomplete
-- [ ] `PROGRESS_TRACKER.md` reads 120/120 and `v1.0.0` is tagged
+- [ ] The Jira board (`learning/jira-backup/BOARD.md`) reads 120/120 roadmap days done and `v1.0.0` is tagged
 
 ---
 

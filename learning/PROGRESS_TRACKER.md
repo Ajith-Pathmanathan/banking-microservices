@@ -1,5 +1,8 @@
 # 🏦 Banking Microservices - Progress Tracker
 
+> **History only.** From roadmap Day 6, progress is tracked in Jira. The current state is in
+> `learning/jira-backup/BOARD.md`; this file is no longer updated.
+
 **Start Date**: ****\_\_\_****  
 **Expected Completion**: ****\_\_\_**** (120 days from start)  
 **Daily Commitment**: 2 hours
@@ -10,7 +13,7 @@
 
 | Phase                          | Days   | Status         | Completion |
 | ------------------------------ | ------ | -------------- | ---------- |
-| Phase 1: Foundation            | 1-15   | 🟡 In Progress | 4/15       |
+| Phase 1: Foundation            | 1-15   | 🟡 In Progress | 5/15       |
 | Phase 2: Core Services         | 16-45  | ⚪ Not Started | 0/30       |
 | Phase 3: External Integrations | 46-65  | ⚪ Not Started | 0/20       |
 | Phase 4: Advanced Features     | 66-90  | ⚪ Not Started | 0/25       |
@@ -26,7 +29,7 @@
 - [x] **Day 2**: Infrastructure as Code - Database Setup
 - [x] **Day 3**: Infrastructure - Message Queue Setup
 - [x] **Day 4**: Observability Stack - Monitoring Setup
-- [ ] **Day 5**: Security Foundation - Secrets Management
+- [x] **Day 5**: Security Foundation - Secrets Management
 - [ ] **Day 6**: Protocol Buffers - Service Contracts
 - [ ] **Day 7**: Data Modeling - Account Service Schema
 - [ ] **Day 8**: Data Modeling - Ledger Schema (Double-Entry)

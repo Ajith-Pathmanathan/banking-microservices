@@ -109,6 +109,22 @@ These exist for learning; do not "simplify" them away.
 
 Account balances have four components: `total`, `available`, `pending`, `hold`. Transactions affect these differently — a hold reduces `available` without reducing `total`.
 
+## Project Tracking (Jira)
+
+From roadmap Day 6, work is tracked in Jira, not in markdown files. Do not create new files in
+`learning/tasks/` or `learning/reviews/`.
+
+- `/jira` manages tickets, sprints and releases; `/day-task` and `/review-code` publish to Jira.
+  All of them use `.claude/skills/jira/jira.sh`.
+- Commit messages start with the ticket key, then follow Conventional Commits:
+  `KAN-42 feat(vault): add seed script`. Branch names: `feature/KAN-42-vault-seed`.
+- A sprint is one week: 4 new roadmap days plus 1 day for review fixes and catch-up.
+- Advanced (post-project) work lives on backlog tickets labelled `advanced`; it never blocks a
+  roadmap day.
+- Connection details live in `~/.config/banking-jira/env`. Never put the Jira site URL, login
+  email or API token in a tracked file, commit message or ticket text.
+- `learning/jira-backup/` is a generated export of the board. Do not edit it by hand.
+
 ## Key Documentation
 
 - `docs/architecture/system-overview.md` — high-level design
