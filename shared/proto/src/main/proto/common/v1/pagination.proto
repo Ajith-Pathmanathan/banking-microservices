@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package banking.common.v1;
+
+option java_package = "banking.common.v1";
+option java_multiple_files = true;
+message Pagination{
+    int32 page_size = 1;
+    string page_token = 2;
+
+}

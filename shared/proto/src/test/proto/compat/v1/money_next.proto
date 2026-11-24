@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package banking.compat.v1;
+
+option java_package = "com.banking.compat.v1";
+option java_multiple_files = true;
+
+message MoneyNext {
+  string amount = 1;
+  string currency = 2;
+  optional string display_symbol = 3;
+}

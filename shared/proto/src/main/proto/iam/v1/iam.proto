@@ -1,0 +1,45 @@
+syntax = "proto3";
+package banking.iam.v1;
+
+option java_package = "com.banking.iam.v1";
+option java_multiple_files = true;
+
+import "google/protobuf/timestamp.proto";
+
+message ValidateTokenRequest {
+  string token = 1;
+}
+
+message ValidateTokenResponse {
+  bool valid = 1;
+  string user_id = 2;
+  string email = 3;
+  repeated string roles = 4;
+  repeated string permissions = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message GetUserRequest {
+  string user_id = 1;
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+message User {
+  string id = 1;
+  string email = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string status = 5;
+  string kyc_status = 6;
+  string kyc_level = 7;
+  repeated string roles = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+service IamService {
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+}
