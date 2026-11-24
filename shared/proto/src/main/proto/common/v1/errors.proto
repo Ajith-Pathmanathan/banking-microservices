@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package banking.common.v1;
+
+option java_package = "banking.common.v1";
+option java_multiple_files = true;
+
+message ErrorDetails {
+  string code = 1;
+  string message = 2;
+  map<string,string> details = 3;
+}

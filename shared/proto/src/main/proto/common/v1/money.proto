@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package banking.common.v1;
+
+option java_package = "banking.common.v1";
+option java_multiple_files = true;
+message Money{
+  string amount = 1;
+  string currency = 2;
+}
