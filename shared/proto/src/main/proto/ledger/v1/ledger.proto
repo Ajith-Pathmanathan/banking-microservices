@@ -1,0 +1,49 @@
+syntax = "proto3";
+package banking.ledger.v1;
+
+option java_package = "com.banking.ledger.v1";
+option java_multiple_files = true;
+
+import "common/v1/money.proto";
+import "google/protobuf/timestamp.proto";
+
+enum  EntryDirection {
+  ENTRY_DIRECTION_UNSPECIFIED = 0;
+  ENTRY_DIRECTION_DEBIT = 1;
+  ENTRY_DIRECTION_CREDIT = 2;
+}
+message Balance {
+  string account_id = 1;
+  banking.common.v1.Money total = 2;
+  banking.common.v1.Money available = 3;
+  banking.common.v1.Money pending = 4;
+  banking.common.v1.Money hold = 5;
+  google.protobuf.Timestamp as_of = 6;
+}
+message JournalLine {
+  string account_id = 1;
+  banking.common.v1.Money amount = 2;
+  EntryDirection direction = 3;
+}
+message GetBalanceRequest {
+  string account_id = 1;
+}
+message GetBalanceResponse {
+  Balance balance = 1;
+}
+message CreateJournalEntryRequest {
+  string idempotency_key = 1;
+  repeated JournalLine lines = 2;
+  string description = 3;
+}
+
+message CreateJournalEntryResponse {
+  string journal_entry_id = 1;
+  google.protobuf.Timestamp posted_at = 2;
+}
+service LedgerService {
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  rpc CreateJournalEntry(CreateJournalEntryRequest) returns (CreateJournalEntryResponse);
+}
+
+
