@@ -354,8 +354,8 @@
     "key": "KAN-22",
     "type": "Story",
     "summary": "Day 6: Protocol Buffers - Service Contracts",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-06",
@@ -391,7 +391,7 @@
       "Sprint 1"
     ],
     "resolved": null,
-    "description": "h2. Goal\nDesign a banking account schema that handles real-world complexity\n\nh2. Tasks (2 hours)\n# Design {{accounts}} table schema\n# Add critical constraints:\n#* Account numbers must be unique\n#* Closed accounts cannot be reopened\n#* Status transitions must be valid (FSM)\n# Design {{account_owners}} junction table (many-to-many)\n# Add audit columns (created_by, updated_by, deleted_at)\n# Define indexes for common queries\n# Sketch how this schema maps to Hibernate entities (the Account Service uses *native Hibernate*, ADR-010): which column is {{@Version}}, which relation is {{LAZY}}, how {{deleted_at}} will be filtered ({{@SQLRestriction}})\n\nh2. Done when\n* The Flyway migration applies cleanly to an empty database\n* {{accounts}} has a {{version}} column (optimistic locking) and {{deleted_at}} (soft delete)\n* An invalid status value is rejected by a CHECK constraint — proved by a failing INSERT\n* Balances are *not* stored here — they belong to the Ledger (Account holds metadata only)\n\n_Source: roadmap Day 7 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Design the Account Service schema (accounts + joint holders + status lifecycle) as Flyway SQL migrations, enforced by the database itself.\n*Why a bank cares*: An account in the wrong state (a closed account that takes deposits, a frozen one that pays out) is a regulatory and fraud incident. Constraints in the database stop bad data even when application code has a bug.\n*Prerequisites*: ✅ Postgres container + {{accounts_db}} / {{accounts_user}} (Day 2–3 init script) · ✅ Flyway chosen (ADR-009) · ❌ {{accounts_user}} cannot create tables yet (PostgreSQL 15 change, fixed in T0) · ❌ no Account Service code yet (not needed: migrations run with the Flyway Docker image today)\n*Time*: ~2h (8 sub-tasks, 115 min)\n*Advanced version*: run {{/day-task 7 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Finite State Machine (FSM)*: a fixed set of states plus a list of allowed moves between them. Anything not on the list is illegal. Account states: {{pending_activation, active, frozen, dormant, closing, closed}}.\n* *Terminal state*: a state with no way out. {{closed}} is terminal: a closed account is never reopened; the customer gets a new account.\n* *CHECK constraint*: a rule on one row's values (\"status is one of these 6\"). It cannot see the old value, so it cannot check a _transition_.\n* *Trigger*: a function the database runs before/after an INSERT/UPDATE. A {{BEFORE UPDATE}} trigger sees {{OLD}} and {{NEW}}, so it can reject an illegal transition.\n* *Junction table*: a table that turns a many-to-many relation into two one-to-many relations. {{account_holders(account_id, user_id, role)}} = one account, many owners; one user, many accounts.\n* *Soft delete*: set {{deleted_at}} instead of {{DELETE}}. The row stays for audit (ADR-007); every query must filter it out.\n* *Optimistic locking*: a {{version}} column. Each update says {{WHERE id = ? AND version = ?}} and bumps it; 0 rows updated = someone else changed it first → conflict (409). Hibernate does this for you with {{@Version}}.\n* *Account holds metadata only*: balances live in the Ledger (double-entry, ADR-005). No {{balance}} column here — ever.\n* *Partial index*: an index with a {{WHERE}} clause, e.g. only rows where {{deleted_at IS NULL}}. Smaller, and can enforce \"unique among live rows\".\n\n*Research questions*\n* _What is an FSM?_ States + allowed transitions; everything else is rejected. It makes lifecycle rules explicit and testable instead of scattered {{if}}s.\n* _Soft vs hard delete?_ Hard delete removes the row (fine for caches, sessions). Soft delete marks it; required for financial records that must be kept 7–10 years and explainable to auditors.\n* _Optimistic locking — why banks need it?_ Two operators editing the same account (freeze vs. nickname change) must not silently overwrite each other. Optimistic locking detects the lost update without holding DB locks during user think-time.\n* _Hibernate {{hbm2ddl.auto=update}} or Flyway?_ Flyway. {{update}} never drops or renames, guesses types, runs unreviewed DDL on production, and leaves no history. In a bank every schema change must be reviewed, versioned and repeatable. Hibernate only runs {{validate}} (ADR-009).\n\n*Resources*\n* [PostgreSQL 15 — Constraints|https://www.postgresql.org/docs/15/ddl-constraints.html]\n* [PostgreSQL 15 — PL/pgSQL trigger functions|https://www.postgresql.org/docs/15/plpgsql-trigger.html]\n* [PostgreSQL 15 release notes (public schema CREATE change)|https://www.postgresql.org/docs/15/release-15.html]\n* [Flyway Docker image (tags)|https://hub.docker.com/r/flyway/flyway/tags]\n\nh2. Part 3 — DONE WHEN\n\n* [ ] The Flyway migrations apply cleanly to an empty {{accounts_db}} ({{flyway info}} shows every version as Success) — T5\n* [ ] {{accounts}} has a {{version}} column (optimistic locking) and {{deleted_at}} (soft delete) — T2\n* [ ] An invalid status value is rejected by a CHECK constraint — proved by a failing INSERT — T5\n* [ ] Balances are *not* stored here — they belong to the Ledger — T2\n* [ ] (extra, from the roadmap task list) closed → anything is rejected; unknown transitions are rejected — T4/T5\n* Not in today's scope: the {{account_types}} config table with limits/fees from {{docs/services/account/overview.md}} (account type is a CHECKed column today; see Deferred).\n\nh2. Part 4 — Pitfalls\n\n* *PostgreSQL 15 public schema*: {{GRANT ALL ON DATABASE}} does _not_ let {{accounts_user}} create tables. The database owner (or an explicit schema grant) is needed — T0.\n* *Duplicate index on a UNIQUE column*: {{UNIQUE}} already creates an index. The doc's {{idx_accounts_number}} is a second copy that slows every insert. Don't copy it.\n* *Plain UNIQUE + soft delete*: {{UNIQUE(account_id, user_id)}} blocks re-adding a holder who was soft-removed. Use a partial unique index {{WHERE removed_at IS NULL}}.\n* *Editing an applied migration*: once V001 ran, changing it makes {{flyway migrate}} fail with a checksum mismatch. Fix forward with V004 (or, only before you commit, drop the DB and re-run).\n* *Lowercase status vs Java enum*: {{@Enumerated(EnumType.STRING)}} writes {{ACTIVE}}, which your CHECK rejects. Plan an {{AttributeConverter}} (T6).\n\nh2. Deferred to the advanced pass (after the project)\n\n{{account_types}} config table with limits/fees + FK (expand/contract from the CHECK column) · account hierarchies (parent/sub-accounts) · legal-hold/freeze reason codes and maker-checker for unfreeze · status history table · blocking hard DELETE at DB level (separate migration owner vs app user, REVOKE DELETE) · account-number generation (sequence + check digit, Luhn/mod-97) · {{updated_at}} trigger · migration tests with Testcontainers · least-privilege DB roles · EXPLAIN-based index review · outbox / beneficiaries / documents / activity-log tables.",
     "comments": []
   },
   {
@@ -2660,8 +2660,8 @@
     "key": "KAN-137",
     "type": "Subtask",
     "summary": "T0. Create the banking-protos Maven module (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2677,8 +2677,8 @@
     "key": "KAN-138",
     "type": "Subtask",
     "summary": "T1. Configure protobuf and gRPC code generation (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2694,8 +2694,8 @@
     "key": "KAN-139",
     "type": "Subtask",
     "summary": "T2. Define the common messages: Money, pagination, errors (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2711,8 +2711,8 @@
     "key": "KAN-140",
     "type": "Subtask",
     "summary": "T3. Define the Ledger contract (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2728,8 +2728,8 @@
     "key": "KAN-141",
     "type": "Subtask",
     "summary": "T4. Define the IAM contract (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2745,8 +2745,8 @@
     "key": "KAN-142",
     "type": "Subtask",
     "summary": "T5. Write the Money round-trip test (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2762,8 +2762,8 @@
     "key": "KAN-143",
     "type": "Subtask",
     "summary": "T6. Prove an added optional field does not break the old parser (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2779,8 +2779,8 @@
     "key": "KAN-144",
     "type": "Subtask",
     "summary": "T7. Commit the contracts (~5 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -3115,5 +3115,159 @@
         "body": "h2. Review findings 2026-11-20\n\nFound by the Day 5 code review ({{KAN-5}}). Each topic is on the Day 5 deferred list, so they don't block the day.\n\nh3. D1. 🟡 Seed script and Vault container use the root token\n*Where*: {{infrastructure/docker/compose.yml}} ({{vault.environment.VAULT_TOKEN}}), {{infrastructure/scripts/seed-vaulet.sh:9}}\n*What's wrong*: every {{vault}} call runs as root, which can read and change everything.\n*Why it matters*: a bug or a copied command in the seed script could wipe the whole KV store, and nothing in the audit trail tells \"seeding\" apart from \"admin\". Banks give each job only the paths it needs.\n*How to fix*: a {{seeder}} policy with {{create/update}} on {{secret/data/databases/*}}, {{secret/data/api-keys/*}}, {{secret/data/jwt/*}}, plus a per-service read policy for each service; log in with AppRole.\n*Learn more*: Vault policies, AppRole auth method.\n\nh3. D2. 🟡 Runtime users get {{ALL PRIVILEGES}} on their database\n*Where*: {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh:7-31}}\n*What's wrong*: the same user will run migrations (DDL) and the application (DML).\n*Why it matters*: if the app is compromised (for example by SQL injection), the attacker can {{DROP TABLE}} or alter the audit schema. Banks split a migration owner from a runtime user that can only {{SELECT/INSERT/UPDATE}}.\n*How to fix*: {{<svc>_owner}} (owns the schema, used by Flyway) and {{<svc>_app}} (DML grants plus {{ALTER DEFAULT PRIVILEGES}}). Related: architecture ticket A2 (the owner part is needed before Day 21).\n*Learn more*: PostgreSQL default privileges; least privilege.\n\nh3. D3. 🟡 Passwords reach containers as plain environment variables\n*Where*: {{infrastructure/docker/compose.yml}} ({{POSTGRES_PASSWORD}}, {{ORACLE_PWD}}, {{VAULT_TOKEN}}, ...)\n*What's wrong*: env vars show up in {{docker inspect}} and in {{/proc/1/environ}}, and child processes inherit them.\n*Why it matters*: anyone with Docker access (or a crash dump) sees every password.\n*How to fix*: Compose {{secrets:}} mounted as files and {{POSTGRES_PASSWORD_FILE}}-style variables; in prod, Vault Agent or the CSI driver.\n*Learn more*: Docker secrets; 12-factor config vs secret files.\n\nh3. D4. 🟡 No secret scanning\n*Where*: repository (no pre-commit hook or CI scan)\n*What's wrong*: review ticket F1 found five live passwords and four admin passwords in tracked files just before commit. Only a manual check caught them.\n*Why it matters*: humans miss commented lines; a scanner doesn't. Pushed secrets have to be rotated.\n*How to fix*: gitleaks as a pre-commit hook plus a CI job; turn on GitHub push protection for the repo.\n*Learn more*: gitleaks; GitHub secret scanning push protection.\n\nh3. D5. 🔵 Rotation is documented, not automated\n*Where*: {{docs/security/secret-rotation.md}}\n*What's wrong*: the 90-day policy and the JWT {{kid}} rollover are manual steps.\n*How to fix*: dynamic DB credentials (D-list), a scheduled JWT key rollover job with a JWKS endpoint in IAM, plus an alert when a secret is older than its policy."
       }
     ]
+  },
+  {
+    "key": "KAN-159",
+    "type": "Subtask",
+    "summary": "T0. Start Postgres and let accounts_user create tables (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh}} (and the running container, once)\n\n*Requirements*\n* Each service user owns its own database, so it can create tables in that database's {{public}} schema (PostgreSQL 15 removed CREATE on {{public}} for everyone except the database owner).\n* Change the init script so new volumes get it right (all seven databases — one line each).\n* Apply the same change to the running container by hand, because init scripts only run on an empty volume.\n\n*Hint*\n* {{ALTER DATABASE accounts_db OWNER TO accounts_user;}} — in PG15 the {{public}} schema is owned by {{pg_database_owner}}, so the database owner gets CREATE automatically.\n* Run it as the superuser: {{docker exec -it bank_db_pg psql -U \"$POSTGRES_USER\" -d postgres}} (load {{infrastructure/docker/.env}} first, or type the user name).\n\n*Verify*\n{code:bash}\ncd infrastructure/docker && docker compose up -d postgres   # use your service name\ndocker exec -it bank_db_pg psql -U accounts_user -d accounts_db \\\n  -c \"create table t0_probe(x int); drop table t0_probe;\"\n# expect: CREATE TABLE / DROP TABLE (not \"permission denied for schema public\")\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-160",
+    "type": "Subtask",
+    "summary": "T1. Draw the account status FSM (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/services/account/overview.md}} — new section \"Account status lifecycle\"\n\n*Requirements*\n* A Mermaid {{stateDiagram-v2}} with the six states: {{pending_activation, active, frozen, dormant, closing, closed}}.\n* Every allowed transition drawn, each with a one-word trigger (e.g. {{kyc_approved}}, {{legal_hold}}, {{inactivity}}).\n* {{closed}} has no outgoing arrows (terminal). Decide: can a {{pending_activation}} account go straight to {{closed}} (application rejected)?\n* Below the diagram: the same transitions as a plain table {{from → to}}. T4's trigger is built from this table.\n\n*Hint*\n* Ask of every pair: \"who would do this, and why?\" If you can't name a real reason, it is not allowed. Can a frozen account become dormant? Can it be closed while frozen (legal hold)?\n\n*Verify*\n* Diagram renders in your Markdown preview / on GitHub; the table has no row starting with {{closed}}.",
+    "comments": []
+  },
+  {
+    "key": "KAN-161",
+    "type": "Subtask",
+    "summary": "T2. Write the accounts table migration (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V001__create_accounts.sql}}\n\n*Requirements*\n* Columns: {{id UUID PK DEFAULT gen_random_uuid()}}, {{account_number VARCHAR(20) NOT NULL UNIQUE}}, {{user_id UUID NOT NULL}} (primary owner, *no FK* — users live in IAM's DB), {{account_type}}, {{status}} (default {{pending_activation}}), {{currency CHAR(3)}}, {{status_reason}}, {{status_changed_at}}, {{opened_at}}, {{closed_at}}, {{closed_reason}}, {{version BIGINT NOT NULL DEFAULT 0}}, {{deleted_at}}, {{created_at}}/{{updated_at}} {{NOT NULL DEFAULT now()}}, {{created_by}}/{{updated_by UUID}}. Timestamps are {{TIMESTAMPTZ}}.\n* CHECK constraints, each *named*: status in the 6 values; account_type in {{checking, savings, premium_checking, business}}; currency matches {{'^[A-Z]{3}$'}}; {{closed_at}} is set *if and only if* status is {{closed}}; {{closed_at >= opened_at}}.\n* *No balance columns.* Balances belong to the Ledger.\n* Indexes: {{user_id}} (\"my accounts\"), and {{status}} as a partial index {{WHERE deleted_at IS NULL}}. Do not index {{account_number}} again.\n\n*Hint*\n* \"If and only if\" in one CHECK: {{(status = 'closed') = (closed_at IS NOT NULL)}}.\n* Name constraints ({{CONSTRAINT ck_accounts_status CHECK (...)}}) — the name shows up in the error message and later in your RFC 7807 mapping.\n\n*Verify*\n* Not run yet — T5 applies it. Self-check: {{grep -ci balance services/account-service/src/main/resources/db/migration/V001__create_accounts.sql}} prints {{0}}.",
+    "comments": []
+  },
+  {
+    "key": "KAN-162",
+    "type": "Subtask",
+    "summary": "T3. Add the account_holders junction table (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V002__create_account_holders.sql}}\n\n*Requirements*\n* {{account_holders}}: {{id}}, {{account_id UUID NOT NULL REFERENCES accounts(id)}}, {{user_id UUID NOT NULL}}, {{role}} CHECK in {{primary, holder, authorized_user}}, {{added_at}}, {{added_by}}, {{removed_at}} (soft delete), {{version}}.\n* A user is a live holder of an account at most once: partial unique index on {{(account_id, user_id) WHERE removed_at IS NULL}}.\n* At most one live {{primary}} per account: partial unique index on {{(account_id) WHERE role = 'primary' AND removed_at IS NULL}}.\n* Index {{user_id}} for \"accounts I can see\".\n\n*Hint*\n* The {{(account_id, user_id)}} index already serves lookups by {{account_id}} (leading column) — no separate index needed.\n* Foreign key with no {{ON DELETE CASCADE}}: accounts are never hard-deleted, and a cascade would silently wipe ownership history.\n\n*Verify*\n* Applied in T5; there you insert the same user twice for one account and expect a unique violation.",
+    "comments": []
+  },
+  {
+    "key": "KAN-163",
+    "type": "Subtask",
+    "summary": "T4. Enforce status transitions with a trigger (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V003__account_status_transitions.sql}}\n\n*Requirements*\n* A PL/pgSQL trigger function + {{BEFORE UPDATE OF status ON accounts}} trigger.\n* If the status did not change → allow. If {{OLD.status = 'closed'}} → reject (\"closed accounts cannot be reopened\"). If the {{(OLD.status, NEW.status)}} pair is not in your T1 table → reject.\n* The error names both states, e.g. {{illegal account status transition frozen -> pending_activation}}.\n* The trigger also sets {{status_changed_at = now()}} on a real change.\n\n*Hint*\n* {{RAISE EXCEPTION '...%...', OLD.status USING ERRCODE = 'check_violation';}} — a real SQLSTATE (23514) lets the app map it to 409/422 later.\n* The allowed list can be a {{CASE}} or {{IF (OLD.status, NEW.status) IN (('a','b'), ...)}} — keep it readable, it is the FSM.\n\n*Verify*\n* Applied and exercised in T5.",
+    "comments": []
+  },
+  {
+    "key": "KAN-164",
+    "type": "Subtask",
+    "summary": "T5. Apply with Flyway and prove the constraints (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{accounts_db}}, then psql\n\n*Requirements*\n* Run {{flyway migrate}} then {{flyway info}}: V001–V003 are {{Success}}.\n* Prove, with statements that *fail*: (a) INSERT with {{status = 'banana'}} → CHECK violation; (b) duplicate {{account_number}} → unique violation; (c) {{closed → active}} → your trigger's error; (d) {{pending_activation → frozen}} (if not in your FSM) → error; (e) same holder added twice → unique violation.\n* And one that *succeeds*: {{pending_activation → active → frozen → active}}.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Pin the image to an exact tag from the tags page (newest non-rc release), never {{latest}}. Pass credentials as env vars, not CLI args (they'd show in {{ps}}).\n* The compose network is probably {{docker_bank-network}} — check with {{docker network ls}}.\n{code:bash}\nset -a; source infrastructure/docker/.env; set +a\ndocker run --rm --network docker_bank-network \\\n  -v \"$PWD/services/account-service/src/main/resources/db/migration:/flyway/sql:ro\" \\\n  -e FLYWAY_URL=jdbc:postgresql://bank_db_pg:5432/accounts_db \\\n  -e FLYWAY_USER=accounts_user -e FLYWAY_PASSWORD=\"$ACCOUNTS_DB_PASSWORD\" \\\n  flyway/flyway:<exact-tag> migrate      # then the same with: info\n{code}\n* A migration failed halfway? Fix the SQL, then {{flyway repair}} before re-running (PostgreSQL DDL is transactional, so the failed one left no tables).\n\n*Verify*\n{code:bash}\ndocker exec -it bank_db_pg psql -U accounts_user -d accounts_db -c '\\d accounts'\n# shows version, deleted_at, the named CHECKs, and no balance column\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-165",
+    "type": "Subtask",
+    "summary": "T6. Sketch the Hibernate mapping (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/services/account/overview.md}} — new section \"Hibernate mapping (ADR-010)\"\n\n*Requirements* — a short table or bullet list, no Java classes yet (code comes on Day 21+):\n* {{Account}} ↔ {{accounts}}: which field is {{@Version}} ({{Long version}}), id strategy for a DB-generated UUID.\n* {{AccountHolder}} ↔ {{account_holders}}: {{@ManyToOne(fetch = LAZY)}} to {{Account}}; {{Account}} has {{@OneToMany(mappedBy = \"account\")}} (lazy by default).\n* Soft delete: {{@SQLRestriction(\"deleted_at is null\")}} on {{Account}}, {{@SQLRestriction(\"removed_at is null\")}} on the holders collection.\n* Status: Java enum + an {{AttributeConverter}} that writes the lowercase DB value.\n* {{user_id}} stays a plain {{UUID}} field — it is not an entity relation (IAM owns users).\n* {{hibernate.hbm2ddl.auto=validate}} — one sentence on why.\n\n*Hint*\n* {{@ManyToOne}} is EAGER by default in JPA — you must say LAZY. {{@SQLRestriction}} (Hibernate 6.3+) replaces the deprecated {{@Where}}.\n\n*Verify*\n* Every column in V001/V002 is either mapped or listed as \"not mapped, because …\".",
+    "comments": []
+  },
+  {
+    "key": "KAN-166",
+    "type": "Subtask",
+    "summary": "T7. Commit the schema (~5 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-23",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: git (branch {{feature/KAN-23-account-schema}})\n\n*Requirements*\n* Commit the three migrations, the init-script change and the overview.md sections.\n* No {{.env}}, no {{target/}}, no passwords in the diff.\n\n*Hint*\n* Message format: {{KAN-23 feat(account): add accounts schema with status FSM}} — or use the sub-task key per commit, as on Day 6.\n\n*Verify*\n{code:bash}\ngit show --stat HEAD     # only the intended files\ngit diff HEAD~1 | grep -iE 'password=|secret' || echo clean\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-167",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Data Modeling - Account Service Schema",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 7 (story KAN-23). Waits in the backlog until the 120 roadmap days are done.\n\nh2. Deferred from the basic plan\n\n* {{account_types}} config table (limits, fees, KYC level) from {{docs/services/account/overview.md}}, migrated from the CHECKed {{account_type}} column with expand/contract\n* Account hierarchies (business parent / sub-accounts)\n* Legal-hold / freeze reason codes and maker-checker approval for unfreeze\n* Account status history table (who moved it, when, why)\n* Blocking hard DELETE in the database: separate migration owner vs. application user, REVOKE DELETE\n* Account-number generation: sequence + check digit (Luhn / mod-97), never reused\n* {{updated_at}} maintenance trigger\n* Migration tests with Testcontainers (apply to empty DB, constraint tests in CI)\n* Least-privilege DB roles (DDL owner vs. DML app user)\n* EXPLAIN-based index review for the real queries\n* Remaining overview.md tables: outbox, beneficiaries, documents, activity log",
+    "comments": []
   }
 ]

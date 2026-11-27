@@ -68,4 +68,5 @@ src/main/proto/**/*.grpc.pb.go
 
 *.pem
 *.key
+.idea
 
