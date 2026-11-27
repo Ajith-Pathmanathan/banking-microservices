@@ -2182,3 +2182,64 @@ account-service/
 | account.closed | banking.account.events | Account closed |
 | beneficiary.added | banking.account.events | New beneficiary added |
 
+## Account status lifecycle
+
+An account is always in exactly one of six statuses. Only the transitions listed below are allowed; any other status change must be rejected (enforced in the database by the T4 trigger).
+
+| Status | Meaning |
+|---|---|
+| `pending_activation` | Account opened, waiting for KYC / approval. No transactions allowed. |
+| `active` | Normal use: deposits, withdrawals, transfers. |
+| `frozen` | Blocked by the bank (fraud, legal hold, court order). No money movement. |
+| `dormant` | No customer activity for the inactivity period. Restricted until reactivated. |
+| `closing` | Closure requested; settling balance and pending transactions. |
+| `closed` | Final. Terminal state — no transitions out. Reopening means a new account. |
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending_activation : opened
+
+    pending_activation --> active : kyc_approved
+    pending_activation --> closed : rejected
+
+    active --> frozen  : legal_hold
+    active --> dormant : inactivity
+    active --> closing : close_requested
+
+    dormant --> active  : reactivated
+    dormant --> frozen  : legal_hold
+    dormant --> closing : close_requested
+
+    frozen --> active : hold_released
+
+    closing --> active : close_cancelled
+    closing --> frozen : legal_hold
+    closing --> closed : settled
+
+    closed --> [*]
+```
+
+### Allowed transitions
+
+| From | To | Trigger | Who / why |
+|---|---|---|---|
+| `pending_activation` | `active` | `kyc_approved` | Compliance approves the customer's KYC. |
+| `pending_activation` | `closed` | `rejected` | Application rejected; no money ever moved, so nothing to settle. |
+| `active` | `frozen` | `legal_hold` | Fraud / compliance team or a court order blocks the account. |
+| `active` | `dormant` | `inactivity` | Scheduled job: no customer activity for the inactivity period. |
+| `active` | `closing` | `close_requested` | Customer asks to close the account. |
+| `dormant` | `active` | `reactivated` | Customer returns and re-verifies identity. |
+| `dormant` | `frozen` | `legal_hold` | A legal hold can apply to a dormant account too. |
+| `dormant` | `closing` | `close_requested` | Customer closes it, or bank policy closes long-dormant accounts. |
+| `frozen` | `active` | `hold_released` | The hold is lifted. |
+| `closing` | `active` | `close_cancelled` | Customer cancels before settlement completes. |
+| `closing` | `frozen` | `legal_hold` | A hold arriving mid-closure stops the payout. |
+| `closing` | `closed` | `settled` | Balance paid out and all pending transactions finished. |
+
+### Design decisions
+
+- **`closed` is terminal.** No row in the table starts with `closed`. A customer who comes back gets a new account.
+- **`pending_activation → closed` is allowed** for rejected applications. Going through `closing` makes no sense when there is no balance to settle.
+- **No `frozen → closing`.** During a legal hold the funds must not move, and closing would pay them out. The hold must be released first (`frozen → active`), then closure can be requested.
+- **No `frozen → dormant`.** After a hold is released the account returns to `active`; if it stays inactive, the normal `inactivity` job moves it to `dormant` later. This keeps one path into `dormant`.
+- **`closing → frozen` is allowed** so a legal hold can stop a payout that is still in progress.
