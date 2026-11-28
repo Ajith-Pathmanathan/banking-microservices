@@ -3175,8 +3175,8 @@
     "key": "KAN-162",
     "type": "Subtask",
     "summary": "T3. Add the account_holders junction table (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3184,7 +3184,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-28T19:19:52.626+0530",
     "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V002__create_account_holders.sql}}\n\n*Requirements*\n* {{account_holders}}: {{id}}, {{account_id UUID NOT NULL REFERENCES accounts(id)}}, {{user_id UUID NOT NULL}}, {{role}} CHECK in {{primary, holder, authorized_user}}, {{added_at}}, {{added_by}}, {{removed_at}} (soft delete), {{version}}.\n* A user is a live holder of an account at most once: partial unique index on {{(account_id, user_id) WHERE removed_at IS NULL}}.\n* At most one live {{primary}} per account: partial unique index on {{(account_id) WHERE role = 'primary' AND removed_at IS NULL}}.\n* Index {{user_id}} for \"accounts I can see\".\n\n*Hint*\n* The {{(account_id, user_id)}} index already serves lookups by {{account_id}} (leading column) — no separate index needed.\n* Foreign key with no {{ON DELETE CASCADE}}: accounts are never hard-deleted, and a cascade would silently wipe ownership history.\n\n*Verify*\n* Applied in T5; there you insert the same user twice for one account and expect a unique violation.",
     "comments": []
   },
@@ -3329,6 +3329,101 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. 🟡 Enforce \"exactly one live primary holder\" and keep it in sync with accounts.user_id\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V002__create_account_holders.sql:15}} and {{V001__create_accounts.sql:5}}\n*Category*: Banking correctness (ownership / authorization) · *Found in*: Day 7 T3 review ({{learning/reviews/day-07-t3-review.md}})\n\nh3. What's wrong\nThe partial unique index allows *at most one* live {{primary}} per account, but nothing guarantees *at least one*. Proved: after {{UPDATE account_holders SET removed_at = now() WHERE role = 'primary'}}, the account has no live primary at all. Separately, the primary owner is stored twice, in {{accounts.user_id}} and in the {{account_holders}} primary row, and nothing makes them agree.\n\nh3. Why it matters (explained)\n\"Who owns this account?\" decides authorization (IDOR checks), KYC responsibility, statements, tax reporting and who can close the account. An ownerless active account, or one where {{accounts.user_id}} says Alice but the holders table says Bob, is a compliance incident. One code path will let the wrong person see or move money.\nA UNIQUE index can only express \"at most one\". \"At least one\" needs logic that runs at commit time, because a primary swap briefly removes the old row before adding the new one.\n\nh3. How to fix\nOptions, best first:\n# A {{CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED}} on {{account_holders}} that, at commit, checks every touched account still has exactly one live primary (skip closed accounts).\n# Make {{account_holders}} the only ownership truth: drop {{accounts.user_id}} (expand/contract), or keep it documented as \"opening customer, never changes\" and never use it for authorization.\n# Do the primary swap only through one service method ({{transferPrimaryOwnership}}) inside one transaction, plus a nightly reconciliation query that reports violations.\nRecommended: 2 + 1, with 3's reconciliation as a safety net.\n\nh3. Learn more\n* PostgreSQL docs, {{CREATE TRIGGER ... CONSTRAINT ... DEFERRABLE}}\n* \"Single source of truth\" and denormalisation trade-offs\n* OWASP API1:2023 Broken Object Level Authorization",
+    "comments": []
+  },
+  {
+    "key": "KAN-180",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Closed accounts read-only at DB level",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🔵 A closed account's row can still be changed (only its status is protected)\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V003__account_status_transitions.sql}} (trigger is {{BEFORE UPDATE OF status}} only), {{V001__create_accounts.sql}}\n*Category*: Banking correctness / audit · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\nThe T4 trigger stops {{closed -> anything}}, but it only fires when {{status}} is in the SET list. On a closed account you can still run {{UPDATE accounts SET currency = 'USD', account_number = '...', user_id = '...', closed_at = ...}}. Proved on a throwaway container: {{UPDATE accounts SET status='closed', closed_reason='x'}} on a closed row succeeds. Also, columns that must never change after opening ({{account_number}}, {{currency}}, {{user_id}}, {{created_at}}, {{created_by}}) are not protected on any account.\n\nh3. Why it matters (explained)\nA closed account is a historical record. Auditors and regulators expect to see it exactly as it was when it closed, for the whole retention period (often 7–10 years). If its currency or number can be changed later, the old Ledger entries no longer match the account, statements cannot be reproduced, and a bug or insider can hide what happened. Core banking systems treat closed accounts, and identity columns of all accounts, as read-only and record every allowed change in a history/audit table.\n\nh3. How to fix\n* Add a second {{BEFORE UPDATE}} trigger (all columns) on {{accounts}}: if {{OLD.status = 'closed'}}, allow only the soft-delete columns ({{deleted_at}}, {{updated_at}}, {{updated_by}}, {{version}}) to change; otherwise raise {{check_violation}} with {{CONSTRAINT = 'ck_accounts_closed_immutable'}}.\n* In the same trigger, reject any change to {{account_number}}, {{currency}}, {{user_id}}, {{created_at}}, {{created_by}} using {{IS DISTINCT FROM}}.\n* Do it together with the status history table and the least-privilege role work (migration owner vs app user) from the Deferred list.\n* Cover it with Testcontainers migration tests: each forbidden column change must fail.\n\nh3. Learn more\n* PostgreSQL: trigger functions, {{IS DISTINCT FROM}}\n* Immutable records and retention (e.g. EU AMLD 5-year rule, US BSA record-keeping)\n* Temporal / history tables for audit",
+    "comments": []
+  },
+  {
+    "key": "KAN-181",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Status trigger tests and FSM equality with Java enum",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Automated tests for the account status trigger, incl. FSM equality with the Java enum\n\n*Where*: {{V003__account_status_transitions.sql}}, {{docs/services/account/overview.md}} \"Allowed transitions\", future {{AccountStatus}} enum\n*Category*: Tests / Architecture (system) · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\nThe FSM exists in three copies: the doc table, the trigger's IN list and (Day 21) the Java enum. Nothing proves they agree. The T4 review found the doc and the trigger disagreeing on day one (reversed pairs, 5 of 12 rows). The trigger is only tested by hand in psql (T5).\n\nh3. Why it matters (explained)\nIf Java allows a move the trigger rejects, users get a 500. If the trigger allows a move Java forbids, ops scripts can do it (e.g. close a frozen account under a legal hold). A hand check runs once; a test runs on every change.\n\nh3. How to fix\nAdd {{AccountStatusTriggerIT}} (Testcontainers PostgreSQL + Flyway, no H2):\n* {{update_whenPendingToActive_thenSucceedsAndSetsStatusChangedAt}}\n* {{update_whenActiveToPending_thenRejected23514}} (direction matters)\n* {{update_whenFrozenToClosed_thenRejected}} (legal-hold bypass)\n* {{update_whenActiveToClosingToClosed_thenSucceeds}} (with {{closed_at}})\n* {{update_whenClosedToAnything_thenRejectedWithTerminalMessage}}\n* {{update_whenStatusUnchanged_thenAllowedAndStatusChangedAtUntouched}}\n* {{allPairs_matchDomainFsm}}: parameterised over all 36 (from, to) pairs; asserts DB result (success / 23514) == {{AccountStatus.canTransitionTo()}}\n\nKeep the trigger authoritative; the test is what keeps the copies equal. (A data-driven transitions table is the alternative, but it lets the FSM change without a migration review.)\n\nh3. Learn more\n* Testcontainers PostgreSQL module; JUnit 5 {{@ParameterizedTest}} / {{@MethodSource}}\n* Related: KAN-167 (migration tests with Testcontainers)",
+    "comments": []
+  },
+  {
+    "key": "KAN-182",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Account closure saga with Ledger zero-balance check",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Account closure saga: Ledger must confirm zero balance before closing -> closed\n\n*Where*: {{V003__account_status_transitions.sql}} (allows {{closing -> closed}}), {{docs/services/account/overview.md}} row \"closing -> closed: settled\", {{docs/patterns/saga-pattern.md}}\n*Category*: Architecture (system) / Banking correctness · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\nThe trigger can only see the {{accounts}} row. \"Balance paid out and all pending transactions finished\" lives in the Ledger (another service, Oracle, ADR-005/ADR-010). The DB will accept {{closing -> closed}} with money still on the account. The docs don't say who guarantees the precondition.\n\nh3. Why it matters (explained)\nAn account closed with a balance leaves customer money stranded. It has to be found by reconciliation and returned manually, and in many places that's a regulatory complaint. Database-per-service means this check *must* be done by a saga, not a constraint.\n\nh3. How to fix\nDocument and later build an {{AccountClosure}} orchestrated saga:\n# Account: {{active/dormant -> closing}}.\n# Ledger (gRPC, idempotency key): confirm total = pending = hold = 0, or pay out to the customer's nominated account.\n# Account: {{closing -> closed}} + {{closed_at}} in one transaction, with an outbox {{AccountClosed}} event.\n# On Ledger failure or timeout: stay in {{closing}} and retry; never guess. Compensation: {{closing -> active}} (close_cancelled).\nBefore the closure flow is built.\n\nh3. Learn more\n* Chris Richardson, Microservices Patterns, ch. 4 (sagas)\n* {{docs/patterns/saga-pattern.md}}; transactional outbox",
+    "comments": []
+  },
+  {
+    "key": "KAN-183",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Constraint name on status trigger errors",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Name the constraint in the trigger's RAISE so the app can map it to 409\n\n*Where*: {{V003__account_status_transitions.sql}} (both {{RAISE EXCEPTION}} statements)\n*Category*: Architecture / Observability · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\n{{ERRCODE = 'check_violation'}} (23514) is correct, but every CHECK in V001 raises the same SQLSTATE. On Day 21 the {{@RestControllerAdvice}} cannot tell \"illegal status transition\" (business conflict, 409) from \"invalid value sent\" (a bug, 500) by SQLSTATE alone.\n\nh3. Why it matters (explained)\n\"409: illegal account status transition frozen -> closing\" tells the caller to release the hold first. A generic 500 pages on-call. PostgreSQL lets RAISE carry a constraint name, which JDBC exposes ({{ServerErrorMessage.getConstraint()}}) and Hibernate puts in {{ConstraintViolationException.getConstraintName()}}. Verified on PostgreSQL 15: output shows {{CONSTRAINT NAME: ck_accounts_status_transition}}.\n\nh3. How to fix\nIn a new migration ({{CREATE OR REPLACE FUNCTION}} in V00n, never edit an applied V003):\n{code:sql}\nRAISE EXCEPTION 'illegal account status transition % -> %', OLD.status, NEW.status\n    USING ERRCODE = 'check_violation', CONSTRAINT = 'ck_accounts_status_transition';\n{code}\nSame for the closed branch ({{ck_accounts_closed_terminal}}). Map by constraint name to an RFC 9457 {{ProblemDetail}} on Day 21.\n\nh3. Learn more\n* PostgreSQL 15 RAISE ... USING options (ERRCODE, CONSTRAINT, DETAIL, HINT)\n* RFC 9457 Problem Details",
+    "comments": []
+  },
+  {
+    "key": "KAN-184",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Status trigger WHEN clause and status_changed_at default",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🔵 Status trigger polish: WHEN clause and status_changed_at on INSERT\n\n*Where*: {{V003__account_status_transitions.sql}} ({{CREATE TRIGGER}}), {{V001__create_accounts.sql}} ({{status_changed_at}})\n*Category*: Code quality · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\n* The trigger function runs for every UPDATE that lists {{status}}, including Hibernate full-row updates that don't change it.\n* A new account has {{status_changed_at = NULL}} (probe on PostgreSQL 15). Nothing says whether NULL means \"never changed\".\n\nh3. Why it matters (explained)\nSmall things, but reports and the Day 21 mapping must agree on what NULL means, and skipping a needless function call is free.\n\nh3. How to fix\n* {{CREATE TRIGGER ... FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ...}} (keep the early RETURN NEW as a second guard).\n* Either {{ALTER TABLE accounts ALTER status_changed_at SET DEFAULT now()}} (+ backfill + NOT NULL, expand/contract) or document \"NULL = unchanged since opening\".\n* Note: {{now()}} is transaction start time, so all timestamps in one transaction match. Keep it.\n\nh3. Learn more\n* PostgreSQL CREATE TRIGGER, WHEN condition",
     "comments": []
   }
 ]
