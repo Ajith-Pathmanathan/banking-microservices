@@ -231,13 +231,22 @@ advanced topics** that are outside the day's scope.
    link to the earlier file). Old tickets labelled `review` from before this rule: if fixed,
    move to Done with a one-line evidence comment; never add new comments or tickets to them.
 3. **Sort every new finding** (the review bar is the same for both):
-   - **Fix now**: everything in what was built (🔴 🟠 🟡 🔵) and section K architecture
-     findings. Full F-format in the review file, ordered by severity, ending with a numbered
-     **"What you have to correct"** list. For a section K finding that can wait, say when it
-     must be fixed (now / before service X is built / before go-live). **No ticket.**
-   - **Advanced (out of scope)**: a 🟠, 🟡 or 🔵 finding about a topic the day's plan
-     postponed (the story's "Deferred to the advanced pass" list: hardening, extra tests,
-     runbooks, reason codes, etc.), or a real-bank improvement beyond the day's scope.
+   - **Fix now**: only what the day's plan asks for, i.e. findings against the plan's
+     Requirements / Verify / DONE WHEN items, plus anything that makes the built work wrong or
+     broken (doesn't compile or apply, wrong logic, rule/ADR violation). Full F-format in the
+     review file, ordered by severity, ending with a numbered **"What you have to correct"**
+     list that contains **only** fix-now items. **No ticket.**
+   - **Advanced (out of scope)**: everything else, always as tickets and never in the
+     "What you have to correct" list:
+     - **missing tests** (the "Missing tests" table) when the plan didn't ask for automated
+       tests: one ticket for the table;
+     - **section K architecture findings** (system-level, other services, future flows),
+       unless they are 🔴 in what was built: one ticket each;
+     - **improvements the plan doesn't ask for**: extra hardening, better error mapping, polish
+       (🔵), real-bank extras, and topics on the story's "Deferred to the advanced pass" list.
+     In the review file, keep the full F-format but title them `Fn. <sev> Advanced (KAN-x): …`,
+     and add a section "Advanced (out of scope, not blocking)" with a table of ticket → finding → topic.
+     The Summary line counts them separately: `fix now 🔴 a · 🟠 b · 🟡 c · advanced 🟡 d · 🔵 e`.
      **Create one ticket per finding**, after searching (`labels = "adv-day-NN" AND labels = review`)
      so the same topic is never created twice:
      - type `Task`, summary `Day N (advanced): <short title>`, labels `advanced`,
@@ -321,10 +330,18 @@ If several fixes are possible, compare them and recommend one.
 Brief system-level assessment (how today's work fits the overall design), then the
 **Architecture (system)** findings in the same F-format as above — including ones outside the
 changed files. Add a Mermaid diagram if it clarifies a problem or the recommended design.
-End with a table: issue → files/docs/ADRs to change → priority (fix now / before service X is built / before go-live).
+End with a table: issue → files/docs/ADRs to change → ticket → priority (fix now only if 🔴 in what
+was built; otherwise advanced: before service X is built / before go-live).
 
 ## Missing tests
-Table: test class → test case name → scenario → why it's needed.
+Table: test class → test case name → scenario → why it's needed. Unless the plan asked for these
+tests, the table is an advanced ticket (say its key here) and not part of "What you have to correct".
+
+## What you have to correct
+Numbered, fix-now items only (in the plan's scope).
+
+## Advanced (out of scope, not blocking)
+| Ticket | Finding | Topic |
 
 ## What you did well
 3–6 specific, genuine strengths with `file:line` — explain why each is good practice so they repeat it.
