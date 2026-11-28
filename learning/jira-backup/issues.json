@@ -3158,8 +3158,8 @@
     "key": "KAN-161",
     "type": "Subtask",
     "summary": "T2. Write the accounts table migration (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3167,7 +3167,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-28T18:24:04.258+0530",
     "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V001__create_accounts.sql}}\n\n*Requirements*\n* Columns: {{id UUID PK DEFAULT gen_random_uuid()}}, {{account_number VARCHAR(20) NOT NULL UNIQUE}}, {{user_id UUID NOT NULL}} (primary owner, *no FK* — users live in IAM's DB), {{account_type}}, {{status}} (default {{pending_activation}}), {{currency CHAR(3)}}, {{status_reason}}, {{status_changed_at}}, {{opened_at}}, {{closed_at}}, {{closed_reason}}, {{version BIGINT NOT NULL DEFAULT 0}}, {{deleted_at}}, {{created_at}}/{{updated_at}} {{NOT NULL DEFAULT now()}}, {{created_by}}/{{updated_by UUID}}. Timestamps are {{TIMESTAMPTZ}}.\n* CHECK constraints, each *named*: status in the 6 values; account_type in {{checking, savings, premium_checking, business}}; currency matches {{'^[A-Z]{3}$'}}; {{closed_at}} is set *if and only if* status is {{closed}}; {{closed_at >= opened_at}}.\n* *No balance columns.* Balances belong to the Ledger.\n* Indexes: {{user_id}} (\"my accounts\"), and {{status}} as a partial index {{WHERE deleted_at IS NULL}}. Do not index {{account_number}} again.\n\n*Hint*\n* \"If and only if\" in one CHECK: {{(status = 'closed') = (closed_at IS NOT NULL)}}.\n* Name constraints ({{CONSTRAINT ck_accounts_status CHECK (...)}}) — the name shows up in the error message and later in your RFC 7807 mapping.\n\n*Verify*\n* Not run yet — T5 applies it. Self-check: {{grep -ci balance services/account-service/src/main/resources/db/migration/V001__create_accounts.sql}} prints {{0}}.",
     "comments": []
   },
@@ -3310,6 +3310,25 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. 🔵 The account FSM has no way to close a frozen account by order of an authority\n\n*Where*: {{docs/services/account/overview.md}} \"Account status lifecycle\", design decision \"No frozen → closing\"\n*Category*: Banking correctness / compliance · *Found in*: Day 7 review ({{learning/reviews/day-07-review.md}})\n\nh3. What's wrong\nThe FSM blocks {{frozen → closing}}, which is correct for a *customer* asking to close a frozen account. But it leaves no path for a regulator- or court-ordered closure of an account that is under a hold.\n\nh3. Why it matters (explained)\nUnder sanctions rules (e.g. OFAC, EU sanctions), a bank must *block* a sanctioned customer's funds, and may be ordered to close the relationship. In that case the money moves to a blocked or suspense account, not to the customer. Forfeiture orders work the same way. With today's FSM, the only route is {{frozen → active → closing}}, which briefly makes the account usable and lets money move during a legal hold. That's exactly what the hold forbids.\n\nh3. How to fix\nModel it together with the freeze reason codes and maker-checker work: allow {{frozen → closing}} only when the reason is {{regulatory_closure}}, a second approver signs it off, and settlement pays out to the designated blocked/suspense account. Record who ordered it in the status history table.\n\nh3. Learn more\n* OFAC \"blocking vs rejecting\" guidance; EU asset-freeze rules\n* Maker-checker (four-eyes) approval in core banking\n* Escheatment of dormant and unclaimed funds",
+    "comments": []
+  },
+  {
+    "key": "KAN-179",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Exactly one live primary holder per account",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Enforce \"exactly one live primary holder\" and keep it in sync with accounts.user_id\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V002__create_account_holders.sql:15}} and {{V001__create_accounts.sql:5}}\n*Category*: Banking correctness (ownership / authorization) · *Found in*: Day 7 T3 review ({{learning/reviews/day-07-t3-review.md}})\n\nh3. What's wrong\nThe partial unique index allows *at most one* live {{primary}} per account, but nothing guarantees *at least one*. Proved: after {{UPDATE account_holders SET removed_at = now() WHERE role = 'primary'}}, the account has no live primary at all. Separately, the primary owner is stored twice, in {{accounts.user_id}} and in the {{account_holders}} primary row, and nothing makes them agree.\n\nh3. Why it matters (explained)\n\"Who owns this account?\" decides authorization (IDOR checks), KYC responsibility, statements, tax reporting and who can close the account. An ownerless active account, or one where {{accounts.user_id}} says Alice but the holders table says Bob, is a compliance incident. One code path will let the wrong person see or move money.\nA UNIQUE index can only express \"at most one\". \"At least one\" needs logic that runs at commit time, because a primary swap briefly removes the old row before adding the new one.\n\nh3. How to fix\nOptions, best first:\n# A {{CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED}} on {{account_holders}} that, at commit, checks every touched account still has exactly one live primary (skip closed accounts).\n# Make {{account_holders}} the only ownership truth: drop {{accounts.user_id}} (expand/contract), or keep it documented as \"opening customer, never changes\" and never use it for authorization.\n# Do the primary swap only through one service method ({{transferPrimaryOwnership}}) inside one transaction, plus a nightly reconciliation query that reports violations.\nRecommended: 2 + 1, with 3's reconciliation as a safety net.\n\nh3. Learn more\n* PostgreSQL docs, {{CREATE TRIGGER ... CONSTRAINT ... DEFERRABLE}}\n* \"Single source of truth\" and denormalisation trade-offs\n* OWASP API1:2023 Broken Object Level Authorization",
     "comments": []
   }
 ]
