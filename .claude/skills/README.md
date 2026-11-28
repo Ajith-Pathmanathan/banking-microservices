@@ -1,8 +1,9 @@
 # Project Skills — How to Use
 
 Three Claude Code skills support the 120-day roadmap (`learning/ENTERPRISE_ROADMAP.md`).
-From Day 6 the project is run in **Jira**: plans, tasks and review findings are tickets, not
-files. Days 1–5 keep their files in `learning/tasks/` and `learning/reviews/` as history.
+From Day 6 the project is run in **Jira**: plans and tasks are tickets, not files. Code reviews
+are Markdown files in `learning/reviews/`; only advanced (out-of-scope) review findings become
+Jira tickets. Days 1–5 keep their plan files in `learning/tasks/` as history.
 
 | Skill | What it does | Output |
 |-------|--------------|--------|
@@ -83,7 +84,7 @@ Plain words also work: "check Jira", "plan the sprint", "what's the status?".
 | Epic | A roadmap group (Foundation, IAM Service, Ledger Service, …) |
 | Story `Day N: …` | One roadmap day, labelled `day-NN` |
 | Sub-task `T1. …` | One task of the day's plan |
-| Ticket labelled `review` | A review finding (`review-arch` = system-wide architecture finding) |
+| Ticket labelled `review` | An older review finding (before review findings moved to the chat); closed as they are fixed |
 | Ticket labelled `advanced` | Post-project work for a day, kept in the backlog |
 | Sprint | One week: 4 new roadmap days + 1 review and catch-up day |
 
@@ -198,7 +199,8 @@ reflection questions.
 .claude/skills/day-task/SKILL.md      # plan generator instructions
 .claude/skills/review-code/SKILL.md   # reviewer instructions
 learning/jira-backup/                 # exported copy of the Jira board
-learning/tasks/, learning/reviews/    # plans and reviews for Days 1–5 (history)
+learning/reviews/                     # code reviews (all days)
+learning/tasks/                       # plans for Days 1–5 (history)
 ~/.config/banking-jira/env            # Jira connection details (outside the repo)
 ```
 

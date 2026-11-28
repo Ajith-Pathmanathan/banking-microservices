@@ -2660,8 +2660,8 @@
     "key": "KAN-137",
     "type": "Subtask",
     "summary": "T0. Create the banking-protos Maven module (~10 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2669,7 +2669,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:13:05.096+0530",
     "description": "h3. Create/modify\n* {{shared/proto/pom.xml}}\n* {{shared/proto/src/main/proto/}} and {{shared/proto/src/test/java/}} (empty folders for now)\n\nh3. Requirements\n* Coordinates {{com.banking:banking-protos:1.0.0}}, packaging {{jar}} (the same coordinates {{shared/README.md}} already shows)\n* Java 21 through {{maven.compiler.release}}, UTF-8 source encoding\n* Proto files will live under {{src/main/proto}}, the plugin's default, with the roadmap's tree inside it ({{common/v1}}, {{iam/v1}}, {{ledger/v1}})\n\nh3. Hint\n{{mvn -v}} must report Java 21. If it shows another JDK, set {{JAVA_HOME}} to the 21 install first.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q validate && echo OK\n{code}",
     "comments": []
   },
@@ -2677,8 +2677,8 @@
     "key": "KAN-138",
     "type": "Subtask",
     "summary": "T1. Configure protobuf and gRPC code generation (~20 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2686,7 +2686,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:13:24.633+0530",
     "description": "h3. Create/modify\n* {{shared/proto/pom.xml}}\n\nh3. Requirements\n* Build extension {{kr.motd.maven:os-maven-plugin:1.7.1}} (it sets the property that picks the right compiler binary for your OS)\n* Plugin {{org.xolstice.maven.plugins:protobuf-maven-plugin:0.6.1}} with goals {{compile}}, {{compile-custom}} and {{test-compile}}\n* Compiler artifact {{com.google.protobuf:protoc:3.25.9}} and gRPC plugin {{io.grpc:protoc-gen-grpc-java:1.85.1}}, plugin id {{grpc-java}}\n* Dependencies: import {{io.grpc:grpc-bom:1.85.1}}, then {{grpc-protobuf}}, {{grpc-stub}} and {{com.google.protobuf:protobuf-java:3.25.9}}\n* Test setup: {{org.junit:junit-bom:6.1.3}} with {{junit-jupiter}}, {{org.assertj:assertj-core:3.27.7}}, and {{maven-surefire-plugin}} pinned to 3.6.1\n\nh3. Hint\nCopy the shape of the plugin block from the grpc-java README (linked on the story) and change only the versions. Keep the {{protoc}} version and the {{protobuf-java}} version identical, or the generated code may not compile.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q compile && echo OK\n{code}\nThe first run downloads the compiler; it passes even though there are no proto files yet.",
     "comments": []
   },
@@ -2694,8 +2694,8 @@
     "key": "KAN-139",
     "type": "Subtask",
     "summary": "T2. Define the common messages: Money, pagination, errors (~20 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2703,7 +2703,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:13:34.300+0530",
     "description": "h3. Create/modify\n* {{shared/proto/src/main/proto/common/v1/money.proto}}\n* {{shared/proto/src/main/proto/common/v1/pagination.proto}}\n* {{shared/proto/src/main/proto/common/v1/errors.proto}}\n\nh3. Requirements\n* Every file: {{syntax = \"proto3\"}}, {{package banking.common.v1}}, {{java_package = \"com.banking.common.v1\"}}, {{java_multiple_files = true}}\n* {{Money}}: {{string amount = 1}} and {{string currency = 2}}. Document the format in comments: plain decimal with a dot, no exponent, optional leading minus, ISO 4217 code\n* Pagination: a request with {{page_size}} and {{page_token}}, a response with {{next_page_token}}\n* Errors: an {{ErrorDetail}} message with {{code}}, {{message}} and a string-to-string {{details}} map\n\nh3. Hint\nThe docs use the placeholder package {{com.yourbank}}; use {{com.banking}} so it matches the Maven group id. One message per concern keeps imports small.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q compile && find target/generated-sources -name 'Money.java'\n{code}",
     "comments": []
   },
@@ -2711,8 +2711,8 @@
     "key": "KAN-140",
     "type": "Subtask",
     "summary": "T3. Define the Ledger contract (~20 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2720,7 +2720,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:13:43.534+0530",
     "description": "h3. Create/modify\n* {{shared/proto/src/main/proto/ledger/v1/ledger.proto}}\n\nh3. Requirements\n* {{package banking.ledger.v1}}, {{java_package = \"com.banking.ledger.v1\"}}; import {{common/v1/money.proto}} and {{google/protobuf/timestamp.proto}}\n* {{service LedgerService}} with two RPCs only: {{GetBalance}} and {{CreateJournalEntry}}\n* {{Balance}} holds four {{Money}} fields: {{total}}, {{available}}, {{pending}}, {{hold}}, plus an {{as_of}} timestamp\n* {{CreateJournalEntryRequest}} carries an {{idempotency_key}} and {{repeated JournalLine lines}}; a line has {{account_id}}, a {{Money}} amount and a direction enum\n* The direction enum starts with an {{UNSPECIFIED = 0}} value, then {{DEBIT}} and {{CREDIT}}\n\nh3. Hint\n{{docs/services/ledger/overview.md}} has the full service. Take only these two RPCs today, and reuse the common {{Money}} instead of redefining it as that doc does. Enum value names are global inside a package, so prefix them (for example {{ENTRY_DIRECTION_DEBIT}}).\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q compile && find target/generated-sources -name 'LedgerServiceGrpc.java'\n{code}",
     "comments": []
   },
@@ -2728,8 +2728,8 @@
     "key": "KAN-141",
     "type": "Subtask",
     "summary": "T4. Define the IAM contract (~15 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2737,7 +2737,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:13:52.046+0530",
     "description": "h3. Create/modify\n* {{shared/proto/src/main/proto/iam/v1/iam.proto}}\n\nh3. Requirements\n* {{package banking.iam.v1}}, {{java_package = \"com.banking.iam.v1\"}}\n* {{service IamService}} with two RPCs: {{ValidateToken}} and {{GetUser}}\n* {{ValidateTokenResponse}} returns whether the token is valid, the {{user_id}}, the roles and the expiry time\n* {{GetUserResponse}} returns id, email and status. No password or password hash appears in any message\n\nh3. Hint\n{{docs/services/iam/overview.md}} lists four RPCs; the other two are deferred. Every RPC gets its own request and response message, even when it has one field, so fields can be added later.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q compile && find target/generated-sources -name 'IamServiceGrpc.java'\n{code}",
     "comments": []
   },
@@ -2745,8 +2745,8 @@
     "key": "KAN-142",
     "type": "Subtask",
     "summary": "T5. Write the Money round-trip test (~15 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2754,7 +2754,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:14:01.400+0530",
     "description": "h3. Create/modify\n* {{shared/proto/src/test/java/com/banking/common/v1/MoneyRoundTripTest.java}}\n\nh3. Requirements\n* Build a {{Money}} with amount {{\"1234.5600\"}} and currency {{\"USD\"}}, turn it into bytes, parse it back, and assert the two are equal\n* Assert that {{new BigDecimal(parsed.getAmount())}} still has scale 4, so no digits were lost\n* Repeat for a negative amount such as {{\"-25.00\"}}\n* One extra test that shows the reason for the string: {{0.1 + 0.2}} as doubles is not {{0.3}}, while the same sum with {{BigDecimal}} built from strings is exact\n\nh3. Hint\nThe generated class gives you {{toByteArray()}} and {{Money.parseFrom(bytes)}}. Compare {{BigDecimal}} values with {{compareTo}}.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q test\n{code}\nThe output must show the tests ran (not \"Tests run: 0\").",
     "comments": []
   },
@@ -2762,8 +2762,8 @@
     "key": "KAN-143",
     "type": "Subtask",
     "summary": "T6. Prove an added optional field does not break the old parser (~15 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2771,7 +2771,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:14:08.090+0530",
     "description": "h3. Create/modify\n* {{shared/proto/src/test/proto/compat/v1/money_next.proto}} (test only)\n* {{shared/proto/src/test/java/com/banking/common/v1/MoneyCompatibilityTest.java}}\n\nh3. Requirements\n* {{MoneyNext}} in package {{banking.compat.v1}} has the same two fields as {{Money}} with the same numbers, plus {{optional string display_symbol = 3}}. It stands in for a future version of {{Money}}\n* New writer, old reader: bytes of a {{MoneyNext}} parse with {{Money.parseFrom}}, and amount and currency are unchanged\n* Old writer, new reader: bytes of a {{Money}} parse with {{MoneyNext.parseFrom}}, and {{hasDisplaySymbol()}} is false\n\nh3. Hint\nProtos under {{src/test/proto}} are compiled by the {{test-compile}} goal from T1. In the first case the old parser keeps the extra field in {{getUnknownFields()}}; asserting that it is not empty shows the data was skipped, not lost.\n\nh3. Verify\n{code:bash}\ncd shared/proto && mvn -q test\n{code}",
     "comments": []
   },
@@ -2779,8 +2779,8 @@
     "key": "KAN-144",
     "type": "Subtask",
     "summary": "T7. Commit the contracts (~5 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-22",
@@ -2788,7 +2788,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T00:14:19.154+0530",
     "description": "h3. Create/modify\n* Git only\n\nh3. Requirements\n* Commit the {{pom.xml}}, the proto files and the two tests\n* No generated Java and nothing under {{target/}} is in the commit\n* Commit message starts with this story's key, for example {{KAN-22 feat(proto): add common, ledger and iam contracts}}\n\nh3. Hint\n{{target/}} is already in {{.gitignore}}; check {{git status}} before committing anyway.\n\nh3. Verify\n{code:bash}\ngit status --short shared/proto\ngit show --stat HEAD | grep -c target/   # expect 0\n{code}",
     "comments": []
   },
@@ -3050,8 +3050,8 @@
     "key": "KAN-156",
     "type": "Task",
     "summary": "[Review] Service DB users can't create tables in their own database",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "High",
     "labels": [
       "bug",
@@ -3061,12 +3061,16 @@
     "parent": null,
     "fixVersions": [],
     "sprints": [],
-    "resolved": null,
+    "resolved": "2026-11-28T12:25:49.310+0530",
     "description": "h2. A2. 🟠 Service DB users can't create tables in their own database (Flyway will fail)\n\n*Where*: {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh:5-31}} ({{grant all privileges on database <db> to <user>}})\n*Category*: Architecture (system)\n*First raised*: Day 4 review (F16, markdown report); still present after the Day 5 rewrite. *Fix by*: before the Account service (Day 21) or the first Postgres service runs Flyway.\n\nh3. What's wrong\nSince PostgreSQL 15, ordinary users no longer have {{CREATE}} on the {{public}} schema, and {{GRANT ALL ON DATABASE}} only covers {{CONNECT}}, {{CREATE}} (of schemas) and {{TEMP}}. The databases are owned by {{admin}}, so {{iam_user}} cannot create a table in {{iam_db.public}}.\n\nh3. Why it matters (explained)\nADR-009 says Flyway (running as the service's user) creates every table. With these grants the very first migration of every Postgres service fails with {{permission denied for schema public}}. The common \"quick fix\" is to make the app user a superuser, which destroys the database-per-service isolation you built today.\n*Failure scenario*: the IAM service starts → Flyway runs {{V001__initial_schema.sql}} → {{ERROR: permission denied for schema public}} → the service never becomes ready.\n\nh3. How to fix\nGive each service its own schema-owning setup, for example in the init script (and with {{ALTER}} on the existing DBs):\n{code:sql}\ncreate database iam_db owner iam_user;\n-- or, for existing DBs:\nalter database iam_db owner to iam_user;\n\\c iam_db\nalter schema public owner to iam_user;\n{code}\nLater (Day 5 advanced: \"separate migration and runtime DB users\"), split this into a migration owner and a runtime user with only DML grants.\n\nh3. Learn more\n* PostgreSQL 15 release notes: \"Remove PUBLIC creation permission on the public schema\"\n* Database/schema ownership vs privileges",
     "comments": [
       {
         "created": "2026-11-20T20:14:55.606+0530",
         "body": "*Re-review 2026-11-20: still present*, no change in the Day 5 fixes. Not a \"fix now\" item; the deadline in the description stands."
+      },
+      {
+        "created": "2026-11-28T12:25:47.138+0530",
+        "body": "*Re-review 2026-11-28 (Day 7): fixed.* {{b569df0}} adds {{alter database <db> owner to <user>}} for every service DB. Verified on {{postgres:15-alpine}}: after {{alter database accounts_db owner to accounts_user}}, {{accounts_user}} ran {{CREATE TABLE accounts}} successfully. On PG15+ the {{public}} schema is owned by {{pg_database_owner}}, so the database owner gets CREATE without a separate {{alter schema}}.\nRemember: the init script only runs on an *empty* volume, so an existing {{pgData}} volume needs the ALTERs run once by hand (or {{docker compose down -v}} in dev). Splitting into a DDL owner and a DML-only runtime user stays on the advanced list (KAN-167)."
       }
     ]
   },
@@ -3120,8 +3124,8 @@
     "key": "KAN-159",
     "type": "Subtask",
     "summary": "T0. Start Postgres and let accounts_user create tables (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3129,7 +3133,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-27T23:56:29.429+0530",
     "description": "*Create/modify*: {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh}} (and the running container, once)\n\n*Requirements*\n* Each service user owns its own database, so it can create tables in that database's {{public}} schema (PostgreSQL 15 removed CREATE on {{public}} for everyone except the database owner).\n* Change the init script so new volumes get it right (all seven databases — one line each).\n* Apply the same change to the running container by hand, because init scripts only run on an empty volume.\n\n*Hint*\n* {{ALTER DATABASE accounts_db OWNER TO accounts_user;}} — in PG15 the {{public}} schema is owned by {{pg_database_owner}}, so the database owner gets CREATE automatically.\n* Run it as the superuser: {{docker exec -it bank_db_pg psql -U \"$POSTGRES_USER\" -d postgres}} (load {{infrastructure/docker/.env}} first, or type the user name).\n\n*Verify*\n{code:bash}\ncd infrastructure/docker && docker compose up -d postgres   # use your service name\ndocker exec -it bank_db_pg psql -U accounts_user -d accounts_db \\\n  -c \"create table t0_probe(x int); drop table t0_probe;\"\n# expect: CREATE TABLE / DROP TABLE (not \"permission denied for schema public\")\n{code}",
     "comments": []
   },
@@ -3137,8 +3141,8 @@
     "key": "KAN-160",
     "type": "Subtask",
     "summary": "T1. Draw the account status FSM (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3146,7 +3150,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-28T00:59:48.071+0530",
     "description": "*Create/modify*: {{docs/services/account/overview.md}} — new section \"Account status lifecycle\"\n\n*Requirements*\n* A Mermaid {{stateDiagram-v2}} with the six states: {{pending_activation, active, frozen, dormant, closing, closed}}.\n* Every allowed transition drawn, each with a one-word trigger (e.g. {{kyc_approved}}, {{legal_hold}}, {{inactivity}}).\n* {{closed}} has no outgoing arrows (terminal). Decide: can a {{pending_activation}} account go straight to {{closed}} (application rejected)?\n* Below the diagram: the same transitions as a plain table {{from → to}}. T4's trigger is built from this table.\n\n*Hint*\n* Ask of every pair: \"who would do this, and why?\" If you can't name a real reason, it is not allowed. Can a frozen account become dormant? Can it be closed while frozen (legal hold)?\n\n*Verify*\n* Diagram renders in your Markdown preview / on GitHub; the table has no row starting with {{closed}}.",
     "comments": []
   },
@@ -3268,6 +3272,44 @@
     "sprints": [],
     "resolved": null,
     "description": "Advanced pass for Day 7 (story KAN-23). Waits in the backlog until the 120 roadmap days are done.\n\nh2. Deferred from the basic plan\n\n* {{account_types}} config table (limits, fees, KYC level) from {{docs/services/account/overview.md}}, migrated from the CHECKed {{account_type}} column with expand/contract\n* Account hierarchies (business parent / sub-accounts)\n* Legal-hold / freeze reason codes and maker-checker approval for unfreeze\n* Account status history table (who moved it, when, why)\n* Blocking hard DELETE in the database: separate migration owner vs. application user, REVOKE DELETE\n* Account-number generation: sequence + check digit (Luhn / mod-97), never reused\n* {{updated_at}} maintenance trigger\n* Migration tests with Testcontainers (apply to empty DB, constraint tests in CI)\n* Least-privilege DB roles (DDL owner vs. DML app user)\n* EXPLAIN-based index review for the real queries\n* Remaining overview.md tables: outbox, beneficiaries, documents, activity log",
+    "comments": []
+  },
+  {
+    "key": "KAN-177",
+    "type": "Task",
+    "summary": "Day 7 (advanced): IBAN-ready account number column",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🔵 account_number VARCHAR(20) is too short if it ever holds an IBAN\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V001__create_accounts.sql:3}}\n*Category*: Banking correctness · *Found in*: Day 7 review ({{learning/reviews/day-07-review.md}})\n\nh3. What's wrong\n{{account_number VARCHAR(20)}} fits a domestic account number, but an IBAN is up to 34 characters (ISO 13616). The schema doesn't yet say which one {{account_number}} is.\n\nh3. Why it matters (explained)\nAn IBAN is the international form of an account number: country code + 2 check digits + the national number. Cross-border (SEPA/SWIFT) payments need it. If {{account_number}} is later reused to hold IBANs, every IBAN longer than 20 characters is rejected, and widening a column on a large table of live accounts is a risky migration.\n\nh3. How to fix\nDuring the account-number generation work (sequence + check digit), decide that {{account_number}} is the domestic number. Add a separate {{iban VARCHAR(34)}} column with a format CHECK; validate the mod-97 check digits in the application. Keep the plain (not partial) UNIQUE: account numbers must never be reused, even after soft delete. The current design already gets that right.\n\nh3. Learn more\n* ISO 13616 IBAN structure; ISO 7064 mod-97-10 check digits\n* Domestic account number vs IBAN vs BBAN",
+    "comments": []
+  },
+  {
+    "key": "KAN-178",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Regulatory closure of a frozen account",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🔵 The account FSM has no way to close a frozen account by order of an authority\n\n*Where*: {{docs/services/account/overview.md}} \"Account status lifecycle\", design decision \"No frozen → closing\"\n*Category*: Banking correctness / compliance · *Found in*: Day 7 review ({{learning/reviews/day-07-review.md}})\n\nh3. What's wrong\nThe FSM blocks {{frozen → closing}}, which is correct for a *customer* asking to close a frozen account. But it leaves no path for a regulator- or court-ordered closure of an account that is under a hold.\n\nh3. Why it matters (explained)\nUnder sanctions rules (e.g. OFAC, EU sanctions), a bank must *block* a sanctioned customer's funds, and may be ordered to close the relationship. In that case the money moves to a blocked or suspense account, not to the customer. Forfeiture orders work the same way. With today's FSM, the only route is {{frozen → active → closing}}, which briefly makes the account usable and lets money move during a legal hold. That's exactly what the hold forbids.\n\nh3. How to fix\nModel it together with the freeze reason codes and maker-checker work: allow {{frozen → closing}} only when the reason is {{regulatory_closure}}, a second approver signs it off, and settlement pays out to the designated blocked/suspense account. Record who ordered it in the status history table.\n\nh3. Learn more\n* OFAC \"blocking vs rejecting\" guidance; EU asset-freeze rules\n* Maker-checker (four-eyes) approval in core banking\n* Escheatment of dormant and unclaimed funds",
     "comments": []
   }
 ]
