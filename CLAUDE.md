@@ -111,11 +111,13 @@ Account balances have four components: `total`, `available`, `pending`, `hold`. 
 
 ## Project Tracking (Jira)
 
-From roadmap Day 6, work is tracked in Jira, not in markdown files. Do not create new files in
-`learning/tasks/` or `learning/reviews/`.
+From roadmap Day 6, plans and work are tracked in Jira. Do not create new files in
+`learning/tasks/`. Code reviews are the exception: they are Markdown files in `learning/reviews/`
+(`day-NN-review.md`, `day-NN-tN-review.md`, re-reviews `-v2`…), not Jira comments.
 
-- `/jira` manages tickets, sprints and releases; `/day-task` and `/review-code` publish to Jira.
-  All of them use `.claude/skills/jira/jira.sh`.
+- `/jira` manages tickets, sprints and releases; `/day-task` publishes to Jira. `/review-code`
+  writes the review file and creates Jira tickets only for advanced (out-of-scope) findings;
+  fix-now findings never become tickets. All of them use `.claude/skills/jira/jira.sh`.
 - Commit messages start with the ticket key, then follow Conventional Commits:
   `KAN-42 feat(vault): add seed script`. Branch names: `feature/KAN-42-vault-seed`.
 - A sprint is one week: 4 new roadmap days plus 1 day for review fixes and catch-up.

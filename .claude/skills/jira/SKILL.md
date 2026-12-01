@@ -14,8 +14,9 @@ they become delays, and never let the board drift from reality. The team is one 
 has **2 hours a day**, so every plan must respect that.
 
 Jira is the **source of truth** for what is planned, in progress and done. From Day 6 onward
-the project does not create new files in `learning/tasks/` or `learning/reviews/`; that
-content lives on Jira tickets. Files from Days 1–5 stay as history.
+the project does not create new files in `learning/tasks/`; plans live on Jira tickets.
+Code reviews are Markdown files in `learning/reviews/` (written by `/review-code`), not Jira
+comments. Files from Days 1–5 stay as history.
 
 ## How to talk to Jira
 
@@ -44,9 +45,9 @@ which is outside the repo.
 | Roadmap day | One story, summary `Day N: <roadmap title>`, labels `roadmap` and `day-NN` (zero-padded to two digits, three for 100+), parent = its epic, fix version = its phase |
 | Day task | Sub-task under the day's story, summary `T1. <verb-first title> (~20 min)` |
 | Advanced work | One `Task` per day, summary `Day N (advanced): <title>`, labels `advanced` and `adv-day-NN`, parent = epic `Advanced Pass` (label `epic-advanced-pass`), linked to the day's story, no fix version, **never in a sprint** until all 120 roadmap days are Done or the user asks (see `/day-task` section 4a) |
-| Review finding | Ticket linked to the day's story, labels `review` and `day-NN`. System-wide architecture findings carry `review` and `review-arch` instead and exist once for the whole project. Findings on deferred topics are comments on the day's advanced ticket, not tickets (see `/review-code`) |
-| Blocking ticket | An open 🔴/🟠 review ticket (priority Highest/High) with a `day-NN` label, or a `review-arch` ticket marked "fix now". Only these come before new roadmap days |
-| Story status | To Do → In Progress (work started) → In Review (set by `/review-code`) → Done (DONE WHEN met, no blocking ticket) |
+| Review finding | Fix-now findings: **no ticket**, they live in the review file `learning/reviews/day-NN-*.md`. Advanced (out-of-scope) findings: one `Task` each, summary `Day N (advanced): <title>`, labels `advanced`, `adv-day-NN`, `review`, parent epic `Advanced Pass`, linked to the day's advanced ticket, never in a sprint. Older `review`/`review-arch` tickets (before this rule) are worked off and closed, never added to |
+| Blocking work | 🔴/🟠 fix-now findings in the latest review file of the day that a re-review hasn't confirmed fixed, plus any older open `review` ticket with priority Highest/High. These come before new roadmap days |
+| Story status | To Do → In Progress (work started) → In Review (set by `/review-code`) → Done (DONE WHEN met, no blocking work) |
 | Sprint | `Sprint N`, Monday to Sunday, **4 new roadmap days plus 1 review and catch-up day**; the weekend is spare |
 | Commit / branch | Ticket key first, then Conventional Commits: `KAN-42 feat(vault): add seed script`, `feature/KAN-42-vault-seed` |
 
@@ -73,7 +74,7 @@ run twice.
    - a day whose DONE WHEN is clearly met in the repo but whose story is not Done (ask the user
      before moving it; do not close tickets on a guess);
    - tickets In Progress with no commits for 3+ days;
-   - open blocking tickets (see Board conventions; these come before new roadmap days);
+   - open blocking work (see Board conventions; these come before new roadmap days);
    - work left over from a closed sprint that is not in the active one.
 3. Fix what is missing:
    - no active sprint → do `plan`;
@@ -86,7 +87,7 @@ run twice.
 5. Report in this shape, short and factual:
    - **Sprint**: name, dates, days left, done / total stories
    - **Done since last check** · **In progress** · **Next up**
-   - **Risks**: each with a recommended action (cut scope, move a day, fix a review ticket first)
+   - **Risks**: each with a recommended action (cut scope, move a day, fix review findings first)
    - **Pace**: roadmap days done vs. days elapsed since Sprint 1 started, and the projected
      finish date at the current pace
    - **What I changed in Jira** during this run
@@ -114,7 +115,7 @@ run twice.
 
 ### `plan` — create and fill the next sprint
 
-1. Take unfinished work first: carry-over stories and open blocking tickets. Tickets
+1. Take unfinished work first: carry-over stories and open blocking work. Tickets
    labelled `advanced` stay in the backlog; do not add them to a sprint unless the user asks.
 2. Add the next roadmap days in order until the sprint holds 4 days of new work (fewer if
    carry-over takes capacity; say how many and why). The fifth day is kept free for review
@@ -134,7 +135,7 @@ run twice.
 
 ### `release` — ship a phase
 
-Only when every story with that fix version is Done and no blocking ticket for the phase
+Only when every story with that fix version is Done and no blocking work for the phase
 is open. `jira.sh version-release "<name>"`, then give release notes: what the phase
 delivered, grouped by epic, in plain language.
 
