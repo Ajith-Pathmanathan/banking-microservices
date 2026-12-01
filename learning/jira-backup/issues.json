@@ -376,8 +376,8 @@
     "key": "KAN-23",
     "type": "Story",
     "summary": "Day 7: Data Modeling - Account Service Schema",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-07",
@@ -390,7 +390,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-01T17:41:59.923+0530",
     "description": "*Goal*: Design the Account Service schema (accounts + joint holders + status lifecycle) as Flyway SQL migrations, enforced by the database itself.\n*Why a bank cares*: An account in the wrong state (a closed account that takes deposits, a frozen one that pays out) is a regulatory and fraud incident. Constraints in the database stop bad data even when application code has a bug.\n*Prerequisites*: ✅ Postgres container + {{accounts_db}} / {{accounts_user}} (Day 2–3 init script) · ✅ Flyway chosen (ADR-009) · ❌ {{accounts_user}} cannot create tables yet (PostgreSQL 15 change, fixed in T0) · ❌ no Account Service code yet (not needed: migrations run with the Flyway Docker image today)\n*Time*: ~2h (8 sub-tasks, 115 min)\n*Advanced version*: run {{/day-task 7 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Finite State Machine (FSM)*: a fixed set of states plus a list of allowed moves between them. Anything not on the list is illegal. Account states: {{pending_activation, active, frozen, dormant, closing, closed}}.\n* *Terminal state*: a state with no way out. {{closed}} is terminal: a closed account is never reopened; the customer gets a new account.\n* *CHECK constraint*: a rule on one row's values (\"status is one of these 6\"). It cannot see the old value, so it cannot check a _transition_.\n* *Trigger*: a function the database runs before/after an INSERT/UPDATE. A {{BEFORE UPDATE}} trigger sees {{OLD}} and {{NEW}}, so it can reject an illegal transition.\n* *Junction table*: a table that turns a many-to-many relation into two one-to-many relations. {{account_holders(account_id, user_id, role)}} = one account, many owners; one user, many accounts.\n* *Soft delete*: set {{deleted_at}} instead of {{DELETE}}. The row stays for audit (ADR-007); every query must filter it out.\n* *Optimistic locking*: a {{version}} column. Each update says {{WHERE id = ? AND version = ?}} and bumps it; 0 rows updated = someone else changed it first → conflict (409). Hibernate does this for you with {{@Version}}.\n* *Account holds metadata only*: balances live in the Ledger (double-entry, ADR-005). No {{balance}} column here — ever.\n* *Partial index*: an index with a {{WHERE}} clause, e.g. only rows where {{deleted_at IS NULL}}. Smaller, and can enforce \"unique among live rows\".\n\n*Research questions*\n* _What is an FSM?_ States + allowed transitions; everything else is rejected. It makes lifecycle rules explicit and testable instead of scattered {{if}}s.\n* _Soft vs hard delete?_ Hard delete removes the row (fine for caches, sessions). Soft delete marks it; required for financial records that must be kept 7–10 years and explainable to auditors.\n* _Optimistic locking — why banks need it?_ Two operators editing the same account (freeze vs. nickname change) must not silently overwrite each other. Optimistic locking detects the lost update without holding DB locks during user think-time.\n* _Hibernate {{hbm2ddl.auto=update}} or Flyway?_ Flyway. {{update}} never drops or renames, guesses types, runs unreviewed DDL on production, and leaves no history. In a bank every schema change must be reviewed, versioned and repeatable. Hibernate only runs {{validate}} (ADR-009).\n\n*Resources*\n* [PostgreSQL 15 — Constraints|https://www.postgresql.org/docs/15/ddl-constraints.html]\n* [PostgreSQL 15 — PL/pgSQL trigger functions|https://www.postgresql.org/docs/15/plpgsql-trigger.html]\n* [PostgreSQL 15 release notes (public schema CREATE change)|https://www.postgresql.org/docs/15/release-15.html]\n* [Flyway Docker image (tags)|https://hub.docker.com/r/flyway/flyway/tags]\n\nh2. Part 3 — DONE WHEN\n\n* [ ] The Flyway migrations apply cleanly to an empty {{accounts_db}} ({{flyway info}} shows every version as Success) — T5\n* [ ] {{accounts}} has a {{version}} column (optimistic locking) and {{deleted_at}} (soft delete) — T2\n* [ ] An invalid status value is rejected by a CHECK constraint — proved by a failing INSERT — T5\n* [ ] Balances are *not* stored here — they belong to the Ledger — T2\n* [ ] (extra, from the roadmap task list) closed → anything is rejected; unknown transitions are rejected — T4/T5\n* Not in today's scope: the {{account_types}} config table with limits/fees from {{docs/services/account/overview.md}} (account type is a CHECKed column today; see Deferred).\n\nh2. Part 4 — Pitfalls\n\n* *PostgreSQL 15 public schema*: {{GRANT ALL ON DATABASE}} does _not_ let {{accounts_user}} create tables. The database owner (or an explicit schema grant) is needed — T0.\n* *Duplicate index on a UNIQUE column*: {{UNIQUE}} already creates an index. The doc's {{idx_accounts_number}} is a second copy that slows every insert. Don't copy it.\n* *Plain UNIQUE + soft delete*: {{UNIQUE(account_id, user_id)}} blocks re-adding a holder who was soft-removed. Use a partial unique index {{WHERE removed_at IS NULL}}.\n* *Editing an applied migration*: once V001 ran, changing it makes {{flyway migrate}} fail with a checksum mismatch. Fix forward with V004 (or, only before you commit, drop the DB and re-run).\n* *Lowercase status vs Java enum*: {{@Enumerated(EnumType.STRING)}} writes {{ACTIVE}}, which your CHECK rejects. Plan an {{AttributeConverter}} (T6).\n\nh2. Deferred to the advanced pass (after the project)\n\n{{account_types}} config table with limits/fees + FK (expand/contract from the CHECK column) · account hierarchies (parent/sub-accounts) · legal-hold/freeze reason codes and maker-checker for unfreeze · status history table · blocking hard DELETE at DB level (separate migration owner vs app user, REVOKE DELETE) · account-number generation (sequence + check digit, Luhn/mod-97) · {{updated_at}} trigger · migration tests with Testcontainers · least-privilege DB roles · EXPLAIN-based index review · outbox / beneficiaries / documents / activity-log tables.",
     "comments": []
   },
@@ -413,7 +413,7 @@
       "Sprint 1"
     ],
     "resolved": null,
-    "description": "h2. Goal\nImplement the foundation of all banking: double-entry bookkeeping\n\nh2. Tasks (2 hours)\n# Research double-entry bookkeeping (seriously, spend 30 min on this)\n# Design three tables *in Oracle SQL* (the Ledger runs on Oracle, ADR-010):\n#* {{ledger_accounts}} (stores current balances)\n#* {{journal_entries}} (groups related transactions)\n#* {{journal_lines}} (individual debits/credits)\n# Translate types deliberately: {{UUID}} → {{RAW(16)}} (default {{SYS_GUID()}}), {{DECIMAL(19,4)}} → {{NUMBER(19,4)}}, {{TIMESTAMP ... DEFAULT NOW()}} → {{TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP}}, {{TEXT}} → {{VARCHAR2(4000)}} or {{CLOB}}\n# Enforce the balance invariant on {{ledger_accounts}} with a plain CHECK constraint: {{available_balance = total_balance - hold_balance - pending_balance}}\n# Enforce \"each journal entry must balance\" in the database (see the research question on mutating tables)\n# Design indexes for balance calculations\n\nh2. Done when\n* {{journal_entries}} and {{journal_lines}} exist; a line cannot exist without its entry\n* An unbalanced entry is rejected by a constraint or trigger, not by application code\n* {{SELECT SUM(debits) - SUM(credits)}} returns exactly 0 on seeded data\n* The application user has no UPDATE or DELETE privilege on {{journal_lines}} (Oracle: the tables live in a separate owner schema; the app connects as a user granted only {{SELECT, INSERT}} — or block it with a trigger and explain why you chose that)\n* An UPDATE that breaks {{available = total - hold - pending}} fails with {{ORA-02290}}\n\n_Source: roadmap Day 8 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Build the Ledger's double-entry core in Oracle — ledger accounts, journal entries and journal lines — with the balance rules enforced by the database itself.\n*Why a bank cares*: The ledger is the bank's book of record. If one entry can move money out of an account without the matching money arriving somewhere else, the books stop balancing and nobody can prove where customer money went. Debits = credits is the self-check auditors rely on.\n*Prerequisites*: ✅ Oracle container + {{ledger}} user (Day 2–5 init script) · ✅ Flyway chosen (ADR-009) · ❌ Oracle runs XE 21c / {{XEPDB1}}, but docs and ADR-010 say 23ai Free / {{FREEPDB1}} (KAN-155) and Flyway Community may reject a ~5-year-old Oracle version — fixed in T0 · ❌ no {{ledger_app}} user (needed to prove \"no UPDATE/DELETE on journal_lines\") — T0 · ❌ no Ledger service code (not needed: Flyway Docker image)\n*Time*: ~2h (7 sub-tasks, 120 min)\n*Advanced version*: run {{/day-task 8 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Double-entry bookkeeping*: every money movement is recorded twice — a *debit* on one account and a *credit* on another, for the same amount. Sum(debits) = Sum(credits) for every entry, always. If they don't, there is a bug, not a rounding issue.\n* *Debit / credit are directions, not \"minus / plus\"*: for an *asset* account (the bank's cash) a debit increases it; for a *liability* account (a customer's deposit — money the bank owes the customer) a credit increases it. Customer accounts are liabilities on the bank's books.\n* *Journal entry*: one business event (a transfer, a fee). *Journal line*: one debit or credit inside it. An entry has ≥2 lines and balances on its own.\n* *Ledger account*: the running total per account, built from its journal lines. The journal is the history (append-only); the ledger is the current position.\n* *Four balances*: {{total}} (booked money), {{hold}} (reserved, e.g. a card authorization), {{pending}} (in flight, not yet settled), {{available}} = total − hold − pending (what the customer can spend now).\n* *Append-only / immutable*: journal lines are never updated or deleted. A mistake is fixed with a *reversal entry* (the same lines with debit and credit swapped) plus a new correct entry.\n* *Mutating table (ORA-04091)*: an Oracle row-level trigger on {{journal_lines}} may not query {{journal_lines}}. A *compound trigger* collects the entry ids per row and checks the sums once, in its {{AFTER STATEMENT}} part, when the table is no longer \"mutating\".\n* *Oracle types*: {{RAW(16)}} + {{SYS_GUID()}} for ids, {{NUMBER(19,4)}} for money, {{TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP}}, {{VARCHAR2}}. Oracle stores {{''}} as {{NULL}}, and DDL auto-commits (a half-failed migration stays half-applied).\n* *Schema owner vs application user*: {{LEDGER}} owns the tables and runs Flyway; the app connects as {{LEDGER_APP}} with only the grants it needs. A missing privilege is enforced by Oracle, not by code review.\n\n*Research questions*\n* _Ledger vs journal?_ The journal is the chronological list of entries (what happened, in order). The ledger groups the same lines per account (where each account stands). Same data, two views.\n* _Available vs pending balance?_ Available = total − hold − pending: money that is booked but reserved or still settling can't be spent. Pending becomes total (or disappears) when the transaction settles or fails.\n* _What is a hold?_ A reservation of funds (card authorization, pending transfer, court order). It reduces available without moving money; it's later captured (becomes a real debit), released or expires.\n* _Overdrafts?_ An agreed limit below zero: the check becomes {{available >= -overdraft_limit}} instead of {{>= 0}}, with interest/fees on the negative part. Not built today (Deferred).\n* _Why ORA-04091, and which option checks at commit?_ A row trigger sees the table half-changed, so Oracle forbids reading it. The compound trigger checks at the end of *one statement* (so all lines must be inserted in one {{INSERT ALL}}); the {{ON COMMIT}} materialized view + CHECK is the only one that checks at *commit* — a true deferred constraint, but heavier. Today: compound trigger.\n* _No BOOLEAN before 23ai, {{''}} = NULL?_ On 21c you'd use {{NUMBER(1) CHECK (x IN (0,1))}}; 23ai has {{BOOLEAN}}. Because {{''}} is NULL, a {{NOT NULL}} VARCHAR2 column rejects empty strings — good for required codes, surprising for optional text.\n\n*Resources*\n* [Oracle 23ai — CREATE TRIGGER (compound triggers)|https://docs.oracle.com/en/database/oracle/oracle-database/23/lnpls/CREATE-TRIGGER-statement.html]\n* [Oracle 23ai — Constraints|https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/constraint.html]\n* [gvenzl/oracle-free image (tags + init scripts)|https://hub.docker.com/r/gvenzl/oracle-free]\n* [Martin Fowler — Accounting patterns (Account, Accounting Entry)|https://martinfowler.com/eaaDev/AccountingNarrative.html]\n* Project docs: {{docs/services/ledger/overview.md}} (\"Database Schema\", \"Grants\", \"Enforcing every journal entry balances\", \"Double-Entry Bookkeeping\")\n\nh2. Part 3 — DONE WHEN\n\n* [ ] {{journal_entries}} and {{journal_lines}} exist; a line cannot exist without its entry — T2\n* [ ] An unbalanced entry is rejected by a constraint or trigger, not by application code — T3, proved in T5\n* [ ] {{SELECT SUM(debits) - SUM(credits)}} returns exactly 0 on seeded data — T5\n* [ ] The application user has no UPDATE or DELETE privilege on {{journal_lines}} (owner schema {{LEDGER}}, app user {{LEDGER_APP}} granted only {{SELECT, INSERT}}) — T0 + T4, proved in T5\n* [ ] An UPDATE that breaks {{available = total - hold - pending}} fails with {{ORA-02290}} — T1, proved in T5\n* Not in today's scope: {{balance_holds}}, {{daily_balances}}, {{idempotency_keys}}, {{ledger_outbox}} and the overdraft columns from the overview (see Deferred).\n\nh2. Part 4 — Pitfalls\n\n* *Reusing the XE volume*: the 23ai image cannot open XE 21c data files. Use a new named volume; delete the old one only after the new DB works.\n* *Flyway and PL/SQL*: a trigger body contains {{;}}. End the block with {{/}} on its own line, or Flyway splits the trigger in the middle and you get {{PLS-00103}}.\n* *Lines inserted one by one*: with a compound trigger the check runs per statement, so two separate INSERTs (debit, then credit) fail on the first one. Insert all lines of an entry in one {{INSERT ALL}} — that's the rule the Ledger code will follow.\n* *Oracle doesn't index foreign keys*: without an index on {{journal_lines(journal_entry_id)}} every parent change locks the whole child table, and per-account balance queries scan everything.\n* *Granting as the wrong user*: grants must be run by the owner ({{LEDGER}}) in a migration, and {{LEDGER_APP}} must use the {{LEDGER.}} prefix (or a synonym) to see the tables.\n\nh2. Deferred to the advanced pass (after the project)\n\n{{balance_holds}} / {{daily_balances}} / {{idempotency_keys}} / {{ledger_outbox}} tables · overdraft columns and limit check · {{balance_after}} running balance on lines · {{ON COMMIT}} materialized-view (commit-time) balance check · immutability trigger for the owner too · reversal entries + {{reversal_of}} · multi-currency entries (balance per currency, FX) · chart of accounts (asset/liability/equity/income/expense mapping rules) · Testcontainers migration tests · EXPLAIN PLAN index review · synonyms / proxy users for {{LEDGER_APP}} · removing the old XE volume and image.",
     "comments": []
   },
   {
@@ -3226,8 +3226,8 @@
     "key": "KAN-165",
     "type": "Subtask",
     "summary": "T6. Sketch the Hibernate mapping (~10 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3235,7 +3235,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-01T16:59:25.619+0530",
     "description": "*Create/modify*: {{docs/services/account/overview.md}} — new section \"Hibernate mapping (ADR-010)\"\n\n*Requirements* — a short table or bullet list, no Java classes yet (code comes on Day 21+):\n* {{Account}} ↔ {{accounts}}: which field is {{@Version}} ({{Long version}}), id strategy for a DB-generated UUID.\n* {{AccountHolder}} ↔ {{account_holders}}: {{@ManyToOne(fetch = LAZY)}} to {{Account}}; {{Account}} has {{@OneToMany(mappedBy = \"account\")}} (lazy by default).\n* Soft delete: {{@SQLRestriction(\"deleted_at is null\")}} on {{Account}}, {{@SQLRestriction(\"removed_at is null\")}} on the holders collection.\n* Status: Java enum + an {{AttributeConverter}} that writes the lowercase DB value.\n* {{user_id}} stays a plain {{UUID}} field — it is not an entity relation (IAM owns users).\n* {{hibernate.hbm2ddl.auto=validate}} — one sentence on why.\n\n*Hint*\n* {{@ManyToOne}} is EAGER by default in JPA — you must say LAZY. {{@SQLRestriction}} (Hibernate 6.3+) replaces the deprecated {{@Where}}.\n\n*Verify*\n* Every column in V001/V002 is either mapped or listed as \"not mapped, because …\".",
     "comments": []
   },
@@ -3243,8 +3243,8 @@
     "key": "KAN-166",
     "type": "Subtask",
     "summary": "T7. Commit the schema (~5 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3252,7 +3252,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-01T17:00:47.756+0530",
     "description": "*Create/modify*: git (branch {{feature/KAN-23-account-schema}})\n\n*Requirements*\n* Commit the three migrations, the init-script change and the overview.md sections.\n* No {{.env}}, no {{target/}}, no passwords in the diff.\n\n*Hint*\n* Message format: {{KAN-23 feat(account): add accounts schema with status FSM}} — or use the sub-task key per commit, as on Day 6.\n\n*Verify*\n{code:bash}\ngit show --stat HEAD     # only the intended files\ngit diff HEAD~1 | grep -iE 'password=|secret' || echo clean\n{code}",
     "comments": []
   },
@@ -3462,6 +3462,162 @@
     "sprints": [],
     "resolved": null,
     "description": "*From review*: learning/reviews/day-07-t6-review.md (A2) · *Due*: before the Account Service code (Day 21+)\n\nh3. What's wrong\nThe T6 sketch puts {{@SQLRestriction(\"removed_at is null\")}} on the {{Account.holders}} *collection* only. A restriction on a collection filters that collection; it does not apply to direct queries on the {{AccountHolder}} entity (e.g. HQL {{from AccountHolder h where h.userId = :userId}}).\n\nh3. Why it matters\n\"Which accounts can user X see?\" is naturally answered by querying {{account_holders}} by {{user_id}}. Without a filter there, a joint holder who was removed (divorce, power of attorney revoked) still gets the account in their list → access to someone else's money data (authorization bug / IDOR — Insecure Direct Object Reference).\n\nh3. How to fix (options)\n# Put {{@SQLRestriction(\"removed_at is null\")}} on the {{AccountHolder}} *class* as well (it then applies everywhere; history queries need native SQL).\n# Keep it on the collection only and make every repository query state {{removed_at is null}}, covered by a test.\n# Hibernate {{@Filter}} enabled per session (can be switched off for audit/history views).\nRecommend 1 + a native-SQL history query; decide in an ADR note.\n\nh3. Learn more\n* Hibernate 6 User Guide — {{@SQLRestriction}}, {{@Filter}}\n* OWASP API Security Top 10 — API1 Broken Object Level Authorization",
+    "comments": []
+  },
+  {
+    "key": "KAN-187",
+    "type": "Subtask",
+    "summary": "T0. Move Oracle to 23ai Free and add the LEDGER_APP user (~25 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": "2026-12-01T22:32:16.585+0530",
+    "description": "*Create/modify*: {{infrastructure/docker/compose.yml}} (Oracle service), {{infrastructure/docker/init-scripts/oracle/01-create-databases.sh}}, {{infrastructure/docker/.env.example}}\n\n*Requirements*\n* Replace {{container-registry.oracle.com/database/express:21.3.0-xe}} with {{gvenzl/oracle-free}} pinned to an exact *slim* 23ai tag (newest non-preview on the tags page) — this closes the mismatch in KAN-155.\n* New named volume for the 23ai data (do not reuse {{oracleData}}); keep the container name {{oracle-ledger}}, {{127.0.0.1}} ports and the {{${VAR:?}}} secrets.\n* Init script: switch to {{FREEPDB1}}; keep creating/rotating {{LEDGER}} (schema owner) and add {{LEDGER_APP}} the same way with only {{CREATE SESSION}}. New {{LEDGER_APP_DB_PASSWORD}} in {{.env}} / {{.env.example}} (placeholder only).\n\n*Hint*\n* The gvenzl image reads {{ORACLE_PASSWORD}} (not {{ORACLE_PWD}}) and runs scripts in {{/container-entrypoint-startdb.d}} on *every* start — mount the init folder there; the script must stay idempotent.\n* Oracle Free is limited to 2 GB RAM: lower the memory limit to ~3G. The image ships {{healthcheck.sh}} for the healthcheck.\n\n*Verify*\n{code:bash}\ndocker compose -f infrastructure/docker/compose.yml up -d oracle_db_primary\ndocker exec -it oracle-ledger sqlplus -s \"ledger_app/$LEDGER_APP_DB_PASSWORD@FREEPDB1\" <<< \"select user from dual;\"\n# → LEDGER_APP\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-188",
+    "type": "Subtask",
+    "summary": "T1. Create ledger_accounts with the balance invariant (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V001__create_ledger_accounts.sql}}\n\n*Requirements*\n* Table {{ledger_accounts}}: {{RAW(16)}} id with {{SYS_GUID()}}, unique {{account_id}} (Account Service id), {{account_type}} (asset/liability/equity/income/expense), {{currency}}, the four balances as {{NUMBER(19,4)}} default 0, {{version}}, {{status}}, {{created_at}}/{{updated_at}}, {{deleted_at}}.\n* Named CHECK {{chk_la_invariant}}: {{available_balance = total_balance - hold_balance - pending_balance}}.\n* Named CHECKs for {{account_type}}, {{status}}, and {{hold_balance >= 0}}, {{pending_balance >= 0}}.\n\n*Hint*\n* Use {{docs/services/ledger/overview.md}} \"Database Schema\" as reference, but leave out the overdraft columns today. Name every constraint ({{chk_la_*}}) — Oracle's generated {{SYS_C00123}} names are useless in error messages.\n\n*Verify*\n{code:sql}\n-- as LEDGER, after T5's migrate\nSELECT constraint_name, search_condition_vc FROM user_constraints\nWHERE table_name = 'LEDGER_ACCOUNTS' AND constraint_type = 'C';\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-189",
+    "type": "Subtask",
+    "summary": "T2. Create journal_entries and journal_lines (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V002__create_journal.sql}}\n\n*Requirements*\n* {{journal_entries}}: id, {{idempotency_key}} unique NOT NULL, {{entry_type}}, {{description}}, {{created_at}}.\n* {{journal_lines}}: id, {{journal_entry_id}} NOT NULL → FK {{journal_entries}}, {{ledger_account_id}} NOT NULL → FK {{ledger_accounts}}, {{direction}} ('debit'/'credit'), {{amount NUMBER(19,4)}} CHECK > 0, {{currency}}, {{created_at}}.\n* Indexes for balance calculations: {{journal_lines(journal_entry_id)}} and {{journal_lines(ledger_account_id, created_at)}}.\n\n*Hint*\n* Amount is always positive; the {{direction}} column says which side. A negative amount on a debit line is a second way to say \"credit\" — don't allow it.\n* No separate index on {{idempotency_key}}: the UNIQUE constraint already creates one.\n\n*Verify*\n{code:sql}\nSELECT index_name, column_name FROM user_ind_columns\nWHERE table_name = 'JOURNAL_LINES' ORDER BY index_name, column_position;\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-190",
+    "type": "Subtask",
+    "summary": "T3. Reject unbalanced entries with a compound trigger (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V003__journal_entry_must_balance.sql}}\n\n*Requirements*\n* A compound trigger on {{journal_lines}} ({{AFTER INSERT}}): collect the {{journal_entry_id}}s in {{AFTER EACH ROW}}, then in {{AFTER STATEMENT}} check for each one that SUM(debit amounts) = SUM(credit amounts) and that the entry has at least 2 lines.\n* Reject with {{RAISE_APPLICATION_ERROR(-20010, ...)}} naming the entry id and the two sums.\n\n*Hint*\n* Keep the ids in a collection declared in the trigger's declaration section; it's emptied at each statement start.\n* A single CASE does it: {{SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END)}} must be 0.\n* End the PL/SQL block with {{/}} on its own line (Flyway).\n\n*Verify*\n* Covered by T5 (an unbalanced {{INSERT ALL}} fails with ORA-20010).",
+    "comments": []
+  },
+  {
+    "key": "KAN-191",
+    "type": "Subtask",
+    "summary": "T4. Grant LEDGER_APP only SELECT and INSERT on the journal (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V004__grants_ledger_app.sql}}\n\n*Requirements*\n* {{GRANT SELECT, INSERT, UPDATE ON ledger_accounts TO ledger_app}}.\n* {{GRANT SELECT, INSERT ON journal_entries TO ledger_app}} and the same on {{journal_lines}} — *no UPDATE or DELETE*.\n* One comment line explaining why grants were chosen over an immutability trigger (or both).\n\n*Hint*\n* Runs as {{LEDGER}} through Flyway, so {{LEDGER_APP}} must already exist (T0).\n* Compare with the \"Grants\" section in {{docs/services/ledger/overview.md}} — only the three tables built today.\n\n*Verify*\n{code:sql}\n-- as LEDGER\nSELECT table_name, privilege FROM user_tab_privs WHERE grantee = 'LEDGER_APP' ORDER BY 1, 2;\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-192",
+    "type": "Subtask",
+    "summary": "T5. Apply with Flyway and prove the rules (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{FREEPDB1}} as {{LEDGER}}, then sqlplus\n\n*Requirements*\n* {{flyway migrate}} then {{flyway info}}: V001–V004 are {{Success}}.\n* Seed 2 ledger accounts and one balanced entry (2 lines, one {{INSERT ALL}}); {{SUM(debits) - SUM(credits)}} over all lines = *0*.\n* Prove with statements that *fail*: (a) unbalanced entry → ORA-20010; (b) UPDATE {{ledger_accounts}} breaking the invariant → ORA-02290 {{chk_la_invariant}}; (c) as {{LEDGER_APP}}: {{UPDATE ledger.journal_lines ...}} and {{DELETE ...}} → ORA-01031; (d) a line with a non-existent {{journal_entry_id}} → ORA-02291.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Same Docker pattern as Day 7 T5, with {{FLYWAY_URL=jdbc:oracle:thin:@//oracle-ledger:1521/FREEPDB1}}, {{FLYWAY_USER=ledger}} and the password as an env var. Pin the Flyway image tag.\n* DDL auto-commits on Oracle: if a migration fails halfway, drop what it created, then {{flyway repair}}.\n\n*Verify*\n{code:sql}\nSELECT SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) AS imbalance FROM journal_lines;\n-- → 0\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-193",
+    "type": "Subtask",
+    "summary": "T6. Commit the ledger schema (~5 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-24",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 1"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: git\n\n*Requirements*\n* Commit the compose/init-script/.env.example change and the four migrations, one commit per sub-task key (as on Day 7).\n* No {{.env}}, no passwords in the diff.\n\n*Hint*\n* Example: {{KAN-xxx feat(ledger): add journal tables}}. After T0 is committed and verified, KAN-155 can be closed.\n\n*Verify*\n{code:bash}\ngit log --oneline -6\ngit diff HEAD~6 | grep -iE 'password=[^$ ]|secret' || echo clean\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-194",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Data Modeling - Ledger Schema (Double-Entry)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Deferred from the basic plan\n\n* {{balance_holds}}, {{daily_balances}}, {{idempotency_keys}}, {{ledger_outbox}} tables\n* Overdraft columns ({{overdraft_enabled}}, {{overdraft_limit}}) and {{available >= -overdraft_limit}}\n* {{balance_after}} running balance on journal lines\n* {{ON COMMIT}} fast-refresh materialized view + CHECK: commit-time \"entry balances\" check (compare with the compound trigger)\n* Immutability trigger on {{journal_lines}}/{{journal_entries}} so even the owner cannot UPDATE/DELETE\n* Reversal entries ({{reversal_of}}) and how {{journal_entries.status}} changes without UPDATE grants\n* Multi-currency entries: balance per currency, FX legs\n* Chart of accounts: which account types a customer transfer, fee and interest touch\n* Testcontainers ({{oracle-free}}) migration tests\n* EXPLAIN PLAN review of the balance-calculation indexes\n* Synonyms or proxy users so {{LEDGER_APP}} doesn't need the {{LEDGER.}} prefix\n* Remove the old XE 21c volume and image",
+    "comments": []
+  },
+  {
+    "key": "KAN-195",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Pass Oracle passwords as secret files, not env vars",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-08-t0-review.md (A1) · *Due*: before go-live (any non-dev environment)\n\nh3. What's wrong\n{{infrastructure/docker/compose.yml}} passes {{ORACLE_PASSWORD}}, {{LEDGER_DB_PASSWORD}} and {{LEDGER_APP_DB_PASSWORD}} as plain environment variables. Anyone who can run {{docker inspect oracle-ledger}} (or read {{/proc/1/environ}} inside the container) sees every Oracle password in clear text.\n\nh3. Why it matters\nEnvironment variables leak: they show up in {{docker inspect}}, crash dumps, support bundles and child processes. In a bank the SYS password of the ledger database is one of the most sensitive secrets there is (full control of the book of record).\n\nh3. How to fix\nThe gvenzl image supports {{ORACLE_PASSWORD_FILE}} and {{APP_USER_PASSWORD_FILE}}. Use Compose {{secrets:}} (files mounted under {{/run/secrets}}) filled from Vault (Day 5 {{seed-vault.sh}}), and have the init script read the ledger passwords from files too. In Kubernetes: Secrets from an external store (Vault / External Secrets Operator) mounted as files.\n\nh3. Learn more\n* Docker Compose secrets; gvenzl/oracle-free README \"Docker secrets\"\n* OWASP Secrets Management Cheat Sheet",
     "comments": []
   }
 ]

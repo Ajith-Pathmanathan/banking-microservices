@@ -5,12 +5,12 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 
 | | Tickets |
 |---|---|
-| Done | 27 |
-| In progress | 1 |
-| To do | 147 |
-| **Total** | 175 |
+| Done | 31 |
+| In progress | 0 |
+| To do | 153 |
+| **Total** | 184 |
 
-**Roadmap days done**: 12 / 128
+**Roadmap days done**: 13 / 128
 
 ## Roadmap days
 
@@ -30,7 +30,7 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 | KAN-153 | [Review] Kafka broker and Kafka UI published on all interfaces | Done |  |  |
 | KAN-154 | [Review] Day 5 uncommitted, mixed with unrelated changes, stale index | To Do |  |  |
 | KAN-22 | Day 6: Protocol Buffers - Service Contracts | Done | Sprint 1 | v0.1 Foundation |
-| KAN-23 | Day 7: Data Modeling - Account Service Schema | To Do | Sprint 1 | v0.1 Foundation |
+| KAN-23 | Day 7: Data Modeling - Account Service Schema | Done | Sprint 1 | v0.1 Foundation |
 | KAN-24 | Day 8: Data Modeling - Ledger Schema (Double-Entry) | To Do | Sprint 1 | v0.1 Foundation |
 | KAN-25 | Day 9: Idempotency Pattern - Theory & Design | To Do |  | v0.1 Foundation |
 | KAN-26 | Day 10: Database Migrations Strategy | To Do |  | v0.1 Foundation |
