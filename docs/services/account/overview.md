@@ -2243,3 +2243,85 @@ stateDiagram-v2
 - **No `frozen → closing`.** During a legal hold the funds must not move, and closing would pay them out. The hold must be released first (`frozen → active`), then closure can be requested.
 - **No `frozen → dormant`.** After a hold is released the account returns to `active`; if it stays inactive, the normal `inactivity` job moves it to `dormant` later. This keeps one path into `dormant`.
 - **`closing → frozen` is allowed** so a legal hold can stop a payout that is still in progress.
+
+## Hibernate mapping (ADR-010)
+
+<!-- KAN-165 (T6). Sketch only — no Java classes yet (code comes on Day 21+). -->
+
+### Entities at a glance
+
+| Entity | Table | Id strategy | `@Version` field | Soft-delete filter |
+|---|---|---|---|---|
+| `Account` | `accounts` | `@Id @UuidGenerator` | `Long version` | `@SQLRestriction("deleted_at is null")` on the class |
+| `AccountHolder` | `account_holders` | `@Id @UuidGenerator` | `Long version` | `@SQLRestriction("removed_at is null")` on `Account.holders` |
+
+### `Account` ↔ `accounts` (V001)
+
+| Column | DB type | Java field / type | Mapping notes |
+|---|---|---|---|
+| `id` | `UUID` | `UUID id` | `@Id @UuidGenerator` — generated in Java; DB default `gen_random_uuid()` is the fallback for manual SQL |
+| `account_number` | `VARCHAR(20)` | `String accountNumber` | `@Column(updatable = false)` |
+| `user_id` | `UUID` | `UUID userId` | plain column, not a relation (see below) |
+| `account_type` | `VARCHAR(20)` | `AccountType accountType` | `AccountTypeConverter` (lowercase code) |
+| `status` | `VARCHAR(20)` | `AccountStatus status` | `AccountStatusConverter` (lowercase code) |
+| `currency` | `CHAR(3)` | `java.util.Currency currency` | no annotation — Hibernate maps it to the ISO code |
+| `status_reason` | `VARCHAR(200)` | `String statusReason` | |
+| `status_changed_at` | `TIMESTAMPTZ` | `Instant statusChangedAt` | |
+| `opened_at` | `TIMESTAMPTZ` | `Instant openedAt` | |
+| `closed_at` | `TIMESTAMPTZ` | `Instant closedAt` | |
+| `closed_reason` | `VARCHAR(200)` | `String closedReason` | |
+| `version` | `BIGINT` | `Long version` | `@Version` — optimistic locking |
+| `deleted_at` | `TIMESTAMPTZ` | `Instant deletedAt` | filtered by the class-level `@SQLRestriction` |
+| `created_at` | `TIMESTAMPTZ` | `Instant createdAt` | `@CreationTimestamp` + `@Column(updatable = false)` (Hibernate native) |
+| `updated_at` | `TIMESTAMPTZ` | `Instant updatedAt` | `@UpdateTimestamp` (Hibernate native) |
+| `created_by` | `UUID` | `UUID createdBy` | `@Column(updatable = false)`; set by the service from the authenticated user (JWT `sub`) |
+| `updated_by` | `UUID` | `UUID updatedBy` | set by the service on every change |
+
+### `AccountHolder` ↔ `account_holders` (V002)
+
+| Column | DB type | Java field / type | Mapping notes |
+|---|---|---|---|
+| `id` | `UUID` | `UUID id` | `@Id @UuidGenerator` — same as `Account` |
+| `account_id` | `UUID` | `Account account` | `@ManyToOne(fetch = LAZY, optional = false)` + `@JoinColumn(name = "account_id")` |
+| `user_id` | `UUID` | `UUID userId` | plain column, not a relation |
+| `role` | `VARCHAR(15)` | `HolderRole role` | `HolderRoleConverter` (lowercase code) |
+| `added_at` | `TIMESTAMPTZ` | `Instant addedAt` | `@CreationTimestamp` + `@Column(updatable = false)` |
+| `added_by` | `UUID` | `UUID addedBy` | `@Column(updatable = false)`; set by the service |
+| `removed_by` | `UUID` | `UUID removedBy` | set by the service when the holder is removed |
+| `removed_at` | `TIMESTAMPTZ` | `Instant removedAt` | soft delete; filtered on `Account.holders` |
+| `version` | `BIGINT` | `Long version` | `@Version` — optimistic locking |
+
+### Relationships
+
+- **`AccountHolder` → `Account`:** `@ManyToOne(fetch = FetchType.LAZY, optional = false)` + `@JoinColumn(name = "account_id")`.
+  Owning side: writes `account_holders.account_id`. LAZY must be explicit — `@ManyToOne` is EAGER by default.
+- **`Account` → holders collection:** `@OneToMany(mappedBy = "account")` (LAZY by default) on `Set<AccountHolder> holders`.
+  Inverse side, writes nothing. `mappedBy` names the Java field `AccountHolder.account`, not a table.
+
+### Soft delete
+
+- **`Account`:** `@SQLRestriction("deleted_at is null")` on the class — every query on `Account` skips soft-deleted rows.
+- **Holders collection:** `@SQLRestriction("removed_at is null")` on the `holders` field of `Account` — only live holders are loaded.
+
+### Status enum and converter
+
+- `AccountStatus` enum (`PENDING_ACTIVATION` … `CLOSED`); each constant holds its DB code (`"pending_activation"`).
+- `AccountStatusConverter implements AttributeConverter<AccountStatus, String>`, `@Converter(autoApply = true)`:
+  `toDatabaseColumn` → `status.code()`; `toEntityAttribute` → `AccountStatus.fromCode(db)` (unknown code → exception).
+- Same pattern for `AccountType` (`account_type`) and `HolderRole` (`role`).
+- Not `@Enumerated(EnumType.STRING)`: it writes the constant name (`ACTIVE`), which the lowercase CHECK constraints reject.
+  On Jakarta Persistence 3.2 (Hibernate 7), `@EnumeratedValue` on the `code` field can replace the converters.
+
+### `user_id` is not a relation
+
+- `UUID userId` is a plain column with no `@ManyToOne` and no FK: users live in IAM's database (`iam_db`, ADR-002),
+  so there is no `User` entity in this service to join to. Holders reference users the same way.
+
+### Schema validation
+
+- **`hibernate.hbm2ddl.auto`:** `validate` — Flyway (ADR-009) owns the schema; Hibernate only checks at startup that
+  the entities match the tables and fails fast if they don't. It never creates or alters anything.
+
+### Not mapped
+
+None — every column of V001 and V002 is mapped above.
