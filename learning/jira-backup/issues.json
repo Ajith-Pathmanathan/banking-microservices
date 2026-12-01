@@ -354,8 +354,8 @@
     "key": "KAN-22",
     "type": "Story",
     "summary": "Day 6: Protocol Buffers - Service Contracts",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-06",
@@ -368,7 +368,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-29T09:22:42.569+0530",
     "description": "h2. Goal\nDefine the service contracts (Protocol Buffers) before any service code exists.\n\n*Why a bank cares:* the contract is what lets services be deployed one at a time without breaking each other. A money amount that changes value between two services is a financial error, so the {{Money}} type is fixed first and never uses floating point.\n\n*Prerequisites:*\n* (/) Java 21 and Maven are installed (Maven is 3.8.7; {{CLAUDE.md}} asks for 3.9+, which is not needed today)\n* (/) {{shared/proto/}} exists and is empty\n* (x) {{protoc}} is not installed. That is fine: the Maven plugin downloads the compiler, so roadmap step 1 needs no manual install\n* (!) Day 5 (KAN-5) is still In Progress. Day 6 does not depend on it\n\n*Time:* ~2h (8 sub-tasks, 120 min). *Advanced version:* run {{/day-task 6 advanced}} after the project is done.\n\nh2. Learn (15 min read)\n* *Protocol Buffers (protobuf)*: a language for describing messages and services in {{.proto}} files. A compiler ({{protoc}}) turns them into Java classes.\n* *gRPC*: remote calls between services that use protobuf messages. A {{service}} block in a proto file becomes a Java stub (client) and a base class (server).\n* *Field number*: the {{= 1}} after a field. Only the number goes on the wire, not the name. A number must never be reused or change type once released.\n* *Wire compatibility*: an old program skips field numbers it does not know, and a new program sees a default value for fields that were not sent. This is why adding a field is safe and renumbering is not.\n* *Package and version*: {{package banking.ledger.v1;}}. A breaking change goes into a new {{v2}} package, so both can run side by side.\n* *proto3 defaults*: every field is optional on the wire. An unset string is {{\"\"}}, an unset number is 0. The keyword {{optional}} adds a {{hasX()}} method so you can tell \"not sent\" from \"empty\".\n* *Enum zero value*: the first enum value must be 0 and should mean \"unspecified\", because 0 is what a receiver sees when the field was not sent.\n* *Money as a decimal string*: {{\"100.00\"}} plus an ISO 4217 currency code. Java reads it with {{new BigDecimal(String)}}, which is exact.\n\nh3. Research questions\n* *Why do banks never use float or double for money?* They store binary fractions, and most decimal fractions (0.1, 0.01) have no exact binary form. Every value is slightly off and the errors add up across millions of postings.\n* *What is Banker's Rounding?* Round half to even: 2.5 becomes 2, 3.5 becomes 4. Halves go up as often as down, so rounding does not drift in one direction over many transactions. In Java it is {{RoundingMode.HALF_EVEN}}.\n* *What are the risks of floating-point arithmetic in finance?* Debits and credits that do not sum to zero, balances that differ between services, wrong results from equality checks, and reconciliation breaks that are hard to trace.\n* *How do you represent negative balances?* A leading minus sign in the amount string ({{\"-25.00\"}}). In ledger lines the amount stays positive and a DEBIT or CREDIT direction carries the sign.\n\nh3. Resources\n* [Protocol Buffers language guide (proto3)|https://protobuf.dev/programming-guides/proto3/]\n* [Proto best practices: dos and don'ts|https://protobuf.dev/best-practices/dos-donts/]\n* [grpc-java README: Maven setup for generated code|https://github.com/grpc/grpc-java#generated-code]\n* [Java BigDecimal documentation|https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/math/BigDecimal.html]\n\nh2. Done when\n* {{mvn compile}} in {{shared/proto}} generates Java classes from the {{.proto}} files\n* {{Money}} is {{string amount}} + {{string currency}}, never a float\n* A serialize → deserialize round-trip test passes\n* Adding an optional field does not break the old parser (proved by a test)\n\nh2. Pitfalls\n* Maven's default test runner is too old for JUnit 5 and 6. Without a pinned {{maven-surefire-plugin}} 3.x the build says \"Tests run: 0\" and still passes.\n* {{new BigDecimal(0.1)}} (a double) keeps the floating-point error. Always build from the string.\n* {{BigDecimal.equals}} treats 10.0 and 10.00 as different. Compare amounts with {{compareTo}}.\n* The IDE shows generated classes as missing until {{mvn compile}} has run and {{target/generated-sources}} is marked as a source folder.\n* proto3 has no \"required\". An empty amount or currency parses without error, so the receiving service must validate it.\n\nh2. Deferred to the advanced pass\n* {{buf}} lint and breaking-change checks in CI\n* The remaining Ledger and IAM RPCs (holds, capture, transfer, permissions) and the protos of the other five services, written on their own service days\n* Field validation rules in the contract (protovalidate)\n* The gRPC error model: {{google.rpc.Status}} with typed error details, and how it maps to RFC 7807\n* Deadlines, retries and interceptors for gRPC calls\n* A parent POM, the Maven wrapper (and Maven 3.9+), and publishing {{banking-protos}} to an artifact repository\n* A schema registry and versioning policy for Kafka event schemas\n* An ADR comparing string amounts with {{google.type.Money}} (units + nanos) and minor-unit integers\n* mTLS and service-to-service authentication on gRPC channels",
     "comments": []
   },
@@ -3192,8 +3192,8 @@
     "key": "KAN-163",
     "type": "Subtask",
     "summary": "T4. Enforce status transitions with a trigger (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3201,7 +3201,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-29T09:23:11.236+0530",
     "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V003__account_status_transitions.sql}}\n\n*Requirements*\n* A PL/pgSQL trigger function + {{BEFORE UPDATE OF status ON accounts}} trigger.\n* If the status did not change → allow. If {{OLD.status = 'closed'}} → reject (\"closed accounts cannot be reopened\"). If the {{(OLD.status, NEW.status)}} pair is not in your T1 table → reject.\n* The error names both states, e.g. {{illegal account status transition frozen -> pending_activation}}.\n* The trigger also sets {{status_changed_at = now()}} on a real change.\n\n*Hint*\n* {{RAISE EXCEPTION '...%...', OLD.status USING ERRCODE = 'check_violation';}} — a real SQLSTATE (23514) lets the app map it to 409/422 later.\n* The allowed list can be a {{CASE}} or {{IF (OLD.status, NEW.status) IN (('a','b'), ...)}} — keep it readable, it is the FSM.\n\n*Verify*\n* Applied and exercised in T5.",
     "comments": []
   },
@@ -3209,8 +3209,8 @@
     "key": "KAN-164",
     "type": "Subtask",
     "summary": "T5. Apply with Flyway and prove the constraints (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3218,7 +3218,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-11-30T14:20:33.539+0530",
     "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{accounts_db}}, then psql\n\n*Requirements*\n* Run {{flyway migrate}} then {{flyway info}}: V001–V003 are {{Success}}.\n* Prove, with statements that *fail*: (a) INSERT with {{status = 'banana'}} → CHECK violation; (b) duplicate {{account_number}} → unique violation; (c) {{closed → active}} → your trigger's error; (d) {{pending_activation → frozen}} (if not in your FSM) → error; (e) same holder added twice → unique violation.\n* And one that *succeeds*: {{pending_activation → active → frozen → active}}.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Pin the image to an exact tag from the tags page (newest non-rc release), never {{latest}}. Pass credentials as env vars, not CLI args (they'd show in {{ps}}).\n* The compose network is probably {{docker_bank-network}} — check with {{docker network ls}}.\n{code:bash}\nset -a; source infrastructure/docker/.env; set +a\ndocker run --rm --network docker_bank-network \\\n  -v \"$PWD/services/account-service/src/main/resources/db/migration:/flyway/sql:ro\" \\\n  -e FLYWAY_URL=jdbc:postgresql://bank_db_pg:5432/accounts_db \\\n  -e FLYWAY_USER=accounts_user -e FLYWAY_PASSWORD=\"$ACCOUNTS_DB_PASSWORD\" \\\n  flyway/flyway:<exact-tag> migrate      # then the same with: info\n{code}\n* A migration failed halfway? Fix the SQL, then {{flyway repair}} before re-running (PostgreSQL DDL is transactional, so the failed one left no tables).\n\n*Verify*\n{code:bash}\ndocker exec -it bank_db_pg psql -U accounts_user -d accounts_db -c '\\d accounts'\n# shows version, deleted_at, the named CHECKs, and no balance column\n{code}",
     "comments": []
   },
@@ -3226,8 +3226,8 @@
     "key": "KAN-165",
     "type": "Subtask",
     "summary": "T6. Sketch the Hibernate mapping (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-23",
@@ -3424,6 +3424,44 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. 🔵 Status trigger polish: WHEN clause and status_changed_at on INSERT\n\n*Where*: {{V003__account_status_transitions.sql}} ({{CREATE TRIGGER}}), {{V001__create_accounts.sql}} ({{status_changed_at}})\n*Category*: Code quality · *Found in*: Day 7 T4 review ({{learning/reviews/day-07-t4-review.md}})\n\nh3. What's wrong\n* The trigger function runs for every UPDATE that lists {{status}}, including Hibernate full-row updates that don't change it.\n* A new account has {{status_changed_at = NULL}} (probe on PostgreSQL 15). Nothing says whether NULL means \"never changed\".\n\nh3. Why it matters (explained)\nSmall things, but reports and the Day 21 mapping must agree on what NULL means, and skipping a needless function call is free.\n\nh3. How to fix\n* {{CREATE TRIGGER ... FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status) EXECUTE FUNCTION ...}} (keep the early RETURN NEW as a second guard).\n* Either {{ALTER TABLE accounts ALTER status_changed_at SET DEFAULT now()}} (+ backfill + NOT NULL, expand/contract) or document \"NULL = unchanged since opening\".\n* Note: {{now()}} is transaction start time, so all timestamps in one transaction match. Keep it.\n\nh3. Learn more\n* PostgreSQL CREATE TRIGGER, WHEN condition",
+    "comments": []
+  },
+  {
+    "key": "KAN-185",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Align the Account entity example with the Day 7 schema",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-07-t6-review.md (A1) · *Due*: before the Account Service code (Day 21+)\n\nh3. What's wrong\n{{docs/services/account/overview.md}} \"Java Implementation Examples → Account Entity\" (around line 781) does not match the schema built on Day 7 (V001–V003) or the T6 mapping sketch:\n* {{@ManyToOne AccountType}} via {{account_type_id}} — V001 has a CHECKed {{account_type VARCHAR(20)}} column, no {{account_types}} table.\n* Fields with no column: {{nickname}}, {{is_primary}}, {{overdraft_enabled}}, {{overdraft_limit}}, {{settings}} (jsonb), {{last_activity_at}}.\n* Columns with no field: {{closed_reason}}, {{created_by}}, {{updated_by}}.\n* {{@Enumerated(EnumType.STRING)}} on status writes {{ACTIVE}}; the CHECK only accepts lowercase.\n* {{@GeneratedValue(strategy = GenerationType.UUID)}} vs the T6 decision.\n\nh3. Why it matters\nWith {{hbm2ddl.auto=validate}} the service refuses to start if this class is copied (missing columns). If validation were off, the enum mismatch fails every INSERT with a CHECK violation. Two specs in one file that disagree is how a team ends up implementing the wrong one.\n\nh3. How to fix\nRewrite the example entity (and {{AccountStatus}} + a converter) from the T6 table, or replace the example with a link to the T6 section. Add {{AccountHolder}} as a second example.\n\nh3. Learn more\n* Hibernate 6 User Guide — basic types, {{AttributeConverter}}, schema validation\n* ADR-009 / ADR-010",
+    "comments": []
+  },
+  {
+    "key": "KAN-186",
+    "type": "Task",
+    "summary": "Day 7 (advanced): Hide removed joint holders from direct AccountHolder queries",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-07",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-07-t6-review.md (A2) · *Due*: before the Account Service code (Day 21+)\n\nh3. What's wrong\nThe T6 sketch puts {{@SQLRestriction(\"removed_at is null\")}} on the {{Account.holders}} *collection* only. A restriction on a collection filters that collection; it does not apply to direct queries on the {{AccountHolder}} entity (e.g. HQL {{from AccountHolder h where h.userId = :userId}}).\n\nh3. Why it matters\n\"Which accounts can user X see?\" is naturally answered by querying {{account_holders}} by {{user_id}}. Without a filter there, a joint holder who was removed (divorce, power of attorney revoked) still gets the account in their list → access to someone else's money data (authorization bug / IDOR — Insecure Direct Object Reference).\n\nh3. How to fix (options)\n# Put {{@SQLRestriction(\"removed_at is null\")}} on the {{AccountHolder}} *class* as well (it then applies everywhere; history queries need native SQL).\n# Keep it on the collection only and make every repository query state {{removed_at is null}}, covered by a test.\n# Hibernate {{@Filter}} enabled per session (can be switched off for audit/history views).\nRecommend 1 + a native-SQL history query; decide in an ADR note.\n\nh3. Learn more\n* Hibernate 6 User Guide — {{@SQLRestriction}}, {{@Filter}}\n* OWASP API Security Top 10 — API1 Broken Object Level Authorization",
     "comments": []
   }
 ]
