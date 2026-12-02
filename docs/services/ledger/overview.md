@@ -92,7 +92,7 @@ CREATE TABLE ledger_accounts (
     CONSTRAINT chk_la_overdraft CHECK (overdraft_enabled IN (0, 1)),
     CONSTRAINT chk_la_available CHECK (available_balance >= -overdraft_limit),
     -- Balance invariant: a plain row-level CHECK — no trigger needed
-    CONSTRAINT chk_la_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
+    CONSTRAINT ck_ledger_accounts_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
 );
 
 CREATE INDEX idx_ledger_accounts_status ON ledger_accounts(status);
@@ -2000,7 +2000,7 @@ Uses `JournalLineRepository.computeRunningBalance(...)` and `BalanceHoldReposito
 
 Handled by `SELECT ... FOR UPDATE WAIT 5` in `LedgerAccountRepository.findByAccountIdForUpdate`
 (and `findAllByAccountIdForUpdate`, which locks in `account_id` order to avoid `ORA-00060` deadlocks).
-The `version` check in `updateBalances` and the `chk_la_invariant` CHECK constraint are last-resort
+The `version` check in `updateBalances` and the `ck_ledger_accounts_invariant` CHECK constraint are last-resort
 catches for any code path that bypasses the service layer.
 
 ```sql
@@ -2024,7 +2024,7 @@ if (!available.isGreaterThanOrEqualTo(lineAmount)) {
 // CONSTRAINT positive_available CHECK (available_balance >= 0)
 
 // Layer 3 — balance invariant, row-level CHECK on every INSERT/UPDATE
-// CONSTRAINT chk_la_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
+// CONSTRAINT ck_ledger_accounts_invariant CHECK (available_balance = total_balance - hold_balance - pending_balance)
 ```
 
 ### 3. Currency Validation
