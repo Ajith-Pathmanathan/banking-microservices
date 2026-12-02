@@ -398,8 +398,8 @@
     "key": "KAN-24",
     "type": "Story",
     "summary": "Day 8: Data Modeling - Ledger Schema (Double-Entry)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-08",
@@ -3485,8 +3485,8 @@
     "key": "KAN-188",
     "type": "Subtask",
     "summary": "T1. Create ledger_accounts with the balance invariant (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3494,7 +3494,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-02T00:00:54.082+0530",
     "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V001__create_ledger_accounts.sql}}\n\n*Requirements*\n* Table {{ledger_accounts}}: {{RAW(16)}} id with {{SYS_GUID()}}, unique {{account_id}} (Account Service id), {{account_type}} (asset/liability/equity/income/expense), {{currency}}, the four balances as {{NUMBER(19,4)}} default 0, {{version}}, {{status}}, {{created_at}}/{{updated_at}}, {{deleted_at}}.\n* Named CHECK {{chk_la_invariant}}: {{available_balance = total_balance - hold_balance - pending_balance}}.\n* Named CHECKs for {{account_type}}, {{status}}, and {{hold_balance >= 0}}, {{pending_balance >= 0}}.\n\n*Hint*\n* Use {{docs/services/ledger/overview.md}} \"Database Schema\" as reference, but leave out the overdraft columns today. Name every constraint ({{chk_la_*}}) — Oracle's generated {{SYS_C00123}} names are useless in error messages.\n\n*Verify*\n{code:sql}\n-- as LEDGER, after T5's migrate\nSELECT constraint_name, search_condition_vc FROM user_constraints\nWHERE table_name = 'LEDGER_ACCOUNTS' AND constraint_type = 'C';\n{code}",
     "comments": []
   },
@@ -3502,8 +3502,8 @@
     "key": "KAN-189",
     "type": "Subtask",
     "summary": "T2. Create journal_entries and journal_lines (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3511,7 +3511,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-02T01:29:01.483+0530",
     "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V002__create_journal.sql}}\n\n*Requirements*\n* {{journal_entries}}: id, {{idempotency_key}} unique NOT NULL, {{entry_type}}, {{description}}, {{created_at}}.\n* {{journal_lines}}: id, {{journal_entry_id}} NOT NULL → FK {{journal_entries}}, {{ledger_account_id}} NOT NULL → FK {{ledger_accounts}}, {{direction}} ('debit'/'credit'), {{amount NUMBER(19,4)}} CHECK > 0, {{currency}}, {{created_at}}.\n* Indexes for balance calculations: {{journal_lines(journal_entry_id)}} and {{journal_lines(ledger_account_id, created_at)}}.\n\n*Hint*\n* Amount is always positive; the {{direction}} column says which side. A negative amount on a debit line is a second way to say \"credit\" — don't allow it.\n* No separate index on {{idempotency_key}}: the UNIQUE constraint already creates one.\n\n*Verify*\n{code:sql}\nSELECT index_name, column_name FROM user_ind_columns\nWHERE table_name = 'JOURNAL_LINES' ORDER BY index_name, column_position;\n{code}",
     "comments": []
   },
@@ -3519,8 +3519,8 @@
     "key": "KAN-190",
     "type": "Subtask",
     "summary": "T3. Reject unbalanced entries with a compound trigger (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3618,6 +3618,120 @@
     "sprints": [],
     "resolved": null,
     "description": "*From review*: learning/reviews/day-08-t0-review.md (A1) · *Due*: before go-live (any non-dev environment)\n\nh3. What's wrong\n{{infrastructure/docker/compose.yml}} passes {{ORACLE_PASSWORD}}, {{LEDGER_DB_PASSWORD}} and {{LEDGER_APP_DB_PASSWORD}} as plain environment variables. Anyone who can run {{docker inspect oracle-ledger}} (or read {{/proc/1/environ}} inside the container) sees every Oracle password in clear text.\n\nh3. Why it matters\nEnvironment variables leak: they show up in {{docker inspect}}, crash dumps, support bundles and child processes. In a bank the SYS password of the ledger database is one of the most sensitive secrets there is (full control of the book of record).\n\nh3. How to fix\nThe gvenzl image supports {{ORACLE_PASSWORD_FILE}} and {{APP_USER_PASSWORD_FILE}}. Use Compose {{secrets:}} (files mounted under {{/run/secrets}}) filled from Vault (Day 5 {{seed-vault.sh}}), and have the init script read the ledger passwords from files too. In Kubernetes: Secrets from an external store (Vault / External Secrets Operator) mounted as files.\n\nh3. Learn more\n* Docker Compose secrets; gvenzl/oracle-free README \"Docker secrets\"\n* OWASP Secrets Management Cheat Sheet",
+    "comments": []
+  },
+  {
+    "key": "KAN-196",
+    "type": "Task",
+    "summary": "Day 8 (advanced): ISO 4217 format check on ledger currency columns",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-08-t1-review.md (A1) · *Due*: before the Ledger service writes real accounts (Day 26)\n\nh3. What's wrong\n{{ledger_accounts.currency CHAR(3)}} accepts any 3 characters. Proved in a throwaway Oracle: {{'us'}} is stored as {{'us '}} (CHAR pads with a space) and {{'1$x'}} is accepted.\n\nh3. Why it matters\nEvery journal line will be compared against its account's currency. A ledger account in {{'usd'}} or {{'us '}} never matches a line in {{'USD'}}: postings fail, or worse, a later \"same currency\" check is written with TRIM/UPPER and two different accounts silently mix. ISO 4217 codes are exactly three uppercase letters.\n\nh3. How to fix\nNew migration (never edit an applied one): {{ALTER TABLE ledger_accounts ADD CONSTRAINT ck_ledger_accounts_currency CHECK (REGEXP_LIKE(currency, '^[A-Z]{3}$'))}}. Same rule on {{journal_lines.currency}}. Optionally a {{currencies}} reference table + FK if the list of allowed currencies must be controlled (that's what real cores do: not every ISO code is a currency the bank supports).\n\nh3. Learn more\n* ISO 4217\n* Oracle {{REGEXP_LIKE}}; CHAR vs VARCHAR2 padding semantics",
+    "comments": []
+  },
+  {
+    "key": "KAN-197",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Keep ledger_accounts.updated_at current on UPDATE",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Low",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-08-t1-review.md (A2) · *Due*: before the Ledger service updates balances (Day 26)\n\nh3. What's wrong\n{{ledger_accounts.updated_at}} only has {{DEFAULT SYSTIMESTAMP}}, which fires on INSERT. Proved: after an UPDATE, {{updated_at}} still equals {{created_at}}. {{docs/services/ledger/overview.md}} shows a {{trg_ledger_accounts_updated}} trigger that is not built.\n\nh3. Why it matters\n{{updated_at}} is what operations and reconciliation use to answer \"when did this balance last change?\". If it lies, an investigation into a wrong balance looks at the wrong time window.\n\nh3. How to fix (options)\n# {{BEFORE UPDATE}} row trigger setting {{:NEW.updated_at := SYSTIMESTAMP}} (as in the overview) — works for every writer, including manual fixes.\n# Set it in every repository UPDATE ({{SET ..., updated_at = SYSTIMESTAMP, version = version + 1}}) — explicit, but one forgotten statement breaks it.\nRecommend 1, and keep the {{version}} bump in SQL (ADR-010).\n\nh3. Learn more\n* Oracle PL/SQL triggers ({{:NEW}}/{{:OLD}})",
+    "comments": []
+  },
+  {
+    "key": "KAN-198",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Journal line currency must match its ledger account",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*From review*: learning/reviews/day-08-t2-review.md (A1) · *Due*: before the Ledger service posts entries (Day 26)\n\nh3. What's wrong\n{{journal_lines.currency}} is independent of the currency of the ledger account the line posts to. Nothing stops a line in {{EUR}} on a {{USD}} ledger account, and T3's balance check sums amounts per entry without looking at currency, so \"100 USD debit + 100 EUR credit\" balances.\n\nh3. Why it matters\nDouble-entry only proves anything when both sides are in the same unit. A mixed-currency entry that \"balances\" silently creates or destroys value (100 EUR ≠ 100 USD). Real cores reject it, or require FX entries with explicit legs per currency (each currency balancing on its own) through an FX position account.\n\nh3. How to fix (options)\n# Composite FK: {{UNIQUE (id, currency)}} on {{ledger_accounts}} and {{FOREIGN KEY (ledger_account_id, currency) REFERENCES ledger_accounts (id, currency)}} on {{journal_lines}} — the DB guarantees line currency = account currency, no trigger needed.\n# Extend the T3 compound trigger to balance per {{(entry, currency)}}.\nRecommend both: 1 for line↔account, 2 so multi-currency entries must balance per currency.\n\nh3. Learn more\n* Composite foreign keys; FX accounting with position accounts\n* KAN-196 (currency format), KAN-194 deferred \"multi-currency entries\"",
+    "comments": []
+  },
+  {
+    "key": "KAN-199",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Locale-independent number format in the ORA-20010 message",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: review {{learning/reviews/day-08-t3-review.md}} (finding A1) · *Severity*: 🔵 Suggestion · *Category*: Observability\n\n*Where*: {{services/ledger-service/src/main/resources/db/migration/V003__journal_entry_must_balance.sql:31-32}}\n\n*What's wrong*\nThe ORA-20010 message concatenates {{NUMBER}} values directly ({{'debits=' || l_debits}}). Oracle converts them with the *session's* NLS settings, without leading zero or fixed scale. Proved: with {{NLS_NUMERIC_CHARACTERS=',.'}} the message reads {{debits=,5, credits=,25}}.\n\n*Why it matters*\nOperations and log parsers (alerts, the Audit pipeline) need a stable, locale-independent format. A JVM started with a German or French locale sets a comma decimal separator on the JDBC session, and the same incident then logs different text. Real banks use one fixed money format in every log line: point decimal and full scale.\n\n*How to fix*\nIn a new migration ({{CREATE OR REPLACE TRIGGER}}): {{TO_CHAR(l_debits, 'FM999999999999990.0000', 'NLS_NUMERIC_CHARACTERS=''.,''')}}, and the same for credits. Expect {{debits=0.5000}}.\n\n*Learn more*: Oracle NLS parameters and implicit conversion; TO_CHAR number format models.",
+    "comments": []
+  },
+  {
+    "key": "KAN-200",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Reject new lines on an already-posted journal entry",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: review {{learning/reviews/day-08-t3-review.md}} (finding A2) · *Severity*: 🟡 Minor · *Category*: Banking correctness\n\n*Where*: {{services/ledger-service/src/main/resources/db/migration/V003__journal_entry_must_balance.sql:5-10, 29}}\n\n*What's wrong*\nThe trigger only checks that an entry balances *after* the statement. A later statement can add another balanced pair of lines to an entry that was already committed. Proved: after entry E1 (100.0001 debit/credit) was committed, a new {{INSERT ALL}} of 7 debit + 7 credit on E1 was accepted, and E1 changed from 100.0001 to 107.0001.\n\n*Why it matters*\nA posted journal entry is a record of one business event and must never change. Appending lines changes its meaning (the transfer becomes 107), while the original response, events and audit trail still say 100. The books still balance, so the trigger can't catch it. Auditors see an entry whose content differs from what was authorised. Real ledgers freeze an entry at posting. Any correction is a separate reversal entry.\n\n*How to fix*\nCount rows per entry in the compound trigger: {{TYPE t_id_count IS TABLE OF PLS_INTEGER INDEX BY VARCHAR2(32)}}, increment it in AFTER EACH ROW. In AFTER STATEMENT, reject with ORA-20011 when {{l_lines <> g_counts(l_key)}} (\"entry already posted; lines can only be added in the statement that creates them\"). Ship it as a new migration ({{CREATE OR REPLACE TRIGGER}}). Prove it with a Testcontainers test.\n\n*Learn more*: posting vs pending entries, immutable journal design, reversal entries (KAN-194 deferred list).",
+    "comments": []
+  },
+  {
+    "key": "KAN-201",
+    "type": "Task",
+    "summary": "Day 8 (advanced): One-statement posting contract for journal lines (INSERT ALL)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: review {{learning/reviews/day-08-t3-review.md}} (finding A3) · *Severity*: 🟡 Minor · *Category*: Architecture (system)\n\n*Where*: {{V003__journal_entry_must_balance.sql}} (statement-level check) · future {{JdbcJournalRepository}} in the Ledger service · {{docs/services/ledger/overview.md}} (\"Enforcing every journal entry balances\")\n\n*What's wrong*\nThe compound trigger checks balance per SQL *statement*. So all lines of an entry must reach Oracle in one statement. Proved: two single-row INSERTs (debit, then credit) both fail with ORA-20010, and so does a single-row MERGE. This is now a contract between the database and the Ledger code. It's written only in the overview's options list, not as a rule for the repository. The obvious Spring JDBC choice, {{JdbcTemplate.batchUpdate}}, sends one prepared INSERT with many bind sets (array DML). Whether Oracle fires AFTER STATEMENT once per batch or once per row there isn't proved yet.\n\n*Why it matters*\nIf the Ledger code inserts lines one by one, or in a batch that Oracle treats row by row, every posting fails in production. Under pressure, a developer may then \"fix\" it by disabling the trigger. That is the single guard of the book of record.\n\n*How to fix*\n# Write the contract into the overview (and ADR-010's Ledger section): \"all lines of one entry are inserted by one {{INSERT ALL}} (or {{INSERT ... SELECT}} from a bind array); never row by row\".\n# When the posting repository is built, prove it with a Testcontainers (oracle-free) test: a balanced entry passes, an unbalanced one gets ORA-20010, and {{batchUpdate}} behaviour is pinned down by a test.\n# Map ORA-20010 to a domain exception ({{UnbalancedJournalEntryException}}), not a generic 500.\n\n*Learn more*: Oracle compound triggers and bulk/array DML; Spring JDBC batch operations; \"database as last line of defence\".",
     "comments": []
   }
 ]
