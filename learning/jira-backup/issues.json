@@ -3536,8 +3536,8 @@
     "key": "KAN-191",
     "type": "Subtask",
     "summary": "T4. Grant LEDGER_APP only SELECT and INSERT on the journal (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3545,7 +3545,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-03T00:15:54.874+0530",
     "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V004__grants_ledger_app.sql}}\n\n*Requirements*\n* {{GRANT SELECT, INSERT, UPDATE ON ledger_accounts TO ledger_app}}.\n* {{GRANT SELECT, INSERT ON journal_entries TO ledger_app}} and the same on {{journal_lines}} — *no UPDATE or DELETE*.\n* One comment line explaining why grants were chosen over an immutability trigger (or both).\n\n*Hint*\n* Runs as {{LEDGER}} through Flyway, so {{LEDGER_APP}} must already exist (T0).\n* Compare with the \"Grants\" section in {{docs/services/ledger/overview.md}} — only the three tables built today.\n\n*Verify*\n{code:sql}\n-- as LEDGER\nSELECT table_name, privilege FROM user_tab_privs WHERE grantee = 'LEDGER_APP' ORDER BY 1, 2;\n{code}",
     "comments": []
   },
@@ -3563,7 +3563,7 @@
       "Sprint 1"
     ],
     "resolved": null,
-    "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{FREEPDB1}} as {{LEDGER}}, then sqlplus\n\n*Requirements*\n* {{flyway migrate}} then {{flyway info}}: V001–V004 are {{Success}}.\n* Seed 2 ledger accounts and one balanced entry (2 lines, one {{INSERT ALL}}); {{SUM(debits) - SUM(credits)}} over all lines = *0*.\n* Prove with statements that *fail*: (a) unbalanced entry → ORA-20010; (b) UPDATE {{ledger_accounts}} breaking the invariant → ORA-02290 {{chk_la_invariant}}; (c) as {{LEDGER_APP}}: {{UPDATE ledger.journal_lines ...}} and {{DELETE ...}} → ORA-01031; (d) a line with a non-existent {{journal_entry_id}} → ORA-02291.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Same Docker pattern as Day 7 T5, with {{FLYWAY_URL=jdbc:oracle:thin:@//oracle-ledger:1521/FREEPDB1}}, {{FLYWAY_USER=ledger}} and the password as an env var. Pin the Flyway image tag.\n* DDL auto-commits on Oracle: if a migration fails halfway, drop what it created, then {{flyway repair}}.\n\n*Verify*\n{code:sql}\nSELECT SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) AS imbalance FROM journal_lines;\n-- → 0\n{code}",
+    "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{FREEPDB1}} as {{LEDGER}}, then sqlplus\n\n*Requirements*\n* {{flyway migrate}} then {{flyway info}}: V001–V004 are {{Success}}.\n* Seed 2 ledger accounts and one balanced entry (2 lines, one {{INSERT ALL}}); {{SUM(debits) - SUM(credits)}} over all lines = *0*.\n* Prove with statements that *fail*: (a) unbalanced entry → ORA-20010; (b) UPDATE {{ledger_accounts}} breaking the invariant → ORA-02290 {{CK_LEDGER_ACCOUNTS_INVARIANT}}; (c) as {{LEDGER_APP}}: {{UPDATE ledger.journal_lines ...}} and {{DELETE ...}} → ORA-41900 ({{missing UPDATE privilege}} / {{missing DELETE privilege}}; Oracle 23ai names the missing privilege, older versions said ORA-01031); (d) a line with a non-existent {{journal_entry_id}} → ORA-02291.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Same Docker pattern as Day 7 T5, with {{FLYWAY_URL=jdbc:oracle:thin:@//oracle-ledger:1521/FREEPDB1}}, {{FLYWAY_USER=ledger}} and the password as an env var. Pin the Flyway image tag.\n* DDL auto-commits on Oracle: if a migration fails halfway, drop what it created, then {{flyway repair}}.\n\n*Verify*\n{code:sql}\nSELECT SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) AS imbalance FROM journal_lines;\n-- → 0\n{code}",
     "comments": []
   },
   {
@@ -3732,6 +3732,44 @@
     "sprints": [],
     "resolved": null,
     "description": "*Source*: review {{learning/reviews/day-08-t3-review.md}} (finding A3) · *Severity*: 🟡 Minor · *Category*: Architecture (system)\n\n*Where*: {{V003__journal_entry_must_balance.sql}} (statement-level check) · future {{JdbcJournalRepository}} in the Ledger service · {{docs/services/ledger/overview.md}} (\"Enforcing every journal entry balances\")\n\n*What's wrong*\nThe compound trigger checks balance per SQL *statement*. So all lines of an entry must reach Oracle in one statement. Proved: two single-row INSERTs (debit, then credit) both fail with ORA-20010, and so does a single-row MERGE. This is now a contract between the database and the Ledger code. It's written only in the overview's options list, not as a rule for the repository. The obvious Spring JDBC choice, {{JdbcTemplate.batchUpdate}}, sends one prepared INSERT with many bind sets (array DML). Whether Oracle fires AFTER STATEMENT once per batch or once per row there isn't proved yet.\n\n*Why it matters*\nIf the Ledger code inserts lines one by one, or in a batch that Oracle treats row by row, every posting fails in production. Under pressure, a developer may then \"fix\" it by disabling the trigger. That is the single guard of the book of record.\n\n*How to fix*\n# Write the contract into the overview (and ADR-010's Ledger section): \"all lines of one entry are inserted by one {{INSERT ALL}} (or {{INSERT ... SELECT}} from a bind array); never row by row\".\n# When the posting repository is built, prove it with a Testcontainers (oracle-free) test: a balanced entry passes, an unbalanced one gets ORA-20010, and {{batchUpdate}} behaviour is pinned down by a test.\n# Map ORA-20010 to a domain exception ({{UnbalancedJournalEntryException}}), not a generic 500.\n\n*Learn more*: Oracle compound triggers and bulk/array DML; Spring JDBC batch operations; \"database as last line of defence\".",
+    "comments": []
+  },
+  {
+    "key": "KAN-202",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Column-level UPDATE grant on ledger_accounts for LEDGER_APP",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: review {{learning/reviews/day-08-t4-review.md}} (finding A1) · *Severity*: 🟡 Minor · *Category*: Security\n\n*Where*: {{services/ledger-service/src/main/resources/db/migration/V004__grants_ledger_app.sql:2}}\n\n*What's wrong*\n{{GRANT SELECT, INSERT, UPDATE ON ledger_accounts TO ledger_app}} grants UPDATE on *every* column. The plan asks for exactly this, so this finding is against the plan, not the author. Proved as {{LEDGER_APP}}: {{UPDATE ledger.ledger_accounts SET currency = 'JPY', account_type = 'asset', account_id = SYS_GUID()}} → {{1 row updated}}.\n\n*Why it matters*\nLeast privilege applies to columns as well as tables. The application only needs to move balances, bump {{version}}, change {{status}} and set timestamps. It should never re-denominate an account (USD → JPY with the same number), change an asset into a liability, or move a ledger account to another customer's {{account_id}}. A bug or SQL injection in the Ledger service could do all of that. The balance CHECK still passes, so nothing stops it.\n\n*How to fix*\nNew migration:\n{code:sql}\nREVOKE UPDATE ON ledger_accounts FROM ledger_app;\nGRANT UPDATE (total_balance, hold_balance, pending_balance, available_balance,\n              version, status, updated_at, deleted_at) ON ledger_accounts TO ledger_app;\n{code}\nVerify with {{user_col_privs}}. Prove that {{UPDATE ... SET currency}} as {{LEDGER_APP}} fails with ORA-41900/ORA-01031.\n\n*Learn more*: Oracle column-level object privileges; least privilege (PCI DSS 4.0 req. 7).",
+    "comments": []
+  },
+  {
+    "key": "KAN-203",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Role-based Ledger grants in a repeatable migration",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: review {{learning/reviews/day-08-t4-review.md}} (finding A2) · *Severity*: 🔵 Suggestion · *Category*: Security / Infra\n\n*Where*: {{V004__grants_ledger_app.sql:2-4}}\n\n*What's wrong*\nGrants go straight to the user {{ledger_app}} in a *versioned* migration. Each new table needs a new versioned migration with its own GRANT. A second consumer (read-only reporting, the reconciliation job, a support tool) needs every grant copied. Nothing re-checks the grants after a DBA changes them by hand.\n\n*Why it matters*\nIn banks, privileges are reviewed per *role*, not per user (quarterly access reviews, SOX/PCI). Without a role, nobody can answer \"what can the ledger application do?\" in one query. Grants also drift: a hand-made emergency GRANT stays forever.\n\n*How to fix*\n# Create roles once: {{ledger_app_rw}} (today's grants) and {{ledger_read}} (SELECT only). Grant the roles to users, the objects to roles.\n# Keep the object grants in a *repeatable* migration {{R__ledger_grants.sql}}. Flyway re-runs it whenever its checksum changes, so the file is always the full, current truth.\n# Note: {{CREATE ROLE}} needs the {{CREATE ROLE}} system privilege for {{LEDGER}} (init script).\n\n*Learn more*: Oracle roles vs direct grants (definer's-rights PL/SQL doesn't see role privileges); Flyway repeatable migrations.",
     "comments": []
   }
 ]
