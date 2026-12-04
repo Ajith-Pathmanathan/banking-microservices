@@ -398,8 +398,8 @@
     "key": "KAN-24",
     "type": "Story",
     "summary": "Day 8: Data Modeling - Ledger Schema (Double-Entry)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-08",
@@ -412,7 +412,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-04T22:49:47.350+0530",
     "description": "*Goal*: Build the Ledger's double-entry core in Oracle — ledger accounts, journal entries and journal lines — with the balance rules enforced by the database itself.\n*Why a bank cares*: The ledger is the bank's book of record. If one entry can move money out of an account without the matching money arriving somewhere else, the books stop balancing and nobody can prove where customer money went. Debits = credits is the self-check auditors rely on.\n*Prerequisites*: ✅ Oracle container + {{ledger}} user (Day 2–5 init script) · ✅ Flyway chosen (ADR-009) · ❌ Oracle runs XE 21c / {{XEPDB1}}, but docs and ADR-010 say 23ai Free / {{FREEPDB1}} (KAN-155) and Flyway Community may reject a ~5-year-old Oracle version — fixed in T0 · ❌ no {{ledger_app}} user (needed to prove \"no UPDATE/DELETE on journal_lines\") — T0 · ❌ no Ledger service code (not needed: Flyway Docker image)\n*Time*: ~2h (7 sub-tasks, 120 min)\n*Advanced version*: run {{/day-task 8 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Double-entry bookkeeping*: every money movement is recorded twice — a *debit* on one account and a *credit* on another, for the same amount. Sum(debits) = Sum(credits) for every entry, always. If they don't, there is a bug, not a rounding issue.\n* *Debit / credit are directions, not \"minus / plus\"*: for an *asset* account (the bank's cash) a debit increases it; for a *liability* account (a customer's deposit — money the bank owes the customer) a credit increases it. Customer accounts are liabilities on the bank's books.\n* *Journal entry*: one business event (a transfer, a fee). *Journal line*: one debit or credit inside it. An entry has ≥2 lines and balances on its own.\n* *Ledger account*: the running total per account, built from its journal lines. The journal is the history (append-only); the ledger is the current position.\n* *Four balances*: {{total}} (booked money), {{hold}} (reserved, e.g. a card authorization), {{pending}} (in flight, not yet settled), {{available}} = total − hold − pending (what the customer can spend now).\n* *Append-only / immutable*: journal lines are never updated or deleted. A mistake is fixed with a *reversal entry* (the same lines with debit and credit swapped) plus a new correct entry.\n* *Mutating table (ORA-04091)*: an Oracle row-level trigger on {{journal_lines}} may not query {{journal_lines}}. A *compound trigger* collects the entry ids per row and checks the sums once, in its {{AFTER STATEMENT}} part, when the table is no longer \"mutating\".\n* *Oracle types*: {{RAW(16)}} + {{SYS_GUID()}} for ids, {{NUMBER(19,4)}} for money, {{TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP}}, {{VARCHAR2}}. Oracle stores {{''}} as {{NULL}}, and DDL auto-commits (a half-failed migration stays half-applied).\n* *Schema owner vs application user*: {{LEDGER}} owns the tables and runs Flyway; the app connects as {{LEDGER_APP}} with only the grants it needs. A missing privilege is enforced by Oracle, not by code review.\n\n*Research questions*\n* _Ledger vs journal?_ The journal is the chronological list of entries (what happened, in order). The ledger groups the same lines per account (where each account stands). Same data, two views.\n* _Available vs pending balance?_ Available = total − hold − pending: money that is booked but reserved or still settling can't be spent. Pending becomes total (or disappears) when the transaction settles or fails.\n* _What is a hold?_ A reservation of funds (card authorization, pending transfer, court order). It reduces available without moving money; it's later captured (becomes a real debit), released or expires.\n* _Overdrafts?_ An agreed limit below zero: the check becomes {{available >= -overdraft_limit}} instead of {{>= 0}}, with interest/fees on the negative part. Not built today (Deferred).\n* _Why ORA-04091, and which option checks at commit?_ A row trigger sees the table half-changed, so Oracle forbids reading it. The compound trigger checks at the end of *one statement* (so all lines must be inserted in one {{INSERT ALL}}); the {{ON COMMIT}} materialized view + CHECK is the only one that checks at *commit* — a true deferred constraint, but heavier. Today: compound trigger.\n* _No BOOLEAN before 23ai, {{''}} = NULL?_ On 21c you'd use {{NUMBER(1) CHECK (x IN (0,1))}}; 23ai has {{BOOLEAN}}. Because {{''}} is NULL, a {{NOT NULL}} VARCHAR2 column rejects empty strings — good for required codes, surprising for optional text.\n\n*Resources*\n* [Oracle 23ai — CREATE TRIGGER (compound triggers)|https://docs.oracle.com/en/database/oracle/oracle-database/23/lnpls/CREATE-TRIGGER-statement.html]\n* [Oracle 23ai — Constraints|https://docs.oracle.com/en/database/oracle/oracle-database/23/sqlrf/constraint.html]\n* [gvenzl/oracle-free image (tags + init scripts)|https://hub.docker.com/r/gvenzl/oracle-free]\n* [Martin Fowler — Accounting patterns (Account, Accounting Entry)|https://martinfowler.com/eaaDev/AccountingNarrative.html]\n* Project docs: {{docs/services/ledger/overview.md}} (\"Database Schema\", \"Grants\", \"Enforcing every journal entry balances\", \"Double-Entry Bookkeeping\")\n\nh2. Part 3 — DONE WHEN\n\n* [ ] {{journal_entries}} and {{journal_lines}} exist; a line cannot exist without its entry — T2\n* [ ] An unbalanced entry is rejected by a constraint or trigger, not by application code — T3, proved in T5\n* [ ] {{SELECT SUM(debits) - SUM(credits)}} returns exactly 0 on seeded data — T5\n* [ ] The application user has no UPDATE or DELETE privilege on {{journal_lines}} (owner schema {{LEDGER}}, app user {{LEDGER_APP}} granted only {{SELECT, INSERT}}) — T0 + T4, proved in T5\n* [ ] An UPDATE that breaks {{available = total - hold - pending}} fails with {{ORA-02290}} — T1, proved in T5\n* Not in today's scope: {{balance_holds}}, {{daily_balances}}, {{idempotency_keys}}, {{ledger_outbox}} and the overdraft columns from the overview (see Deferred).\n\nh2. Part 4 — Pitfalls\n\n* *Reusing the XE volume*: the 23ai image cannot open XE 21c data files. Use a new named volume; delete the old one only after the new DB works.\n* *Flyway and PL/SQL*: a trigger body contains {{;}}. End the block with {{/}} on its own line, or Flyway splits the trigger in the middle and you get {{PLS-00103}}.\n* *Lines inserted one by one*: with a compound trigger the check runs per statement, so two separate INSERTs (debit, then credit) fail on the first one. Insert all lines of an entry in one {{INSERT ALL}} — that's the rule the Ledger code will follow.\n* *Oracle doesn't index foreign keys*: without an index on {{journal_lines(journal_entry_id)}} every parent change locks the whole child table, and per-account balance queries scan everything.\n* *Granting as the wrong user*: grants must be run by the owner ({{LEDGER}}) in a migration, and {{LEDGER_APP}} must use the {{LEDGER.}} prefix (or a synonym) to see the tables.\n\nh2. Deferred to the advanced pass (after the project)\n\n{{balance_holds}} / {{daily_balances}} / {{idempotency_keys}} / {{ledger_outbox}} tables · overdraft columns and limit check · {{balance_after}} running balance on lines · {{ON COMMIT}} materialized-view (commit-time) balance check · immutability trigger for the owner too · reversal entries + {{reversal_of}} · multi-currency entries (balance per currency, FX) · chart of accounts (asset/liability/equity/income/expense mapping rules) · Testcontainers migration tests · EXPLAIN PLAN index review · synonyms / proxy users for {{LEDGER_APP}} · removing the old XE volume and image.",
     "comments": []
   },
@@ -431,9 +431,11 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 2"
+    ],
     "resolved": null,
-    "description": "h2. Goal\nPrevent the nightmare of double-charging customers\n\nh2. Tasks (2 hours)\n# Read your existing {{idempotency.md}} doc thoroughly\n# Design idempotency key format:\n{code}\nidk_{service}_{operation}_{timestamp}_{random}\nExample: idk_payment_create_1679384920_abc123xyz\n{code}\n# Design storage strategy:\n#* Option A: Redis (fast, TTL-based expiry)\n#* Option B: Database table (permanent audit trail)\n#* Recommended: Both (Redis for speed, DB for audit)\n# Design TTL policy (how long to store keys)\n# Design conflict resolution (what if key exists but operation still processing?)\n\nh2. Done when\n* {{docs/patterns/idempotency.md}} states your key scope, TTL and storage choice\n* The schema has a UNIQUE constraint on the idempotency key\n* You have written down what happens on same key + different body (409)\n* The 24-hour expiry mechanism is decided and documented\n\n_Source: roadmap Day 9 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Decide, on paper and in one migration, how every mutation endpoint stops a retried request from moving money twice: key format and scope, where keys are stored, how long, and what happens on a clash.\n*Why a bank cares*: Timeouts, mobile retries, load-balancer retries and double-clicks are guaranteed. Without idempotency a \"Pay $100\" that timed out and was retried becomes $200 out of the customer's account, a complaint, a refund and possibly a regulator report.\n*Prerequisites*: ✅ {{docs/patterns/idempotency.md}} and ADR-004 exist (but contradict each other in places — T1 finds where) · ✅ {{journal_entries.idempotency_key}} UNIQUE in the Ledger (Day 8, V002) · ✅ Postgres + {{accounts_db}} + Flyway (Day 7) · ❌ no Redis container in {{infrastructure/docker/compose.yml}} — not needed today (design day), deferred to the day idempotency is coded\n*Time*: ~2h (7 sub-tasks, 110 min)\n*Advanced version*: run {{/day-task 9 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Idempotent operation*: doing it twice has the same effect on the server as doing it once. GET, PUT and DELETE are idempotent by HTTP definition; POST (create a transfer) is not — the idempotency key is how you make it safe to retry.\n* *Idempotency key*: a unique, random value the *client* generates once per business intent (one \"Pay $100\" click) and resends unchanged on every retry. A new click = a new key. The server treats the key as opaque: it never parses meaning out of it.\n* *Key scope*: a key is unique per *caller*, not globally. Store it as (user_id, key) so user A can never replay or block user B's request, and bind it to the method + path it was first used with.\n* *Request fingerprint*: a SHA-256 hash of the request body (plus method + path), stored with the key. Same key + same hash = a genuine retry → replay. Same key + different hash = a client bug or misuse → reject, never execute.\n* *Two layers*: (1) the *HTTP layer* stores the key, status and response for 24 h so a retry gets the identical response; (2) the *business layer* — a UNIQUE column on the record itself (e.g. {{journal_entries.idempotency_key}}) — is permanent and is the last line of defence if layer 1 fails or expires.\n* *Same transaction*: the idempotency record and the business change must commit or roll back together. If the business write commits and the process dies before the key is saved elsewhere (e.g. Redis after commit), the retry runs again → double charge.\n* *States*: {{processing}} (claimed, still running) → {{completed}} (response stored). A request that fails with 5xx is *not* stored as completed, so the client may retry it.\n* *Claiming a key atomically*: {{INSERT ... ON CONFLICT DO NOTHING RETURNING id}} in PostgreSQL — exactly one concurrent request gets a row back and runs; the others see the existing row. The UNIQUE constraint does the locking, not application code.\n* *Expiry*: an {{expires_at}} column (created_at + 24 h). Expired rows are treated as absent and removed by a periodic cleanup job. These rows are request bookkeeping, not financial records, so deleting them is fine; the business-level key stays forever.\n\n*Research questions*\n* _What RFC defines idempotency for HTTP?_ RFC 9110 §9.2.2 defines idempotent methods. The {{Idempotency-Key}} header itself is an IETF httpapi Internet-Draft (Standards Track, not yet an RFC); this project uses the {{X-Idempotency-Key}} name from CLAUDE.md/ADR-004.\n* _How long should keys be stored?_ Longer than the client's longest retry window. 24 h (Stripe also uses 24 h) covers mobile retries and next-morning resubmits; the permanent business UNIQUE key covers anything later.\n* _Same key with DIFFERENT parameters?_ Reject it without executing anything and without replaying the first response. The roadmap says {{409}}; the IETF draft uses {{422}} for payload mismatch and {{409}} for \"still processing\". Pick one, write down why, use RFC 7807 bodies.\n* _Idempotency with eventual consistency?_ Each hop owns its own check: the API stores the HTTP key; the key is passed on (gRPC metadata / Kafka event field) so Ledger's UNIQUE {{idempotency_key}} and consumers' processed-event tables reject duplicates downstream.\n\n*Resources*\n* [RFC 9110 §9.2.2 Idempotent Methods|https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2]\n* [IETF draft: The Idempotency-Key HTTP Header Field|https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/]\n* [Stripe API: Idempotent requests|https://docs.stripe.com/api/idempotent_requests]\n* [PostgreSQL INSERT … ON CONFLICT|https://www.postgresql.org/docs/15/sql-insert.html#SQL-ON-CONFLICT]\n\nh2. Part 3 — DONE WHEN\n\n* {{docs/patterns/idempotency.md}} states your key scope, TTL and storage choice (T2, T3, T6)\n* The schema has a UNIQUE constraint on the idempotency key: {{uq_idempotency_keys_user_key}} in {{accounts_db}} (T4) plus Ledger's existing {{uq_journal_entries_idempotency_key}}\n* You have written down what happens on same key + different body (409, or 422 with the reason) (T5)\n* The 24-hour expiry mechanism is decided and documented (T6)\n* _Trimmed_: the Redis layer and the Spring filter are designed in words only; building them is deferred.\n\nh2. Part 4 — Pitfalls\n\n* *Saving the key after the commit, in another store.* Crash between commit and Redis write → the retry executes again. The doc's current \"Do: Redis outside the DB transaction\" advice has exactly this gap — fix it in T3.\n* *Fingerprint without the body.* Hashing only method + path + key means a retry with a changed amount replays the old response silently (or worse, executes). Hash the body.\n* *Global key uniqueness.* {{UNIQUE (idempotency_key)}} alone lets one user's key collide with or probe another user's. Use {{UNIQUE (user_id, idempotency_key)}}.\n* *Storing 5xx responses.* Then a transient DB hiccup is replayed forever for 24 h and the customer can never complete the payment.\n* *A {{processing}} row that never finishes.* If the pod dies mid-request the key is stuck; decide now how long before a stale {{processing}} row may be taken over ({{locked_at}} older than N seconds).\n\nh2. Deferred to the advanced pass (after the project)\n\nRedis fast-path cache and its failure mode (Redis down → fall back to DB, never skip the check) · the Spring {{OncePerRequestFilter}}/interceptor and response capture · idempotency in Ledger (Oracle) and the gRPC/Kafka propagation of the key · consumer-side processed-event table (inbox) · concurrency test with 10 parallel requests (Testcontainers) · stale-lock takeover implementation · cleanup job scheduling, batching and metrics ({{idempotency_key_hits}}, conflicts) · key length/charset validation and rate limits against key flooding · PII in stored response bodies (encryption/redaction, GDPR retention) · per-operation TTLs",
     "comments": []
   },
   {
@@ -451,7 +453,9 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 2"
+    ],
     "resolved": null,
     "description": "h2. Goal\nLearn to evolve database schemas without downtime\n\nh2. Tasks (2 hours)\n# Migration tool: *Flyway* with plain SQL (ADR-009). Liquibase is the alternative you should be able to explain.\n# Set up migration framework for every service database — including the Oracle {{LEDGER}} schema (needs the {{flyway-database-oracle}} module) and the native-Hibernate Account Service ({{hbm2ddl.auto=validate}}, Flyway owns the schema)\n# Create naming convention:\n{code}\nV001__initial_schema.sql\nV002__add_account_status_index.sql\nV003__add_kyc_level_column.sql\n{code}\n# Write your first migration: IAM users table\n# Practice rollback procedure\n\nh2. Done when\n* {{mvn flyway:migrate}} applies every migration in order on an empty database — on PostgreSQL *and* on Oracle\n* Running it a second time is a no-op\n* An expand/contract example for renaming a column with zero downtime is written\n* The rollback strategy is documented (forward-only, and how to undo)\n\n_Source: roadmap Day 10 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -471,7 +475,9 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 2"
+    ],
     "resolved": null,
     "description": "h2. Goal\nDesign consistent, predictable APIs\n\nh2. Tasks (2 hours)\n# Define API standards document:\n#* URL structure: {{/v1/accounts/\\{id\\}/transactions}}\n#* HTTP verbs: GET (read), POST (create), PUT (replace), PATCH (update), DELETE\n#* Response codes: 200 OK, 201 Created, 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found, 409 Conflict, 429 Too Many Requests, 500 Internal Server Error\n#* Error format (RFC 7807 Problem Details)\n#* Pagination (cursor-based vs offset)\n# Design 10 core endpoints across services\n# Document each with:\n#* Purpose\n#* Request/response schemas\n#* Possible error codes\n#* Rate limits\n\nh2. Done when\n* Every status code in the standard has a documented \"use it when\" rule\n* One RFC 7807 example exists per error code\n* Cursor pagination is documented with a real request/response pair\n* Path naming is settled: plural nouns, no verbs\n\n_Source: roadmap Day 11 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -491,7 +497,9 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 2"
+    ],
     "resolved": null,
     "description": "h2. Goal\nDesign a secure, scalable token-based authentication system\n\nh2. Tasks (2 hours)\n# Design JWT payload structure:\n{code}\n{\n  \"sub\": \"user_123\", // User ID\n  \"email\": \"user@example.com\",\n  \"roles\": [\"customer\"],\n  \"permissions\": [\"read:account\", \"write:transfer\"],\n  \"kyc_level\": \"verified\",\n  \"2fa_verified\": true,\n  \"session_id\": \"sess_abc\", // For logout all sessions\n  \"iat\": 1679384920, // Issued at\n  \"exp\": 1679385820 // Expires in 15 min\n}\n{code}\n# Design refresh token flow\n# Design token revocation strategy:\n#* Problem: JWTs are stateless, can't revoke individual tokens\n#* Solution: Maintain blacklist in Redis or tie to session_id\n# Design 2FA integration (token only valid after 2FA)\n\nh2. Done when\n* An RS256 key pair exists and the private key is *not* in git\n* Claims are documented: {{sub}}, {{iat}}, {{exp}}, {{jti}}, {{acr}}, {{scope}}\n* Access and refresh TTLs are chosen with a written justification\n* You can explain in one paragraph why not HS256\n\n_Source: roadmap Day 12 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -3519,8 +3527,8 @@
     "key": "KAN-190",
     "type": "Subtask",
     "summary": "T3. Reject unbalanced entries with a compound trigger (~25 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3528,7 +3536,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-04T22:48:32.296+0530",
     "description": "*Create/modify*: {{services/ledger-service/src/main/resources/db/migration/V003__journal_entry_must_balance.sql}}\n\n*Requirements*\n* A compound trigger on {{journal_lines}} ({{AFTER INSERT}}): collect the {{journal_entry_id}}s in {{AFTER EACH ROW}}, then in {{AFTER STATEMENT}} check for each one that SUM(debit amounts) = SUM(credit amounts) and that the entry has at least 2 lines.\n* Reject with {{RAISE_APPLICATION_ERROR(-20010, ...)}} naming the entry id and the two sums.\n\n*Hint*\n* Keep the ids in a collection declared in the trigger's declaration section; it's emptied at each statement start.\n* A single CASE does it: {{SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END)}} must be 0.\n* End the PL/SQL block with {{/}} on its own line (Flyway).\n\n*Verify*\n* Covered by T5 (an unbalanced {{INSERT ALL}} fails with ORA-20010).",
     "comments": []
   },
@@ -3553,8 +3561,8 @@
     "key": "KAN-192",
     "type": "Subtask",
     "summary": "T5. Apply with Flyway and prove the rules (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3562,7 +3570,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-03T01:52:10.334+0530",
     "description": "*Create/modify*: nothing new — run Flyway (Docker image) against {{FREEPDB1}} as {{LEDGER}}, then sqlplus\n\n*Requirements*\n* {{flyway migrate}} then {{flyway info}}: V001–V004 are {{Success}}.\n* Seed 2 ledger accounts and one balanced entry (2 lines, one {{INSERT ALL}}); {{SUM(debits) - SUM(credits)}} over all lines = *0*.\n* Prove with statements that *fail*: (a) unbalanced entry → ORA-20010; (b) UPDATE {{ledger_accounts}} breaking the invariant → ORA-02290 {{CK_LEDGER_ACCOUNTS_INVARIANT}}; (c) as {{LEDGER_APP}}: {{UPDATE ledger.journal_lines ...}} and {{DELETE ...}} → ORA-41900 ({{missing UPDATE privilege}} / {{missing DELETE privilege}}; Oracle 23ai names the missing privilege, older versions said ORA-01031); (d) a line with a non-existent {{journal_entry_id}} → ORA-02291.\n* Paste the error lines into a comment on this sub-task.\n\n*Hint*\n* Same Docker pattern as Day 7 T5, with {{FLYWAY_URL=jdbc:oracle:thin:@//oracle-ledger:1521/FREEPDB1}}, {{FLYWAY_USER=ledger}} and the password as an env var. Pin the Flyway image tag.\n* DDL auto-commits on Oracle: if a migration fails halfway, drop what it created, then {{flyway repair}}.\n\n*Verify*\n{code:sql}\nSELECT SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) AS imbalance FROM journal_lines;\n-- → 0\n{code}",
     "comments": [
       {
@@ -3575,8 +3583,8 @@
     "key": "KAN-193",
     "type": "Subtask",
     "summary": "T6. Commit the ledger schema (~5 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-24",
@@ -3584,7 +3592,7 @@
     "sprints": [
       "Sprint 1"
     ],
-    "resolved": null,
+    "resolved": "2026-12-03T01:52:20.890+0530",
     "description": "*Create/modify*: git\n\n*Requirements*\n* Commit the compose/init-script/.env.example change and the four migrations, one commit per sub-task key (as on Day 7).\n* No {{.env}}, no passwords in the diff.\n\n*Hint*\n* Example: {{KAN-xxx feat(ledger): add journal tables}}. After T0 is committed and verified, KAN-155 can be closed.\n\n*Verify*\n{code:bash}\ngit log --oneline -6\ngit diff HEAD~6 | grep -iE 'password=[^$ ]|secret' || echo clean\n{code}",
     "comments": []
   },
@@ -3603,7 +3611,7 @@
     "fixVersions": [],
     "sprints": [],
     "resolved": null,
-    "description": "h2. Deferred from the basic plan\n\n* {{balance_holds}}, {{daily_balances}}, {{idempotency_keys}}, {{ledger_outbox}} tables\n* Overdraft columns ({{overdraft_enabled}}, {{overdraft_limit}}) and {{available >= -overdraft_limit}}\n* {{balance_after}} running balance on journal lines\n* {{ON COMMIT}} fast-refresh materialized view + CHECK: commit-time \"entry balances\" check (compare with the compound trigger)\n* Immutability trigger on {{journal_lines}}/{{journal_entries}} so even the owner cannot UPDATE/DELETE\n* Reversal entries ({{reversal_of}}) and how {{journal_entries.status}} changes without UPDATE grants\n* Multi-currency entries: balance per currency, FX legs\n* Chart of accounts: which account types a customer transfer, fee and interest touch\n* Testcontainers ({{oracle-free}}) migration tests\n* EXPLAIN PLAN review of the balance-calculation indexes\n* Synonyms or proxy users so {{LEDGER_APP}} doesn't need the {{LEDGER.}} prefix\n* Remove the old XE 21c volume and image",
+    "description": "h2. Deferred from the basic plan\n\n* {{balance_holds}}, {{daily_balances}}, {{idempotency_keys}}, {{ledger_outbox}} tables\n* Overdraft columns ({{overdraft_enabled}}, {{overdraft_limit}}) and {{available >= -overdraft_limit}}\n* {{balance_after}} running balance on journal lines\n* {{ON COMMIT}} fast-refresh materialized view + CHECK: commit-time \"entry balances\" check (compare with the compound trigger)\n* Immutability trigger on {{journal_lines}}/{{journal_entries}} so even the owner cannot UPDATE/DELETE\n* Reversal entries ({{reversal_of}}) and how {{journal_entries.status}} changes without UPDATE grants\n* Multi-currency entries: balance per currency, FX legs\n* Chart of accounts: which account types a customer transfer, fee and interest touch\n* Testcontainers ({{oracle-free}}) migration tests: moved to KAN-212\n* EXPLAIN PLAN review of the balance-calculation indexes\n* Synonyms or proxy users so {{LEDGER_APP}} doesn't need the {{LEDGER.}} prefix\n* Remove the old XE 21c volume and image",
     "comments": []
   },
   {
@@ -3775,6 +3783,167 @@
     "sprints": [],
     "resolved": null,
     "description": "*Source*: review {{learning/reviews/day-08-t4-review.md}} (finding A2) · *Severity*: 🔵 Suggestion · *Category*: Security / Infra\n\n*Where*: {{V004__grants_ledger_app.sql:2-4}}\n\n*What's wrong*\nGrants go straight to the user {{ledger_app}} in a *versioned* migration. Each new table needs a new versioned migration with its own GRANT. A second consumer (read-only reporting, the reconciliation job, a support tool) needs every grant copied. Nothing re-checks the grants after a DBA changes them by hand.\n\n*Why it matters*\nIn banks, privileges are reviewed per *role*, not per user (quarterly access reviews, SOX/PCI). Without a role, nobody can answer \"what can the ledger application do?\" in one query. Grants also drift: a hand-made emergency GRANT stays forever.\n\n*How to fix*\n# Create roles once: {{ledger_app_rw}} (today's grants) and {{ledger_read}} (SELECT only). Grant the roles to users, the objects to roles.\n# Keep the object grants in a *repeatable* migration {{R__ledger_grants.sql}}. Flyway re-runs it whenever its checksum changes, so the file is always the full, current truth.\n# Note: {{CREATE ROLE}} needs the {{CREATE ROLE}} system privilege for {{LEDGER}} (init script).\n\n*Learn more*: Oracle roles vs direct grants (definer's-rights PL/SQL doesn't see role privileges); Flyway repeatable migrations.",
+    "comments": []
+  },
+  {
+    "key": "KAN-204",
+    "type": "Subtask",
+    "summary": "T1. Read the idempotency doc and list what's wrong (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing yet — read {{docs/patterns/idempotency.md}}, ADR-004 in {{DECISION.md}}, and {{services/ledger-service/src/main/resources/db/migration/V002__create_journal.sql}}\n\n*Requirements*\n* Read the doc end to end with today's Part 1 in mind.\n* Write a short list (scratch notes, not committed) of every place the doc is wrong, vague or contradicts ADR-004 / CLAUDE.md. You should find at least five.\n\n*Hint*\n* Look at: the header name (two spellings), what goes into the fingerprint (is the body or the user in it?), the \"Do: Redis outside the DB transaction\" section (what happens on a crash right after commit?), the PostgreSQL function under \"Database-Level Idempotency (Ledger)\" (which database is Ledger on now?), and ADR-004's \"Redis + DB\" vs the doc's Redis-only filter.\n\n*Verify*\n* Your list names at least five concrete problems, each with the line it applies to. T2–T6 fix them.",
+    "comments": [
+      {
+        "created": "2026-12-05T01:45:01.402+0530",
+        "body": "h3. T1 findings: problems in {{docs/patterns/idempotency.md}}\nLine numbers are for the current doc. T2–T6 fix them.\n\n# *Two header names*: {{:32}} says {{Idempotency-Key}}; {{:36}}, the filter {{:116}}, ADR-004 and CLAUDE.md say {{X-Idempotency-Key}}.\n# *Fingerprint has no user and no body hash* ({{:187}}, {{:282-285}}): the comment at {{:280}} says the user, the code doesn't hash it. Same key from two users = second user gets the first user's response (data leak). Same key with a different body = silent replay instead of 422. Also the filter runs at {{HIGHEST_PRECEDENCE}} ({{:111}}), before Spring Security, so the user isn't known there.\n# *\"Do: Redis outside the DB transaction\" is backwards* ({{:409-424}}): DB commits, crash before the Redis write, retry runs again = double charge. Saving the key in the same DB transaction (the doc's \"Don't\") is the safe option.\n# *Ledger SQL is PostgreSQL* ({{:206-250}}): {{UUID}}, {{gen_random_uuid()}}, plpgsql, {{RETURNING}}, {{unique_violation}}. Ledger is Oracle + Spring JDBC (ADR-010). The example is also single-sided ({{amount}}/{{from_account}}/{{to_account}}), against double-entry. V002 already has {{uq_journal_entries_idempotency_key}} ({{V002:8}}).\n# *ADR-004 says Redis + DB; the doc is Redis-only*: a Redis restart or eviction within 24 h means a retry runs again. ADR-004 step 4 (unique constraint on the business table) isn't part of the flow.\n# *Lock can expire early* ({{:118}}, {{:157}}, {{:182}}): 30 s TTL; a slower request lets a retry run too. {{finally}} deletes whatever lock is there, maybe another request's. Use a unique lock value and delete only if it still matches.\n# *Storing all 4xx is too broad* ({{:169-171}}, {{:294-296}}): 409/429/401/403 depend on state at that moment, so the client would get them for 24 h.\n# *Doc disagrees with itself*: filter covers {{DELETE}} ({{:120}}), ADR-004 lists POST/PUT/PATCH only. Fixed 24 h TTL vs. per-operation TTL table ({{:305-310}}). {{:17}} says the retry is \"ignored\", it actually gets the stored response.\n# *Concurrency test proves nothing* ({{:357-387}}): {{request}} is undefined in the lambda ({{:371}}), so it doesn't compile. The other nine requests get 409s with no transaction id, so \"one ID\" checks one response. Assert one 201 + 409s and exactly one DB entry."
+      }
+    ]
+  },
+  {
+    "key": "KAN-205",
+    "type": "Subtask",
+    "summary": "T2. Decide the key format and scope (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — new section {{## Decisions (Day 9)}} near the top, subsection {{### Key format and scope}}\n\n*Requirements*\n* Header name: {{X-Idempotency-Key}} (CLAUDE.md, ADR-004); make the doc use only that spelling.\n* Format the server *accepts*: say what it is (e.g. client-generated UUID v4, max 255 chars, charset) and that the server treats it as opaque. Decide whether to keep the roadmap's {{idk_{service}_{operation}_{timestamp}_{random}}} as a *client convention* or drop it — one sentence why.\n* Scope: unique per (user_id, key); bound to method + path; fingerprint = SHA-256 of method + path + body.\n* Missing or malformed key on POST/PUT/PATCH/DELETE → {{400}} with an RFC 7807 body.\n\n*Hint*\n* A timestamp or operation name inside the key is harmless for the client but must never be trusted by the server — a client can put anything there.\n* user_id comes from the JWT, never from a header the client sets.\n\n*Verify*\n* {{grep -n \"Idempotency-Key\" docs/patterns/idempotency.md}} shows only {{X-Idempotency-Key}}; the section answers \"what is a valid key and whose is it?\" in ≤10 lines.",
+    "comments": []
+  },
+  {
+    "key": "KAN-206",
+    "type": "Subtask",
+    "summary": "T3. Choose the storage and fix the Redis-after-commit gap (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/patterns/idempotency.md}} ({{### Storage}} under Decisions, and fix the \"Common Mistakes\" Redis section) · {{DECISION.md}} ADR-004 \"Implementation\" (one-line amendment)\n\n*Requirements*\n* Choose the source of truth. Recommended: an {{idempotency_keys}} table in each service's own database, written *in the same transaction* as the business change; Redis only as an optional read-through cache later (deferred).\n* Explain in 2–3 lines why a key saved after commit in another store (Redis) can double-charge, and why the business-level UNIQUE key (Ledger {{journal_entries.idempotency_key}}) stays as the permanent backstop.\n* Replace the \"✓ Do: Use Redis for idempotency (outside DB transaction)\" advice with your decision.\n* Amend ADR-004's step 2 (\"Redis + DB\") so it matches: e.g. \"DB table is the source of truth, Redis is a cache\". Add a dated \"Amended\" line; do not rewrite history.\n\n*Hint*\n* Database-per-service (ADR-002) means every service has its own {{idempotency_keys}} table; there is no shared idempotency store.\n\n*Verify*\n* Doc and ADR-004 say the same thing about where keys live; the contradiction you listed in T1 is gone.",
+    "comments": []
+  },
+  {
+    "key": "KAN-207",
+    "type": "Subtask",
+    "summary": "T4. Write the idempotency_keys migration (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V004__create_idempotency_keys.sql}}\n\n*Requirements*\n* Table {{idempotency_keys}} with: {{id}} UUID PK, {{user_id}} UUID, {{idempotency_key}} VARCHAR(255), {{request_method}}, {{request_path}}, {{request_hash}} CHAR(64) (SHA-256 hex), {{status}} ({{processing}}/{{completed}}, CHECK), {{response_status}} INT, {{response_body}} JSONB, {{locked_at}}, {{created_at}}, {{expires_at}} TIMESTAMPTZ NOT NULL.\n* {{CONSTRAINT uq_idempotency_keys_user_key UNIQUE (user_id, idempotency_key)}}.\n* CHECK that a {{completed}} row has a response status and a {{processing}} row doesn't ({{(status = 'completed') = (response_status IS NOT NULL)}} — same style as {{ck_accounts_closed_consistency}}).\n* Index on {{expires_at}} for the cleanup job. Follow the naming and style of V001–V003.\n\n*Hint*\n* No {{version}}, {{deleted_at}} or soft delete here: these rows are request bookkeeping that expires, not financial records (say so in a one-line SQL comment).\n* Leave {{expires_at}} without a DEFAULT for now; T6 decides whether the app sets it or {{DEFAULT now() + interval '24 hours'}} does.\n\n*Verify*\n* Run Flyway {{migrate}} + {{info}} against {{accounts_db}} exactly as on Day 7: V004 = {{Success}}.\n* In psql, as {{accounts_user}}, inside {{BEGIN; … ROLLBACK;}}: {{INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id;}} twice with the same user + key → the first returns 1 row, the second 0 rows. A plain second INSERT fails with {{23505}} unique_violation.",
+    "comments": []
+  },
+  {
+    "key": "KAN-208",
+    "type": "Subtask",
+    "summary": "T5. Define the request lifecycle and conflict rules (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — {{### Request lifecycle and conflicts}} under Decisions\n\n*Requirements*\n* A table: situation → what the server does → HTTP status. Cover at least:\n** no row → claim key ({{processing}}), run, store response ({{completed}}) in the same transaction\n** row {{completed}}, same hash → replay stored status + body, header {{X-Idempotent-Replay: true}}\n** same key, *different* hash → reject without executing: {{409}} (roadmap) or {{422}} (IETF draft) — pick one and write the reason\n** row {{processing}} → {{409}} + {{Retry-After}}\n** handler fails with 4xx → store and replay; 5xx → roll back / don't store, the retry runs again\n** row {{processing}} with {{locked_at}} older than N seconds → decide (takeover or keep returning 409) and pick N\n* A small Mermaid sequence diagram: client → service → {{idempotency_keys}} → business tables, for the first request and one retry.\n\n*Hint*\n* Every error body is RFC 7807 Problem Details: give each case its own {{type}} URI.\n* Compare the roadmap pseudo-code: it stores {{failed}} on any error — explain why you do or don't follow it for 5xx.\n\n*Verify*\n* Someone who has not read the rest of the doc can answer \"I sent the same key with amount 100 then 150 — what happens?\" from your table alone.",
+    "comments": []
+  },
+  {
+    "key": "KAN-209",
+    "type": "Subtask",
+    "summary": "T6. Decide the 24-hour expiry mechanism (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — {{### Expiry (24 h)}} under Decisions; adjust {{expires_at}} in V004 if you chose a DEFAULT\n\n*Requirements*\n* TTL: 24 h for all mutation endpoints (CLAUDE.md). Say what to do with the doc's per-operation TTL table (keep as future idea or remove — Login has no key anyway).\n* Mechanism: lookup treats {{expires_at <= now()}} as \"no row\"; a periodic job deletes expired rows in small batches. Write the DELETE you'd run.\n* State plainly that deleting these rows does not break the soft-delete rule (bookkeeping, not financial records) and that the business-level UNIQUE key is never expired.\n\n*Hint*\n* An expired row still holds the UNIQUE (user_id, key) slot until it's deleted — decide whether a reused-after-expiry key overwrites the old row ({{ON CONFLICT … DO UPDATE … WHERE expires_at <= now()}}) or waits for cleanup.\n\n*Verify*\n* {{EXPLAIN DELETE FROM idempotency_keys WHERE expires_at < now();}} in psql shows {{idx_idempotency_keys_expires_at}} (with few rows Postgres may still pick a Seq Scan — {{SET enable_seqscan = off;}} first to see the index is usable).",
+    "comments": []
+  },
+  {
+    "key": "KAN-210",
+    "type": "Subtask",
+    "summary": "T7. Commit the idempotency design (~5 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-25",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: git — the doc, {{DECISION.md}} and V004\n\n*Requirements*\n* One commit per sub-task or one for the day, each message starting with the sub-task key, e.g. {{KAN-xxx docs(idempotency): decide key scope, storage and TTL}} and {{KAN-xxx feat(account): add idempotency_keys table}}.\n* Work on a branch {{feature/KAN-25-idempotency-design}}.\n\n*Hint*\n* Run {{git diff --stat}} first: only the three files should change.\n\n*Verify*\n* {{git log --oneline -3}} shows ticket-keyed messages; {{git status}} is clean.",
+    "comments": []
+  },
+  {
+    "key": "KAN-211",
+    "type": "Task",
+    "summary": "Day 9 (advanced): Idempotency Pattern - Theory & Design",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-09",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Deferred from the basic plan\n\n* Redis fast-path cache in front of {{idempotency_keys}}, and its failure mode (Redis down → fall back to the DB, never skip the check); add Redis to compose\n* Spring {{OncePerRequestFilter}}/interceptor: response capture, replay header, RFC 7807 errors\n* Idempotency in the Ledger (Oracle, Spring JDBC) and propagation of the key over gRPC metadata and Kafka events\n* Consumer-side processed-event (inbox) table for Kafka duplicates\n* Concurrency test: 10 parallel requests with one key → one execution (Testcontainers)\n* Stale {{processing}} lock takeover implementation\n* Cleanup job: scheduling, batch deletes, metrics ({{idempotency_key_hits}}, conflicts, store errors)\n* Key length/charset validation and rate limiting against key flooding\n* PII in stored response bodies: redaction/encryption and GDPR retention\n* Per-operation TTLs",
+    "comments": []
+  },
+  {
+    "key": "KAN-212",
+    "type": "Task",
+    "summary": "Day 8 (advanced): Ledger migration integration tests with Testcontainers (oracle-free)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-08",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Automated migration tests for the Ledger schema (Testcontainers oracle-free)\n\n*Where*: {{services/ledger-service/src/main/resources/db/migration/}} {{V001}}–{{V004}}\n*Category*: Tests · *Found in*: Day 8 reviews ({{learning/reviews/day-08-t1-review.md}}, {{day-08-t2-review-v3.md}}, {{day-08-t4-review-v2.md}}). Moved here from the KAN-194 deferred list.\n\nh3. What's wrong\nEvery Ledger invariant lives in the database: the balance CHECK, the compound trigger that rejects unbalanced entries, and the SELECT/INSERT-only grants for {{LEDGER_APP}}. All of them were proved by hand in SQL*Plus (T5 / KAN-192). Nothing re-proves them when a migration is added or changed.\n\nh3. Why it matters (explained)\nA hand check runs once; a test runs on every change. If a later migration drops the trigger, widens a grant or loosens the CHECK, money can be posted single-sided or the journal can be edited, and nobody notices until reconciliation. H2 can't stand in: it has no Oracle compound triggers, {{NUMBER(19,4)}}/{{RAW(16)}} semantics or Oracle error codes.\n\nh3. How to fix\nAdd {{LedgerMigrationIT}} (JUnit 5 + Testcontainers {{oracle-free}} module, same image tag as Docker Compose, Flyway, plain JDBC; no H2):\n* {{migrate_whenEmptySchema_thenAllMigrationsApplyAndValidate}}\n* {{insertAccount_whenInvariantBroken_thenRejectedByCkLedgerAccountsInvariant}}\n* {{insertLines_whenEntryUnbalanced_thenRejectedOra20010}}\n* {{insertLines_whenEntryBalanced_thenCommitted}} (one {{INSERT ALL}} statement)\n* {{updateOrDelete_asLedgerApp_onJournalTables_thenRejectedOra41900}}\n* {{update_asLedgerApp_onLedgerAccounts_thenAllowed}}\n\nRun the app-user tests through a second connection as {{LEDGER_APP}}, so the grants are tested, not the owner's rights.\n\nh3. DONE WHEN\n* {{mvn verify}} starts oracle-free, applies V001–V004 and all tests above pass\n* Removing the trigger or adding {{GRANT UPDATE ON journal_lines}} in a scratch migration makes a test fail\n\nh3. Learn more\n* Testcontainers Oracle Free module; Flyway Java API ({{Flyway.configure().load().migrate()}})\n* Related: KAN-181 (same idea for the Account status trigger), KAN-167 (Account migration tests), KAN-201 (JDBC posting proof)",
     "comments": []
   }
 ]
