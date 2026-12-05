@@ -3789,8 +3789,8 @@
     "key": "KAN-204",
     "type": "Subtask",
     "summary": "T1. Read the idempotency doc and list what's wrong (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3798,7 +3798,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-05T01:48:48.195+0530",
     "description": "*Create/modify*: nothing yet — read {{docs/patterns/idempotency.md}}, ADR-004 in {{DECISION.md}}, and {{services/ledger-service/src/main/resources/db/migration/V002__create_journal.sql}}\n\n*Requirements*\n* Read the doc end to end with today's Part 1 in mind.\n* Write a short list (scratch notes, not committed) of every place the doc is wrong, vague or contradicts ADR-004 / CLAUDE.md. You should find at least five.\n\n*Hint*\n* Look at: the header name (two spellings), what goes into the fingerprint (is the body or the user in it?), the \"Do: Redis outside the DB transaction\" section (what happens on a crash right after commit?), the PostgreSQL function under \"Database-Level Idempotency (Ledger)\" (which database is Ledger on now?), and ADR-004's \"Redis + DB\" vs the doc's Redis-only filter.\n\n*Verify*\n* Your list names at least five concrete problems, each with the line it applies to. T2–T6 fix them.",
     "comments": [
       {
@@ -3811,8 +3811,8 @@
     "key": "KAN-205",
     "type": "Subtask",
     "summary": "T2. Decide the key format and scope (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3820,7 +3820,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-05T22:40:12.748+0530",
     "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — new section {{## Decisions (Day 9)}} near the top, subsection {{### Key format and scope}}\n\n*Requirements*\n* Header name: {{X-Idempotency-Key}} (CLAUDE.md, ADR-004); make the doc use only that spelling.\n* Format the server *accepts*: say what it is (e.g. client-generated UUID v4, max 255 chars, charset) and that the server treats it as opaque. Decide whether to keep the roadmap's {{idk_{service}_{operation}_{timestamp}_{random}}} as a *client convention* or drop it — one sentence why.\n* Scope: unique per (user_id, key); bound to method + path; fingerprint = SHA-256 of method + path + body.\n* Missing or malformed key on POST/PUT/PATCH/DELETE → {{400}} with an RFC 7807 body.\n\n*Hint*\n* A timestamp or operation name inside the key is harmless for the client but must never be trusted by the server — a client can put anything there.\n* user_id comes from the JWT, never from a header the client sets.\n\n*Verify*\n* {{grep -n \"Idempotency-Key\" docs/patterns/idempotency.md}} shows only {{X-Idempotency-Key}}; the section answers \"what is a valid key and whose is it?\" in ≤10 lines.",
     "comments": []
   },
@@ -3828,8 +3828,8 @@
     "key": "KAN-206",
     "type": "Subtask",
     "summary": "T3. Choose the storage and fix the Redis-after-commit gap (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3837,7 +3837,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T00:30:12.582+0530",
     "description": "*Create/modify*: {{docs/patterns/idempotency.md}} ({{### Storage}} under Decisions, and fix the \"Common Mistakes\" Redis section) · {{DECISION.md}} ADR-004 \"Implementation\" (one-line amendment)\n\n*Requirements*\n* Choose the source of truth. Recommended: an {{idempotency_keys}} table in each service's own database, written *in the same transaction* as the business change; Redis only as an optional read-through cache later (deferred).\n* Explain in 2–3 lines why a key saved after commit in another store (Redis) can double-charge, and why the business-level UNIQUE key (Ledger {{journal_entries.idempotency_key}}) stays as the permanent backstop.\n* Replace the \"✓ Do: Use Redis for idempotency (outside DB transaction)\" advice with your decision.\n* Amend ADR-004's step 2 (\"Redis + DB\") so it matches: e.g. \"DB table is the source of truth, Redis is a cache\". Add a dated \"Amended\" line; do not rewrite history.\n\n*Hint*\n* Database-per-service (ADR-002) means every service has its own {{idempotency_keys}} table; there is no shared idempotency store.\n\n*Verify*\n* Doc and ADR-004 say the same thing about where keys live; the contradiction you listed in T1 is gone.",
     "comments": []
   },
@@ -3845,8 +3845,8 @@
     "key": "KAN-207",
     "type": "Subtask",
     "summary": "T4. Write the idempotency_keys migration (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3854,7 +3854,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T01:28:05.630+0530",
     "description": "*Create/modify*: {{services/account-service/src/main/resources/db/migration/V004__create_idempotency_keys.sql}}\n\n*Requirements*\n* Table {{idempotency_keys}} with: {{id}} UUID PK, {{user_id}} UUID, {{idempotency_key}} VARCHAR(255), {{request_method}}, {{request_path}}, {{request_hash}} CHAR(64) (SHA-256 hex), {{status}} ({{processing}}/{{completed}}, CHECK), {{response_status}} INT, {{response_body}} JSONB, {{locked_at}}, {{created_at}}, {{expires_at}} TIMESTAMPTZ NOT NULL.\n* {{CONSTRAINT uq_idempotency_keys_user_key UNIQUE (user_id, idempotency_key)}}.\n* CHECK that a {{completed}} row has a response status and a {{processing}} row doesn't ({{(status = 'completed') = (response_status IS NOT NULL)}} — same style as {{ck_accounts_closed_consistency}}).\n* Index on {{expires_at}} for the cleanup job. Follow the naming and style of V001–V003.\n\n*Hint*\n* No {{version}}, {{deleted_at}} or soft delete here: these rows are request bookkeeping that expires, not financial records (say so in a one-line SQL comment).\n* Leave {{expires_at}} without a DEFAULT for now; T6 decides whether the app sets it or {{DEFAULT now() + interval '24 hours'}} does.\n\n*Verify*\n* Run Flyway {{migrate}} + {{info}} against {{accounts_db}} exactly as on Day 7: V004 = {{Success}}.\n* In psql, as {{accounts_user}}, inside {{BEGIN; … ROLLBACK;}}: {{INSERT … ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id;}} twice with the same user + key → the first returns 1 row, the second 0 rows. A plain second INSERT fails with {{23505}} unique_violation.",
     "comments": []
   },
@@ -3944,6 +3944,44 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. 🟡 Automated migration tests for the Ledger schema (Testcontainers oracle-free)\n\n*Where*: {{services/ledger-service/src/main/resources/db/migration/}} {{V001}}–{{V004}}\n*Category*: Tests · *Found in*: Day 8 reviews ({{learning/reviews/day-08-t1-review.md}}, {{day-08-t2-review-v3.md}}, {{day-08-t4-review-v2.md}}). Moved here from the KAN-194 deferred list.\n\nh3. What's wrong\nEvery Ledger invariant lives in the database: the balance CHECK, the compound trigger that rejects unbalanced entries, and the SELECT/INSERT-only grants for {{LEDGER_APP}}. All of them were proved by hand in SQL*Plus (T5 / KAN-192). Nothing re-proves them when a migration is added or changed.\n\nh3. Why it matters (explained)\nA hand check runs once; a test runs on every change. If a later migration drops the trigger, widens a grant or loosens the CHECK, money can be posted single-sided or the journal can be edited, and nobody notices until reconciliation. H2 can't stand in: it has no Oracle compound triggers, {{NUMBER(19,4)}}/{{RAW(16)}} semantics or Oracle error codes.\n\nh3. How to fix\nAdd {{LedgerMigrationIT}} (JUnit 5 + Testcontainers {{oracle-free}} module, same image tag as Docker Compose, Flyway, plain JDBC; no H2):\n* {{migrate_whenEmptySchema_thenAllMigrationsApplyAndValidate}}\n* {{insertAccount_whenInvariantBroken_thenRejectedByCkLedgerAccountsInvariant}}\n* {{insertLines_whenEntryUnbalanced_thenRejectedOra20010}}\n* {{insertLines_whenEntryBalanced_thenCommitted}} (one {{INSERT ALL}} statement)\n* {{updateOrDelete_asLedgerApp_onJournalTables_thenRejectedOra41900}}\n* {{update_asLedgerApp_onLedgerAccounts_thenAllowed}}\n\nRun the app-user tests through a second connection as {{LEDGER_APP}}, so the grants are tested, not the owner's rights.\n\nh3. DONE WHEN\n* {{mvn verify}} starts oracle-free, applies V001–V004 and all tests above pass\n* Removing the trigger or adding {{GRANT UPDATE ON journal_lines}} in a scratch migration makes a test fail\n\nh3. Learn more\n* Testcontainers Oracle Free module; Flyway Java API ({{Flyway.configure().load().migrate()}})\n* Related: KAN-181 (same idea for the Account status trigger), KAN-167 (Account migration tests), KAN-201 (JDBC posting proof)",
+    "comments": []
+  },
+  {
+    "key": "KAN-213",
+    "type": "Task",
+    "summary": "Day 9 (advanced): Stronger CHECK constraints on idempotency_keys",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-09",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🔵 Stronger CHECK constraints on idempotency_keys\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V004__create_idempotency_keys.sql}}\n*Category*: Banking correctness · *Found in*: Day 9 T4 review ({{learning/reviews/day-09-t4-review.md}}, KAN-207)\n\nh3. What's wrong\nAfter the fix-now items in the T4 review, the table still accepts values that can't be real: a {{request_hash}} that isn't 64 lowercase hex characters, a {{response_status}} of 0 or 999, an {{expires_at}} before {{created_at}}, and an {{idempotency_key}} outside the format decided in T2 ({{[A-Za-z0-9_-]}}, 1–255 chars).\n\nh3. Why it matters (explained)\nThe database is the last line of defence. If a bug in the filter stores the raw body instead of its SHA-256, every retry compares against garbage and is rejected as a \"different request\". The customer can never complete the payment, and nobody notices until support tickets arrive. A row with {{expires_at < created_at}} is expired the moment it's written, so the key protects nothing and a retry executes twice. Defence in depth means the DB refuses impossible rows, not only the app.\n\nh3. How to fix\nAdd one migration (never edit an applied V004):\n* {{ck_idempotency_keys_request_hash CHECK (request_hash ~ '^[0-9a-f]{64}$')}}\n* {{ck_idempotency_keys_response_status CHECK (response_status BETWEEN 100 AND 599)}} (or {{< 500}} if T5 decides 5xx is never stored)\n* {{ck_idempotency_keys_expiry CHECK (expires_at > created_at)}}\n* {{ck_idempotency_keys_key_format CHECK (idempotency_key ~ '^[A-Za-z0-9_-]{1,255}$')}}\nProve each with one INSERT that fails and one that succeeds.\n\nh3. Learn more\n* Defence in depth: application vs database validation\n* PostgreSQL CHECK constraints and POSIX regular expressions\n* {{docs/patterns/idempotency.md}} → Decisions (Day 9)",
+    "comments": []
+  },
+  {
+    "key": "KAN-214",
+    "type": "Task",
+    "summary": "Day 9 (advanced): idempotency_keys migration tests with Testcontainers PostgreSQL",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-09",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. 🟡 Automated tests for the idempotency_keys migration (Testcontainers PostgreSQL)\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V004__create_idempotency_keys.sql}}\n*Category*: Tests · *Found in*: Day 9 T4 review ({{learning/reviews/day-09-t4-review.md}}, KAN-207)\n\nh3. What's wrong\nThe table's rules (UNIQUE per user, processing/completed consistency, method list) are only proved by hand in psql. Nothing re-proves them when a later migration changes the table. The first version of V004 shows the risk: it had a typo ({{'precessing'}}) and an inverted CHECK that rejected every valid row. Only a run against a real database found that.\n\nh3. Why it matters (explained)\nIf a later migration loosens {{uq_idempotency_keys_user_key}} or breaks the claim INSERT, retries either execute twice (a double charge) or every mutation fails. H2 can't stand in here: it has no {{JSONB}}, no {{TIMESTAMPTZ}} semantics and no {{ON CONFLICT … RETURNING}}.\n\nh3. How to fix\nAdd {{IdempotencyKeysMigrationIT}} (JUnit 5 + Testcontainers {{postgres:15-alpine}}, same tag as compose, Flyway, plain JDBC):\n* {{migrate_whenEmptyDatabase_thenV001ToV004ApplyAndValidate}}\n* {{claim_whenSameUserAndKeyTwice_thenSecondReturnsNoRow}} ({{ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id}})\n* {{claim_whenDifferentUsersSameKey_thenBothSucceed}}\n* {{insert_whenSameUserAndKeyWithoutOnConflict_thenUniqueViolation23505}}\n* {{insert_whenProcessingWithResponseStatus_thenRejected}} / {{insert_whenCompletedWithoutResponseStatus_thenRejected}}\n* {{insert_whenUnknownStatusOrMethod_thenRejected}}\nThe concurrency test (10 parallel claims) is already on KAN-211.\n\nh3. Learn more\n* Testcontainers PostgreSQL module, Flyway in tests\n* {{docs/testing/testing-strategy.md}}",
     "comments": []
   }
 ]
