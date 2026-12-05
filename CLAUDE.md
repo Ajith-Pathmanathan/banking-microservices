@@ -118,6 +118,8 @@ From roadmap Day 6, plans and work are tracked in Jira. Do not create new files 
 - `/jira` manages tickets, sprints and releases; `/day-task` publishes to Jira. `/review-code`
   writes the review file and creates Jira tickets only for advanced (out-of-scope) findings;
   fix-now findings never become tickets. All of them use `.claude/skills/jira/jira.sh`.
+- **Claude never runs `git commit` or `git push` itself.** Leave changes in the working tree,
+  suggest a commit message, and let the user commit and push.
 - Commit messages start with the ticket key, then follow Conventional Commits:
   `KAN-42 feat(vault): add seed script`. Branch names: `feature/KAN-42-vault-seed`.
 - A sprint is one week: 4 new roadmap days plus 1 day for review fixes and catch-up.

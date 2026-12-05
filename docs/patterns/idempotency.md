@@ -17,6 +17,14 @@ Idempotency is **the most critical pattern** in any financial system. An operati
 - **Binding**: the first use of a key stores a fingerprint = SHA-256 of `method + path + request body`. A retry with the same key and the same fingerprint gets the stored response; a different fingerprint is rejected (status decided in T5).
 - **Missing or malformed key** → `400 Bad Request` with an RFC 7807 Problem Details body.
 
+### Storage
+
+- **Source of truth**: an `idempotency_keys` table in each service's own database, with `UNIQUE (user_id, idempotency_key)`. Database-per-service (ADR-002) means there is no shared idempotency store.
+- **Same transaction**: the key row and the stored response are written in the **same database transaction** as the business change. Both commit together or both roll back, so a request that left no trace can be retried and a request that committed is always recognised.
+- **Why not Redis after commit**: if the business change commits and the process crashes (or Redis is down) before the key is saved in Redis, nothing remembers the request. The client retries, the server sees an unknown key and runs the transfer again: a double charge. Two stores cannot be updated atomically without a distributed transaction.
+- **Backstop**: business-level unique keys stay in place for good, e.g. Ledger `journal_entries.idempotency_key UNIQUE`. Even if the HTTP-level check has a bug, the database refuses a second journal entry for the same operation.
+- **Redis**: deferred. Later it may be added only as an optional read-through cache in front of the table; losing it must never change the outcome.
+
 ---
 
 ## Why Idempotency is Critical
@@ -97,7 +105,7 @@ String idempotencyKey = UUID.randomUUID().toString();
 
 ### Server-Side Filter (Spring Boot)
 
-> **Outdated, kept for reference until T3/T5 rewrite it.** This filter keys Redis on method + path + key only (no user, no body fingerprint) and stores the response in Redis after the commit. See *Decisions (Day 9)* above.
+> **Outdated, kept for reference until T5 rewrites it.** This filter keys Redis on method + path + key only (no user, no body fingerprint) and stores the response in Redis after the commit. See *Decisions (Day 9)* above.
 
 ```java
 // filter/IdempotencyFilter.java
@@ -398,22 +406,29 @@ redisTemplate.opsForValue().set("idempotency:mapping:" + idempotencyKey,
         transactionId, Duration.ofHours(24));
 ```
 
-### ❌ Don't: Store idempotency in same transaction
+### ❌ Don't: Save the key in another store after the commit
 ```java
-// BAD: If the transaction rolls back, the idempotency record is lost
+// BAD: two stores, no atomicity. A crash or a Redis outage between
+// the commit and the Redis write forgets the request; the retry runs it again.
 @Transactional
-public void createTransfer(...) {
-    transferRepository.save(transfer);
-    idempotencyRepository.save(record); // same transaction — rolls back together
-}
+public Transfer createTransfer(...) { return transferRepository.save(transfer); }
+// ...later, in a filter, after the commit:
+redisTemplate.opsForValue().set("idempotency:" + key, response, Duration.ofHours(24));
 ```
 
-### ✓ Do: Use Redis for idempotency (outside DB transaction)
+### ✓ Do: Save the key in the same DB transaction as the business change
 ```java
-// GOOD: Redis write is outside the DB transaction; survives rollback
-// IdempotencyFilter handles this at the HTTP layer before the service is called
-// The filter stores the HTTP response in Redis after the transaction commits
+// GOOD: the key row and the transfer commit or roll back together.
+// A rollback removes both, which is correct: the request never happened,
+// so a retry with the same key must be allowed to run.
+@Transactional
+public Transfer createTransfer(...) {
+    Transfer saved = transferRepository.save(transfer);
+    idempotencyKeyRepository.save(record); // same transaction, same database
+    return saved;
+}
 ```
+See *Decisions (Day 9) → Storage*. Redis may later sit in front of this table as a cache only.
 
 ---
 
@@ -424,5 +439,5 @@ public void createTransfer(...) {
 | `idempotency_key_hits` | Counter | Requests replayed from cache |
 | `idempotency_key_misses` | Counter | New requests processed |
 | `idempotency_lock_conflicts` | Counter | Concurrent request conflicts |
-| `idempotency_store_errors` | Counter | Redis storage failures |
+| `idempotency_store_errors` | Counter | Failures writing to the `idempotency_keys` table |
 

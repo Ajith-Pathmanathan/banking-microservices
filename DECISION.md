@@ -148,6 +148,8 @@ Banking systems must handle network failures, retries, and user errors gracefull
 3. Return cached response on duplicate requests
 4. Use idempotency key as secondary unique constraint on mutation entities
 
+**Amended 2026-12-06 (Day 9)**: step 2 now reads: each service's `idempotency_keys` table is the source of truth, written in the same DB transaction as the business change; Redis is only an optional cache in front of it (deferred). See `docs/patterns/idempotency.md` → *Decisions (Day 9) → Storage*.
+
 ### Consequences
 
 - **Positive**: Prevents double-charging, safe retries
