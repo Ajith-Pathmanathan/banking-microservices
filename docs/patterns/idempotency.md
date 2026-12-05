@@ -6,6 +6,58 @@ Idempotency is **the most critical pattern** in any financial system. An operati
 
 ---
 
+## Decisions (Day 9)
+
+### Key format and scope
+
+- **Header**: `X-Idempotency-Key` (ADR-004, CLAUDE.md), required on every POST, PUT, PATCH and DELETE.
+- **Valid key**: 1–255 characters from `[A-Za-z0-9_-]` (fits the `VARCHAR(255)` key columns). Clients should send a UUID v4 generated once per business intent and resent unchanged on every retry.
+- **Opaque**: the server never parses the key. The old `idk_{service}_{operation}_{timestamp}_{random}` format is dropped: a client can write anything into it, so the server could never trust those parts, and a timestamp or user id inside the key only leaks information.
+- **Scope**: a key is unique per `(user_id, key)`. `user_id` comes from the validated JWT, never from a client-set header, so user A can never replay or block user B's request.
+- **Binding**: the first use of a key stores a fingerprint = SHA-256 of `method + path + request body`. A retry with the same key and the same fingerprint gets the stored response; a different fingerprint is rejected (status decided in T5).
+- **Missing or malformed key** → `400 Bad Request` with an RFC 7807 Problem Details body.
+
+### Storage
+
+- **Source of truth**: an `idempotency_keys` table in each service's own database, with `UNIQUE (user_id, idempotency_key)`. Database-per-service (ADR-002) means there is no shared idempotency store.
+- **Same transaction**: the key row and the stored response are written in the **same database transaction** as the business change. Both commit together or both roll back, so a request that left no trace can be retried and a request that committed is always recognised.
+- **Why not Redis after commit**: if the business change commits and the process crashes (or Redis is down) before the key is saved in Redis, nothing remembers the request. The client retries, the server sees an unknown key and runs the transfer again: a double charge. Two stores cannot be updated atomically without a distributed transaction.
+- **Backstop**: business-level unique keys stay in place for good, e.g. Ledger `journal_entries.idempotency_key UNIQUE`. Even if the HTTP-level check has a bug, the database refuses a second journal entry for the same operation.
+- **Redis**: deferred. Later it may be added only as an optional read-through cache in front of the table; losing it must never change the outcome.
+
+### Expiry (24 h)
+
+- **TTL**: 24 hours for every mutation endpoint (CLAUDE.md, ADR-004). It is longer than any client's retry window (mobile retries, next-morning resubmits). Per-operation TTLs are a deferred idea, not a decision (see *4. TTL Configuration*).
+- **Who sets `expires_at`**: the claim INSERT, with the **database clock**: `expires_at = now() + interval '24 hours'`. V004 deliberately has no column DEFAULT, so `NOT NULL` forces every insert to state it. Using the DB's `now()` rather than a Java `Instant` means one clock for `created_at`, `expires_at` and the expiry checks; a pod with a skewed clock can't shorten or stretch a key's life.
+- **Expired = absent**: every lookup treats `expires_at <= now()` as "no row". An expired row is never replayed and never blocks a request.
+- **Reusing a key after expiry**: an expired row still holds the `UNIQUE (user_id, idempotency_key)` slot until cleanup deletes it. The claim takes it over in the same statement instead of waiting for cleanup:
+  ```sql
+  INSERT INTO idempotency_keys (user_id, idempotency_key, request_method, request_path,
+                                request_hash, status, locked_at, expires_at)
+  VALUES (:userId, :key, :method, :path, :hash, 'processing', now(), now() + interval '24 hours')
+  ON CONFLICT (user_id, idempotency_key) DO UPDATE
+      SET request_method = EXCLUDED.request_method, request_path = EXCLUDED.request_path,
+          request_hash = EXCLUDED.request_hash, status = 'processing',
+          response_status = NULL, response_body = NULL,
+          locked_at = now(), created_at = now(), expires_at = EXCLUDED.expires_at
+      WHERE idempotency_keys.expires_at <= now()
+  RETURNING id;
+  ```
+  One row back = this request owns the key (new or taken over). Zero rows = a live row exists: replay or reject it (see the request lifecycle, T5).
+- **Cleanup job**: a periodic job deletes expired rows in small batches, so it never holds long locks or bloats one transaction. It repeats until a batch deletes 0 rows; `SKIP LOCKED` keeps it out of the way of rows a request is taking over. It uses `idx_idempotency_keys_expires_at`.
+  ```sql
+  DELETE FROM idempotency_keys
+  WHERE id IN (SELECT id FROM idempotency_keys
+               WHERE expires_at <= now()
+               ORDER BY expires_at
+               LIMIT 1000
+               FOR UPDATE SKIP LOCKED);
+  ```
+  Scheduling, batch size and metrics are deferred to the advanced pass.
+- **Hard delete is allowed here**: these rows are request bookkeeping, not financial records, so deleting them does not break the soft-delete rule. The business-level unique keys (e.g. Ledger `journal_entries.idempotency_key`) are **never** expired or deleted; they remain the permanent duplicate guard after the 24 h window.
+
+---
+
 ## Why Idempotency is Critical
 
 ### The Double-Charge Problem
@@ -29,11 +81,11 @@ With idempotency:    Second request is ignored ✓
 
 ## How It Works
 
-Every mutation request must include a unique `Idempotency-Key` header:
+Every mutation request must include a unique `X-Idempotency-Key` header:
 
 ```
 POST /v1/transfers
-X-Idempotency-Key: idk_abc123xyz789
+X-Idempotency-Key: 3f2b8c1e-7a4d-4e9b-9c2a-5d6e7f8a9b0c
 Content-Type: application/json
 
 {
@@ -77,33 +129,14 @@ Content-Type: application/json
 ### Idempotency Key Generation (Client)
 
 ```java
-// util/IdempotencyKeyGenerator.java
-public final class IdempotencyKeyGenerator {
-
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-
-    private IdempotencyKeyGenerator() {}
-
-    // Format: idk_{timestamp}_{random_hex}
-    public static String generate() {
-        byte[] bytes = new byte[16];
-        SECURE_RANDOM.nextBytes(bytes);
-        return "idk_" + System.currentTimeMillis() + "_" + HexFormat.of().formatHex(bytes);
-    }
-
-    // UUID-based alternative
-    public static String generateUuid() {
-        return "idk_" + UUID.randomUUID();
-    }
-
-    // For user-facing operations, include user context
-    public static String generateForUser(String userId, String operation) {
-        return "idk_" + userId + "_" + operation + "_" + System.currentTimeMillis();
-    }
-}
+// One key per business intent (one "Pay $100" click). Store it with the pending
+// request and resend the SAME key on every retry; a new click gets a new key.
+String idempotencyKey = UUID.randomUUID().toString();
 ```
 
 ### Server-Side Filter (Spring Boot)
+
+> **Outdated, kept for reference until T5 rewrites it.** This filter keys Redis on method + path + key only (no user, no body fingerprint) and stores the response in Redis after the commit. See *Decisions (Day 9)* above.
 
 ```java
 // filter/IdempotencyFilter.java
@@ -256,35 +289,33 @@ $$ LANGUAGE plpgsql;
 
 ### 1. Key Format
 ```
-# Good: Includes context and timestamp
-idk_usr_123_transfer_1705312200_abc123xyz
+# Good: UUID v4, generated by the client, opaque to the server
+3f2b8c1e-7a4d-4e9b-9c2a-5d6e7f8a9b0c
 
-# Good: UUID-based
-idk_550e8400-e29b-41d4-a716-446655440000
+# Bad: Sequential (predictable, collides across clients)
+1, 2, 3
 
-# Bad: Sequential (predictable)
-idk_1, idk_2, idk_3
+# Bad: Meaning inside the key (leaks data, and the server must not trust it)
+usr_123_transfer_1705312200
 
 # Bad: Too short (collision risk)
-idk_abc
+abc
 ```
 
-### 2. What to Include in Key Hash
-
-Include request fingerprint to prevent misuse:
+### 2. Key Scope and Request Fingerprint
 
 ```java
-// A single idempotency key should only work for the same:
-// - HTTP method (POST)
-// - Endpoint (/v1/transfers)
-// - User (from JWT)
-
-String fingerprint = String.format("%s:%s:%s",
-    request.getMethod(),
-    request.getRequestURI(),
-    idempotencyKey);
-byte[] hash = DigestUtils.sha256(fingerprint);
-String storageKey = "idempotency:" + HexFormat.of().formatHex(hash);
+// Scope: the key is unique per user. userId comes from the validated JWT.
+//   UNIQUE (user_id, idempotency_key)
+//
+// Fingerprint: stored with the key on first use, compared on every retry.
+//   same key + same fingerprint      -> genuine retry -> replay stored response
+//   same key + different fingerprint -> client bug or misuse -> reject, never execute
+MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+sha256.update((request.getMethod() + ":" + request.getRequestURI() + ":")
+        .getBytes(StandardCharsets.UTF_8));
+sha256.update(requestBody);  // raw request body bytes
+String fingerprint = HexFormat.of().formatHex(sha256.digest());
 ```
 
 ### 3. Error Handling
@@ -302,12 +333,16 @@ if (status >= 200 && status < 500) {
 
 ### 4. TTL Configuration
 
-| Operation Type | Recommended TTL |
+**Decision (Day 9)**: one TTL, 24 hours, for every mutation endpoint. See *Decisions (Day 9) → Expiry (24 h)*.
+
+Per-operation TTLs are kept only as a future idea (deferred to the advanced pass), not as a rule. A shorter TTL than the client's retry window would let a late retry run twice; a longer one only costs storage.
+
+| Operation Type | Possible future TTL |
 |---------------|-----------------|
 | Transfers | 24-48 hours |
 | Account Creation | 1 hour |
 | Password Reset | 15 minutes |
-| Login | Don't use idempotency |
+| Login | No idempotency key (not a mutation of business state) |
 
 ---
 
@@ -406,22 +441,29 @@ redisTemplate.opsForValue().set("idempotency:mapping:" + idempotencyKey,
         transactionId, Duration.ofHours(24));
 ```
 
-### ❌ Don't: Store idempotency in same transaction
+### ❌ Don't: Save the key in another store after the commit
 ```java
-// BAD: If the transaction rolls back, the idempotency record is lost
+// BAD: two stores, no atomicity. A crash or a Redis outage between
+// the commit and the Redis write forgets the request; the retry runs it again.
 @Transactional
-public void createTransfer(...) {
-    transferRepository.save(transfer);
-    idempotencyRepository.save(record); // same transaction — rolls back together
-}
+public Transfer createTransfer(...) { return transferRepository.save(transfer); }
+// ...later, in a filter, after the commit:
+redisTemplate.opsForValue().set("idempotency:" + key, response, Duration.ofHours(24));
 ```
 
-### ✓ Do: Use Redis for idempotency (outside DB transaction)
+### ✓ Do: Save the key in the same DB transaction as the business change
 ```java
-// GOOD: Redis write is outside the DB transaction; survives rollback
-// IdempotencyFilter handles this at the HTTP layer before the service is called
-// The filter stores the HTTP response in Redis after the transaction commits
+// GOOD: the key row and the transfer commit or roll back together.
+// A rollback removes both, which is correct: the request never happened,
+// so a retry with the same key must be allowed to run.
+@Transactional
+public Transfer createTransfer(...) {
+    Transfer saved = transferRepository.save(transfer);
+    idempotencyKeyRepository.save(record); // same transaction, same database
+    return saved;
+}
 ```
+See *Decisions (Day 9) → Storage*. Redis may later sit in front of this table as a cache only.
 
 ---
 
@@ -432,5 +474,5 @@ public void createTransfer(...) {
 | `idempotency_key_hits` | Counter | Requests replayed from cache |
 | `idempotency_key_misses` | Counter | New requests processed |
 | `idempotency_lock_conflicts` | Counter | Concurrent request conflicts |
-| `idempotency_store_errors` | Counter | Redis storage failures |
+| `idempotency_store_errors` | Counter | Failures writing to the `idempotency_keys` table |
 
