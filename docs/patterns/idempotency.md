@@ -25,6 +25,37 @@ Idempotency is **the most critical pattern** in any financial system. An operati
 - **Backstop**: business-level unique keys stay in place for good, e.g. Ledger `journal_entries.idempotency_key UNIQUE`. Even if the HTTP-level check has a bug, the database refuses a second journal entry for the same operation.
 - **Redis**: deferred. Later it may be added only as an optional read-through cache in front of the table; losing it must never change the outcome.
 
+### Expiry (24 h)
+
+- **TTL**: 24 hours for every mutation endpoint (CLAUDE.md, ADR-004). It is longer than any client's retry window (mobile retries, next-morning resubmits). Per-operation TTLs are a deferred idea, not a decision (see *4. TTL Configuration*).
+- **Who sets `expires_at`**: the claim INSERT, with the **database clock**: `expires_at = now() + interval '24 hours'`. V004 deliberately has no column DEFAULT, so `NOT NULL` forces every insert to state it. Using the DB's `now()` rather than a Java `Instant` means one clock for `created_at`, `expires_at` and the expiry checks; a pod with a skewed clock can't shorten or stretch a key's life.
+- **Expired = absent**: every lookup treats `expires_at <= now()` as "no row". An expired row is never replayed and never blocks a request.
+- **Reusing a key after expiry**: an expired row still holds the `UNIQUE (user_id, idempotency_key)` slot until cleanup deletes it. The claim takes it over in the same statement instead of waiting for cleanup:
+  ```sql
+  INSERT INTO idempotency_keys (user_id, idempotency_key, request_method, request_path,
+                                request_hash, status, locked_at, expires_at)
+  VALUES (:userId, :key, :method, :path, :hash, 'processing', now(), now() + interval '24 hours')
+  ON CONFLICT (user_id, idempotency_key) DO UPDATE
+      SET request_method = EXCLUDED.request_method, request_path = EXCLUDED.request_path,
+          request_hash = EXCLUDED.request_hash, status = 'processing',
+          response_status = NULL, response_body = NULL,
+          locked_at = now(), created_at = now(), expires_at = EXCLUDED.expires_at
+      WHERE idempotency_keys.expires_at <= now()
+  RETURNING id;
+  ```
+  One row back = this request owns the key (new or taken over). Zero rows = a live row exists: replay or reject it (see the request lifecycle, T5).
+- **Cleanup job**: a periodic job deletes expired rows in small batches, so it never holds long locks or bloats one transaction. It repeats until a batch deletes 0 rows; `SKIP LOCKED` keeps it out of the way of rows a request is taking over. It uses `idx_idempotency_keys_expires_at`.
+  ```sql
+  DELETE FROM idempotency_keys
+  WHERE id IN (SELECT id FROM idempotency_keys
+               WHERE expires_at <= now()
+               ORDER BY expires_at
+               LIMIT 1000
+               FOR UPDATE SKIP LOCKED);
+  ```
+  Scheduling, batch size and metrics are deferred to the advanced pass.
+- **Hard delete is allowed here**: these rows are request bookkeeping, not financial records, so deleting them does not break the soft-delete rule. The business-level unique keys (e.g. Ledger `journal_entries.idempotency_key`) are **never** expired or deleted; they remain the permanent duplicate guard after the 24 h window.
+
 ---
 
 ## Why Idempotency is Critical
@@ -302,12 +333,16 @@ if (status >= 200 && status < 500) {
 
 ### 4. TTL Configuration
 
-| Operation Type | Recommended TTL |
+**Decision (Day 9)**: one TTL, 24 hours, for every mutation endpoint. See *Decisions (Day 9) → Expiry (24 h)*.
+
+Per-operation TTLs are kept only as a future idea (deferred to the advanced pass), not as a rule. A shorter TTL than the client's retry window would let a late retry run twice; a longer one only costs storage.
+
+| Operation Type | Possible future TTL |
 |---------------|-----------------|
 | Transfers | 24-48 hours |
 | Account Creation | 1 hour |
 | Password Reset | 15 minutes |
-| Login | Don't use idempotency |
+| Login | No idempotency key (not a mutation of business state) |
 
 ---
 
