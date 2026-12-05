@@ -457,7 +457,7 @@
       "Sprint 2"
     ],
     "resolved": null,
-    "description": "h2. Goal\nLearn to evolve database schemas without downtime\n\nh2. Tasks (2 hours)\n# Migration tool: *Flyway* with plain SQL (ADR-009). Liquibase is the alternative you should be able to explain.\n# Set up migration framework for every service database — including the Oracle {{LEDGER}} schema (needs the {{flyway-database-oracle}} module) and the native-Hibernate Account Service ({{hbm2ddl.auto=validate}}, Flyway owns the schema)\n# Create naming convention:\n{code}\nV001__initial_schema.sql\nV002__add_account_status_index.sql\nV003__add_kyc_level_column.sql\n{code}\n# Write your first migration: IAM users table\n# Practice rollback procedure\n\nh2. Done when\n* {{mvn flyway:migrate}} applies every migration in order on an empty database — on PostgreSQL *and* on Oracle\n* Running it a second time is a no-op\n* An expand/contract example for renaming a column with zero downtime is written\n* The rollback strategy is documented (forward-only, and how to undo)\n\n_Source: roadmap Day 10 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Run every service's schema through Flyway from Maven, on PostgreSQL and on Oracle, and know how to change a schema in production without downtime.\n*Why a bank cares*: A bank can't take the app offline to rename a column, and a migration that fails halfway on a ledger with millions of rows can stop payments. A reproducible, forward-only migration process is what lets you ship schema changes on a Tuesday afternoon.\n*Prerequisites*: ✅ Flyway plain SQL decided (ADR-009) · ✅ Account V001–V004 ({{accounts_db}}) and Ledger V001–V004 (Oracle {{LEDGER}}) applied with the Flyway CLI on Days 7–9 · ✅ {{iam_db}} + {{iam_user}} created by {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh}} · ❌ no service {{pom.xml}} yet (T1–T3 add a minimal one, Flyway plugin only) · ❌ no IAM migration yet (T3)\n*Time*: ~2h (6 sub-tasks, 115 min)\n*Advanced version*: run {{/day-task 10 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Migration*: a versioned SQL file that moves the schema from one version to the next. Flyway records each applied file (version, checksum, success) in {{flyway_schema_history}} in the same database.\n* *Checksum*: Flyway stores a CRC of every applied file. Editing an applied file makes {{validate}}/{{migrate}} fail. Rule: *never edit an applied migration; write a new one.*\n* *Naming*: {{V<version>__<description>.sql}} (capital V, two underscores). Versions sort numerically; this project pads to three digits ({{V001}}). {{R__name.sql}} = repeatable migration, re-run whenever its checksum changes (views, grants), applied after all versioned ones.\n* *Forward-only*: production never runs \"down\" scripts. You undo a change with a *new* migration (a forward fix). Flyway's {{undo}} command is a paid (Teams/Enterprise) feature, and can't un-drop data anyway.\n* *Transactional DDL*: PostgreSQL runs a whole migration in one transaction, so a failure rolls it all back and the history row is not written. Oracle *commits every DDL statement*: a migration failing at statement 3 leaves statements 1–2 applied and a *failed* row in the history. You then fix by hand and run {{flyway repair}}.\n* *Expand / migrate / contract*: change a schema in three releases so old and new app versions both work during a rolling deploy. Expand: add the new thing (nullable column, new table), app writes both. Migrate: backfill old rows in batches. Contract: once no running version reads the old thing, drop it.\n* *Backward-compatible change*: old code still works after it (add nullable column, add table, add index {{CONCURRENTLY}}). *Breaking*: rename/drop column, add {{NOT NULL}} without default, change a type. Breaking changes must be split with expand/contract.\n* *Flyway Maven plugin*: {{mvn flyway:migrate}} / {{info}} / {{validate}} run migrations from a build, without starting the app. Flyway 10+ ships each database as a separate module: {{flyway-database-postgresql}}, {{flyway-database-oracle}}.\n\n*Research questions*\n* _What is expand-migrate-contract?_ Splitting a breaking schema change into additive steps across several deploys, so every running app version always finds the columns it needs. The destructive step runs last, after the old code is gone.\n* _How do you rename a column without downtime?_ Add the new column → app writes both, reads old → backfill in batches → app reads new → stop writing old → drop old. Never {{ALTER TABLE … RENAME COLUMN}} under a running app. T5 writes this out.\n* _What if a migration fails halfway?_ PostgreSQL: the transaction rolls back, nothing is recorded, fix the file and run again. Oracle: earlier DDL is already committed and the history has a failed row; undo the partial change by hand, {{flyway repair}}, fix, re-run. Hence: one DDL change per Oracle migration.\n* _How do you test migrations on production-sized data?_ Restore a masked production snapshot into staging, run the migration, time it, and watch locks ({{pg_locks}}). On Postgres, a full table rewrite or an {{ACCESS EXCLUSIVE}} lock on a big table is the danger.\n* _Postgres DDL in transactions vs Oracle auto-commit: what does it mean on Oracle?_ There is no all-or-nothing migration on Oracle. Keep Oracle migrations small (ideally one DDL each) and write the manual undo for each one in the PR.\n\n*Resources*\n* [Flyway docs: Migrations (naming, versioned vs repeatable)|https://documentation.red-gate.com/fd/migrations-271585107.html]\n* [Flyway Maven plugin|https://documentation.red-gate.com/fd/maven-goal-184127408.html]\n* [PostgreSQL: ALTER TABLE (lock levels)|https://www.postgresql.org/docs/15/sql-altertable.html]\n* [Martin Fowler: Parallel Change (expand/contract)|https://martinfowler.com/bliki/ParallelChange.html]\n\nh2. Part 3 — DONE WHEN\n\n* {{mvn flyway:migrate}} applies every migration in order on an empty database, on PostgreSQL (account, IAM) *and* on Oracle (ledger) (T1–T4)\n* Running it a second time is a no-op (T4)\n* An expand/contract example for renaming a column with zero downtime is written (T5)\n* The rollback strategy is documented: forward-only, and how to undo (T5)\n* _Trimmed_: migrations for the other five services: they get theirs on the day each service is built.\n\nh2. Part 4 — Pitfalls\n\n* *{{mvn flyway:migrate}} finds no migrations.* The plugin's default location is {{classpath:db/migration}}, which only exists after {{process-resources}}. Point it at {{filesystem:src/main/resources/db/migration}}.\n* *\"No database found to handle jdbc:…\"*: Flyway 10+ needs the database module ({{flyway-database-postgresql}} / {{flyway-database-oracle}}) *and* the JDBC driver as *plugin* dependencies, not project dependencies.\n* *Passwords in {{pom.xml}}.* Use the plugin's {{FLYWAY_URL}} / {{FLYWAY_USER}} / {{FLYWAY_PASSWORD}} environment variables, loaded from {{infrastructure/docker/.env}}.\n* *Running as the wrong user.* The account schema belongs to {{accounts_user}} and the ledger schema to {{LEDGER}}. Migrating as {{postgres}} or {{SYSTEM}} creates objects the app user doesn't own. On Oracle never migrate as {{LEDGER_APP}}.\n* *\"Fixing\" an applied migration.* Editing V004 after it ran changes its checksum and every environment's next {{migrate}} fails. Write V005.\n\nh2. Deferred to the advanced pass (after the project)\n\nFlyway in CI (migrate + validate on every PR against Testcontainers Postgres/Oracle) · migration integration tests · baseline for existing databases ({{baselineOnMigrate}}) · {{CREATE INDEX CONCURRENTLY}} and lock-timeout guards ({{lock_timeout}}, {{statement_timeout}}) for big tables · batched backfills with progress tracking · Flyway at app startup vs a separate migration job in Kubernetes · migration user vs runtime user split for every service · production-sized dataset rehearsal and timing · Liquibase hands-on comparison · repeatable migrations for grants/views · migrations for the remaining services · {{flyway.cleanDisabled}} and other safety config per environment",
     "comments": []
   },
   {
@@ -3862,8 +3862,8 @@
     "key": "KAN-208",
     "type": "Subtask",
     "summary": "T5. Define the request lifecycle and conflict rules (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3871,7 +3871,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T01:46:53.973+0530",
     "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — {{### Request lifecycle and conflicts}} under Decisions\n\n*Requirements*\n* A table: situation → what the server does → HTTP status. Cover at least:\n** no row → claim key ({{processing}}), run, store response ({{completed}}) in the same transaction\n** row {{completed}}, same hash → replay stored status + body, header {{X-Idempotent-Replay: true}}\n** same key, *different* hash → reject without executing: {{409}} (roadmap) or {{422}} (IETF draft) — pick one and write the reason\n** row {{processing}} → {{409}} + {{Retry-After}}\n** handler fails with 4xx → store and replay; 5xx → roll back / don't store, the retry runs again\n** row {{processing}} with {{locked_at}} older than N seconds → decide (takeover or keep returning 409) and pick N\n* A small Mermaid sequence diagram: client → service → {{idempotency_keys}} → business tables, for the first request and one retry.\n\n*Hint*\n* Every error body is RFC 7807 Problem Details: give each case its own {{type}} URI.\n* Compare the roadmap pseudo-code: it stores {{failed}} on any error — explain why you do or don't follow it for 5xx.\n\n*Verify*\n* Someone who has not read the rest of the doc can answer \"I sent the same key with amount 100 then 150 — what happens?\" from your table alone.",
     "comments": []
   },
@@ -3879,8 +3879,8 @@
     "key": "KAN-209",
     "type": "Subtask",
     "summary": "T6. Decide the 24-hour expiry mechanism (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3888,7 +3888,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T02:19:36.528+0530",
     "description": "*Create/modify*: {{docs/patterns/idempotency.md}} — {{### Expiry (24 h)}} under Decisions; adjust {{expires_at}} in V004 if you chose a DEFAULT\n\n*Requirements*\n* TTL: 24 h for all mutation endpoints (CLAUDE.md). Say what to do with the doc's per-operation TTL table (keep as future idea or remove — Login has no key anyway).\n* Mechanism: lookup treats {{expires_at <= now()}} as \"no row\"; a periodic job deletes expired rows in small batches. Write the DELETE you'd run.\n* State plainly that deleting these rows does not break the soft-delete rule (bookkeeping, not financial records) and that the business-level UNIQUE key is never expired.\n\n*Hint*\n* An expired row still holds the UNIQUE (user_id, key) slot until it's deleted — decide whether a reused-after-expiry key overwrites the old row ({{ON CONFLICT … DO UPDATE … WHERE expires_at <= now()}}) or waits for cleanup.\n\n*Verify*\n* {{EXPLAIN DELETE FROM idempotency_keys WHERE expires_at < now();}} in psql shows {{idx_idempotency_keys_expires_at}} (with few rows Postgres may still pick a Seq Scan — {{SET enable_seqscan = off;}} first to see the index is usable).",
     "comments": []
   },
@@ -3896,8 +3896,8 @@
     "key": "KAN-210",
     "type": "Subtask",
     "summary": "T7. Commit the idempotency design (~5 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-25",
@@ -3905,7 +3905,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T02:19:49.682+0530",
     "description": "*Create/modify*: git — the doc, {{DECISION.md}} and V004\n\n*Requirements*\n* One commit per sub-task or one for the day, each message starting with the sub-task key, e.g. {{KAN-xxx docs(idempotency): decide key scope, storage and TTL}} and {{KAN-xxx feat(account): add idempotency_keys table}}.\n* Work on a branch {{feature/KAN-25-idempotency-design}}.\n\n*Hint*\n* Run {{git diff --stat}} first: only the three files should change.\n\n*Verify*\n* {{git log --oneline -3}} shows ticket-keyed messages; {{git status}} is clean.",
     "comments": []
   },
@@ -3982,6 +3982,126 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. 🟡 Automated tests for the idempotency_keys migration (Testcontainers PostgreSQL)\n\n*Where*: {{services/account-service/src/main/resources/db/migration/V004__create_idempotency_keys.sql}}\n*Category*: Tests · *Found in*: Day 9 T4 review ({{learning/reviews/day-09-t4-review.md}}, KAN-207)\n\nh3. What's wrong\nThe table's rules (UNIQUE per user, processing/completed consistency, method list) are only proved by hand in psql. Nothing re-proves them when a later migration changes the table. The first version of V004 shows the risk: it had a typo ({{'precessing'}}) and an inverted CHECK that rejected every valid row. Only a run against a real database found that.\n\nh3. Why it matters (explained)\nIf a later migration loosens {{uq_idempotency_keys_user_key}} or breaks the claim INSERT, retries either execute twice (a double charge) or every mutation fails. H2 can't stand in here: it has no {{JSONB}}, no {{TIMESTAMPTZ}} semantics and no {{ON CONFLICT … RETURNING}}.\n\nh3. How to fix\nAdd {{IdempotencyKeysMigrationIT}} (JUnit 5 + Testcontainers {{postgres:15-alpine}}, same tag as compose, Flyway, plain JDBC):\n* {{migrate_whenEmptyDatabase_thenV001ToV004ApplyAndValidate}}\n* {{claim_whenSameUserAndKeyTwice_thenSecondReturnsNoRow}} ({{ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id}})\n* {{claim_whenDifferentUsersSameKey_thenBothSucceed}}\n* {{insert_whenSameUserAndKeyWithoutOnConflict_thenUniqueViolation23505}}\n* {{insert_whenProcessingWithResponseStatus_thenRejected}} / {{insert_whenCompletedWithoutResponseStatus_thenRejected}}\n* {{insert_whenUnknownStatusOrMethod_thenRejected}}\nThe concurrency test (10 parallel claims) is already on KAN-211.\n\nh3. Learn more\n* Testcontainers PostgreSQL module, Flyway in tests\n* {{docs/testing/testing-strategy.md}}",
+    "comments": []
+  },
+  {
+    "key": "KAN-215",
+    "type": "Subtask",
+    "summary": "T0. Check the starting state of Docker, Flyway and Maven (~5 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing — check the starting state\n\n*Requirements*\n* {{docker compose -f infrastructure/docker/compose.yml ps}}: {{postgres}} and {{oracle-ledger}} (or your Oracle service name) are {{healthy}}.\n* Write down what Flyway already knows, using the CLI as on Days 7–8: {{flyway info}} against {{accounts_db}} (V001–V004 {{Success}}) and the Oracle {{LEDGER}} schema (V001–V004 {{Success}}).\n* {{mvn -v}} prints Maven 3.9+ and Java 21.\n\n*Hint*\n* Load the passwords with {{set -a; source infrastructure/docker/.env; set +a}} and pass them as env vars. Don't type them on the command line (shell history).\n\n*Verify*\n* You have both {{info}} tables, and Maven 3.9+ on Java 21.",
+    "comments": []
+  },
+  {
+    "key": "KAN-216",
+    "type": "Subtask",
+    "summary": "T1. Run the Account migrations with the Flyway Maven plugin (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/account-service/pom.xml}}\n\n*Requirements*\n* Minimal Maven project: {{groupId}} {{com.banking}}, {{artifactId}} {{account-service}}, Java 21. No Spring yet: the app comes on a later day and is added to this same pom.\n* {{org.flywaydb:flyway-maven-plugin}} pinned to *13.13.0* (the same version as the CLI you used), with plugin dependencies {{org.flywaydb:flyway-database-postgresql}} (same version) and {{org.postgresql:postgresql}} (pin the current version from Maven Central).\n* Plugin config: {{locations}} = {{filesystem:src/main/resources/db/migration}}, {{cleanDisabled}} = {{true}}. No URL, user or password in the pom.\n* Run {{mvn flyway:info}} then {{mvn flyway:migrate}} against {{accounts_db}} as {{accounts_user}}.\n\n*Hint*\n* The plugin reads {{FLYWAY_URL}}, {{FLYWAY_USER}}, {{FLYWAY_PASSWORD}} from the environment: {{FLYWAY_URL=jdbc:postgresql://127.0.0.1:5433/accounts_db FLYWAY_USER=accounts_user FLYWAY_PASSWORD=$ACCOUNTS_DB_PASSWORD mvn flyway:info}}.\n* Maven and the CLI share {{flyway_schema_history}}, so the migrations Days 7–9 applied show as {{Success}} and {{migrate}} has nothing to do.\n\n*Verify*\n* {{mvn flyway:info}} lists V001–V004 {{Success}}; {{mvn flyway:migrate}} says \"Schema … is up to date. No migration necessary.\"",
+    "comments": []
+  },
+  {
+    "key": "KAN-217",
+    "type": "Subtask",
+    "summary": "T2. Run the Ledger migrations on Oracle with Maven (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/ledger-service/pom.xml}}\n\n*Requirements*\n* Same shape as T1 ({{artifactId}} {{ledger-service}}), with plugin dependencies {{org.flywaydb:flyway-database-oracle}} (13.13.0) and {{com.oracle.database.jdbc:ojdbc11}} (pin the current version from Maven Central).\n* Run {{mvn flyway:info}} and {{mvn flyway:migrate}} against {{FREEPDB1}} as the schema owner {{LEDGER}}, never as {{LEDGER_APP}} or {{SYSTEM}}.\n* No JPA/Hibernate anywhere in this pom (ADR-010).\n\n*Hint*\n* URL: {{jdbc:oracle:thin:@//127.0.0.1:1521/FREEPDB1}} (service name, so {{//}} and {{/}}, not {{:SID}}).\n* On Oracle, Flyway's history table is {{LEDGER.\"flyway_schema_history\"}} (lower-case, quoted). Look it up with exactly that name.\n\n*Verify*\n* {{mvn flyway:info}} lists Ledger V001–V004 {{Success}}; {{mvn flyway:migrate}} → \"up to date\".",
+    "comments": []
+  },
+  {
+    "key": "KAN-218",
+    "type": "Subtask",
+    "summary": "T3. Write the IAM users migration (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/iam-service/src/main/resources/db/migration/V001__create_users.sql}} · {{services/iam-service/pom.xml}}\n\n*Requirements*\n* {{users}} table for {{iam_db}}, based on {{docs/services/iam/overview.md}} but to this project's rules: {{UUID}} id with {{gen_random_uuid()}}, {{email}} unique, {{password_hash}}, names, {{status}} and {{kyc_level}} with {{CHECK}} lists, {{failed_login_attempts}} {{NOT NULL DEFAULT 0}}, every time column {{TIMESTAMPTZ}}, {{version BIGINT NOT NULL DEFAULT 0}}, {{deleted_at}}, {{created_at}}/{{updated_at}} {{NOT NULL DEFAULT now()}}.\n* Constraint and index names in the {{uq_/ck_/idx_users_*}} style of the Account migrations.\n* {{pom.xml}} as in T1 ({{artifactId}} {{iam-service}}). Apply with {{mvn flyway:migrate}} as {{iam_user}}.\n* Only {{users}} today. {{password_history}}, {{refresh_tokens}} etc. come with the IAM days.\n\n*Hint*\n* The doc's version uses {{TIMESTAMP}} (no time zone), has no {{version}}/{{deleted_at}}, and uses {{ON DELETE CASCADE}}, which hard-deletes. Don't copy those.\n* Store {{email}} as entered, but make uniqueness case-insensitive: {{CREATE UNIQUE INDEX … ON users (lower(email))}}. Otherwise {{A@x.com}} and {{a@x.com}} are two users.\n\n*Verify*\n* {{mvn flyway:info}} → V001 {{Success}}; in psql as {{iam_user}}: {{\\d users}} shows the constraints; inserting {{A@x.com}} then {{a@x.com}} fails with {{23505}}.",
+    "comments": []
+  },
+  {
+    "key": "KAN-219",
+    "type": "Subtask",
+    "summary": "T4. Prove empty-database apply, no-op re-run and a failed migration (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing in the repo — throwaway containers only\n\n*Requirements*\n* *Empty PostgreSQL*: {{docker run --rm -d -p 127.0.0.1:5499:5432 -e POSTGRES_PASSWORD=… postgres:15-alpine}} (same tag as compose). Run {{mvn flyway:migrate}} for account-service and iam-service against it (use a separate database per service): every version applies in order.\n* *Empty Oracle*: start the compose image tag ({{gvenzl/oracle-free:23.26.4-slim}}) on another port with {{init-scripts/oracle}} mounted, so {{LEDGER}} and {{LEDGER_APP}} exist; then {{mvn flyway:migrate}} for ledger-service.\n* Run {{mvn flyway:migrate}} a *second* time on each: no-op.\n* *Practise a failed migration* on the throwaway Postgres: put a broken {{V900__broken.sql}} (a valid {{CREATE TABLE}} followed by a typo) in a scratch folder *outside the repo*, add it with {{-Dflyway.locations=filesystem:src/main/resources/db/migration,filesystem:/path/to/scratch}}, run migrate, and check {{flyway:info}} and the database: nothing from V900 is there. Then delete the containers.\n\n*Hint*\n* Oracle Free takes 1–3 minutes to start; wait for {{healthy}} before migrating.\n* Never point this at your dev databases: they aren't empty, and V900 doesn't belong in the repo.\n\n*Verify*\n* First run: \"Successfully applied N migrations\"; second: \"No migration necessary\". After V900: {{info}} doesn't show V900 as {{Success}} and its first table doesn't exist (Postgres rolled the whole file back).",
+    "comments": []
+  },
+  {
+    "key": "KAN-220",
+    "type": "Subtask",
+    "summary": "T5. Write the migration conventions, expand/contract rename and rollback strategy (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-26",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/patterns/database-migrations.md}} (new) · {{DECISION.md}} ADR-009 (one-line pointer)\n\n*Requirements*\n* *Conventions*: file naming ({{V001__description.sql}}, three-digit versions, one change per file), plain SQL only, never edit an applied migration, schema owner runs migrations, Hibernate {{validate}} only.\n* *Expand/contract example*: rename {{accounts.status_reason}} → {{status_note}} with zero downtime, as numbered releases. For each release: the migration file name and SQL, and what the app reads and writes. Include the batched backfill.\n* *Rollback strategy*: forward-only. How to undo (a new migration), what to do when a migration fails on PostgreSQL vs Oracle ({{repair}}), why Flyway {{undo}} isn't used, and that destructive steps (drop column) are the point of no return, so they ship last.\n* Answer the research question about testing on production-sized data in 2–3 lines.\n* ADR-009: replace \"Rollback: Can rollback previous migrations if needed\" with a dated amendment pointing to the new doc (\"forward-only\").\n\n*Hint*\n* The trigger approach (keep both columns in sync with a trigger during the migrate phase) works when the app can't write both. Mention it as the alternative.\n\n*Verify*\n* A teammate could follow the rename steps without asking you anything, and ADR-009 no longer promises rollback.",
+    "comments": []
+  },
+  {
+    "key": "KAN-221",
+    "type": "Task",
+    "summary": "Day 10 (advanced): Database Migrations Strategy",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-10",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Deferred from the basic plan\n\n* Flyway in CI: {{migrate}} + {{validate}} on every PR against Testcontainers PostgreSQL and Oracle\n* Migration integration tests per service\n* Baselining an existing database ({{baselineOnMigrate}}, {{baselineVersion}})\n* {{CREATE INDEX CONCURRENTLY}} and lock guards ({{lock_timeout}}, {{statement_timeout}}) for large tables\n* Batched backfills with progress tracking and resumability\n* Flyway at app startup vs a separate migration Job in Kubernetes (init container, Helm hook)\n* Separate migration user and runtime user for every service (as Ledger already does with LEDGER / LEDGER_APP)\n* Rehearsal on a production-sized, masked dataset with timing and lock monitoring\n* Liquibase hands-on comparison\n* Repeatable migrations ({{R__}}) for grants and views\n* Migrations for API Gateway, Transaction, Payment, Notification and Audit services\n* Per-environment Flyway safety config ({{cleanDisabled}}, {{outOfOrder}}, {{validateMigrationNaming}})",
     "comments": []
   }
 ]

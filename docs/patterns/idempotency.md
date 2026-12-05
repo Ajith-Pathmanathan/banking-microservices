@@ -14,7 +14,7 @@ Idempotency is **the most critical pattern** in any financial system. An operati
 - **Valid key**: 1–255 characters from `[A-Za-z0-9_-]` (fits the `VARCHAR(255)` key columns). Clients should send a UUID v4 generated once per business intent and resent unchanged on every retry.
 - **Opaque**: the server never parses the key. The old `idk_{service}_{operation}_{timestamp}_{random}` format is dropped: a client can write anything into it, so the server could never trust those parts, and a timestamp or user id inside the key only leaks information.
 - **Scope**: a key is unique per `(user_id, key)`. `user_id` comes from the validated JWT, never from a client-set header, so user A can never replay or block user B's request.
-- **Binding**: the first use of a key stores a fingerprint = SHA-256 of `method + path + request body`. A retry with the same key and the same fingerprint gets the stored response; a different fingerprint is rejected (status decided in T5).
+- **Binding**: the first use of a key stores a fingerprint = SHA-256 of `method + path + request body`. A retry with the same key and the same fingerprint gets the stored response; a different fingerprint is rejected with `422` (see *Request lifecycle and conflicts*).
 - **Missing or malformed key** → `400 Bad Request` with an RFC 7807 Problem Details body.
 
 ### Storage
@@ -43,7 +43,7 @@ Idempotency is **the most critical pattern** in any financial system. An operati
       WHERE idempotency_keys.expires_at <= now()
   RETURNING id;
   ```
-  One row back = this request owns the key (new or taken over). Zero rows = a live row exists: replay or reject it (see the request lifecycle, T5).
+  One row back = this request owns the key (new or taken over). Zero rows = a live row exists: replay or reject it (see *Request lifecycle and conflicts*).
 - **Cleanup job**: a periodic job deletes expired rows in small batches, so it never holds long locks or bloats one transaction. It repeats until a batch deletes 0 rows; `SKIP LOCKED` keeps it out of the way of rows a request is taking over. It uses `idx_idempotency_keys_expires_at`.
   ```sql
   DELETE FROM idempotency_keys
@@ -55,6 +55,54 @@ Idempotency is **the most critical pattern** in any financial system. An operati
   ```
   Scheduling, batch size and metrics are deferred to the advanced pass.
 - **Hard delete is allowed here**: these rows are request bookkeeping, not financial records, so deleting them does not break the soft-delete rule. The business-level unique keys (e.g. Ledger `journal_entries.idempotency_key`) are **never** expired or deleted; they remain the permanent duplicate guard after the 24 h window.
+
+### Request lifecycle and conflicts
+
+Every mutation runs in **one database transaction**: claim the key (the INSERT in *Expiry*) → run the business change → store the response (`status = 'completed'`) → commit. Nothing about the request is visible to anyone else until that commit.
+
+What a concurrent retry sees follows from that. While the first request's transaction is open, its `processing` row is uncommitted, so the retry's claim INSERT **waits** on the unique index rather than returning. The wait is bounded with `SET LOCAL lock_timeout = '5s'`. If the first request commits, the retry gets 0 rows and finds the `completed` row; if it rolls back, the retry gets 1 row and runs. If the first request's pod dies, PostgreSQL rolls its transaction back when the connection drops, so a stuck `processing` row cannot be left behind.
+
+| Situation | What the server does | HTTP status |
+|---|---|---|
+| No row (or only an expired one) | Claim the key (`processing`), run the business change, store status + body (`completed`), commit, all in one transaction | the handler's status (`201`, `200`, …) |
+| Row `completed`, same `request_hash` | Don't execute. Replay the stored status and body unchanged, with header `X-Idempotent-Replay: true` | the stored status |
+| Row exists, **different** `request_hash` (same key, other method, path or body) | Reject without executing and without replaying the first response. Problem type `/problems/idempotency-key-reused` | **`422 Unprocessable Content`** |
+| Another request with the same key is still running (claim hits `lock_timeout`, SQLSTATE `55P03`) | Roll back, execute nothing. Problem type `/problems/idempotency-request-in-progress` | **`409 Conflict`** + `Retry-After: 1` |
+| Handler fails with a **business 4xx** (e.g. `422` insufficient funds, `409` account frozen) | Roll back the business change, then store the 4xx status + body as `completed` in a separate short transaction; retries replay it | the handler's 4xx |
+| Request rejected **before** the handler runs (`400` missing/malformed key or invalid body, `401`, `403`, `429`) | No claim is made, nothing is stored; the client may fix the request and retry with the same key | that status |
+| Handler fails with **5xx** (DB down, timeout, bug) | Roll back everything, including the claim. Nothing is stored, so the retry runs again | `500` / `503` |
+| Row `processing` with an old `locked_at` | Cannot happen in the one-transaction design above (see below) | — |
+
+**Why `422` for a reused key, not the roadmap's `409`**: the two statuses must tell the client two different things. `409` + `Retry-After` means "your request is fine, it's still running; wait and retry the same request". `422` means "this key already belongs to a different request; retrying will never work, your client has a bug". If both were `409`, a client following `Retry-After` would loop forever on a reused key. This also matches the IETF `Idempotency-Key` draft (`422` for a payload mismatch, `409` for a request still in progress). Every error body is RFC 7807 Problem Details with its own `type` URI.
+
+**Why 5xx is not stored, unlike the roadmap's `failed` state**: the roadmap pseudo-code stores `failed` on any error. A 5xx is usually transient (a DB failover, a timeout). Storing it would replay that error for 24 h, and the customer could never complete the payment with that key. A 4xx is deterministic: the same request gets the same answer, so it's safe and useful to replay.
+
+**Stale `processing` rows (`locked_at`)**: in the one-transaction design no other request ever sees `processing`, and a dead pod's row is rolled back with its transaction, so there is nothing to take over; `locked_at` is kept for diagnostics. A request that must call another service (Transaction/Payment sagas) can't hold one DB transaction across that call. There the claim is committed first and completed later, so a `processing` row *is* visible. Rule for that case: keep returning `409` until `locked_at` is **60 s** old (longer than any request timeout), then let a retry take it over. That's safe only because the same key is forwarded downstream (Ledger `journal_entries.idempotency_key`), so re-running cannot post twice. Building this is deferred to the advanced pass (KAN-211).
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Service
+    participant K as idempotency_keys
+    participant B as Business tables
+    Note over C,B: First request (key K1, amount 100)
+    C->>S: POST /api/v1/transfers, X-Idempotency-Key: K1
+    S->>K: BEGIN; INSERT … ON CONFLICT DO UPDATE … RETURNING id
+    K-->>S: 1 row (key claimed, processing)
+    S->>B: insert transfer, update balances
+    S->>K: UPDATE status = completed, response 201 + body
+    S->>K: COMMIT
+    S-->>C: 201 Created (response lost on the network)
+    Note over C,B: Retry (same key K1, same body)
+    C->>S: POST /api/v1/transfers, X-Idempotency-Key: K1
+    S->>K: INSERT … ON CONFLICT … RETURNING id
+    K-->>S: 0 rows
+    S->>K: SELECT status, request_hash, response
+    K-->>S: completed, same hash
+    S-->>C: 201 Created (stored body), X-Idempotent-Replay: true
+```
+
+Example: the same key sent with amount 100, then 150. The second request's hash differs from the stored one, so the server returns `422` and does not run the transfer. The first transfer of 100 stands.
 
 ---
 
@@ -136,7 +184,7 @@ String idempotencyKey = UUID.randomUUID().toString();
 
 ### Server-Side Filter (Spring Boot)
 
-> **Outdated, kept for reference until T5 rewrites it.** This filter keys Redis on method + path + key only (no user, no body fingerprint) and stores the response in Redis after the commit. See *Decisions (Day 9)* above.
+> **Outdated, kept for reference; building the filter is deferred to the advanced pass (KAN-211).** This filter keys Redis on method + path + key only (no user, no body fingerprint) and stores the response in Redis after the commit. See *Decisions (Day 9)* above.
 
 ```java
 // filter/IdempotencyFilter.java
