@@ -304,7 +304,7 @@ The Oracle-backed Ledger Service additionally needs the `org.flywaydb:flyway-dat
 1. **Version control**: Migrations are tracked in Git
 2. **Reproducibility**: Fresh environment can replay all migrations
 3. **Zero-downtime**: Expand-Migrate-Contract pattern for schema changes
-4. **Rollback**: Can rollback previous migrations if needed
+4. **Rollback (amended 2026-12-08, Day 10)**: forward-only. Applied migrations are never rolled back; a change is undone with a new migration, and breaking changes use expand/contract. See [`docs/patterns/database-migrations.md`](docs/patterns/database-migrations.md).
 
 ---
 
