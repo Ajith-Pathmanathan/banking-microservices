@@ -420,8 +420,8 @@
     "key": "KAN-25",
     "type": "Story",
     "summary": "Day 9: Idempotency Pattern - Theory & Design",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-09",
@@ -434,7 +434,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-06T02:33:52.793+0530",
     "description": "*Goal*: Decide, on paper and in one migration, how every mutation endpoint stops a retried request from moving money twice: key format and scope, where keys are stored, how long, and what happens on a clash.\n*Why a bank cares*: Timeouts, mobile retries, load-balancer retries and double-clicks are guaranteed. Without idempotency a \"Pay $100\" that timed out and was retried becomes $200 out of the customer's account, a complaint, a refund and possibly a regulator report.\n*Prerequisites*: ✅ {{docs/patterns/idempotency.md}} and ADR-004 exist (but contradict each other in places — T1 finds where) · ✅ {{journal_entries.idempotency_key}} UNIQUE in the Ledger (Day 8, V002) · ✅ Postgres + {{accounts_db}} + Flyway (Day 7) · ❌ no Redis container in {{infrastructure/docker/compose.yml}} — not needed today (design day), deferred to the day idempotency is coded\n*Time*: ~2h (7 sub-tasks, 110 min)\n*Advanced version*: run {{/day-task 9 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Idempotent operation*: doing it twice has the same effect on the server as doing it once. GET, PUT and DELETE are idempotent by HTTP definition; POST (create a transfer) is not — the idempotency key is how you make it safe to retry.\n* *Idempotency key*: a unique, random value the *client* generates once per business intent (one \"Pay $100\" click) and resends unchanged on every retry. A new click = a new key. The server treats the key as opaque: it never parses meaning out of it.\n* *Key scope*: a key is unique per *caller*, not globally. Store it as (user_id, key) so user A can never replay or block user B's request, and bind it to the method + path it was first used with.\n* *Request fingerprint*: a SHA-256 hash of the request body (plus method + path), stored with the key. Same key + same hash = a genuine retry → replay. Same key + different hash = a client bug or misuse → reject, never execute.\n* *Two layers*: (1) the *HTTP layer* stores the key, status and response for 24 h so a retry gets the identical response; (2) the *business layer* — a UNIQUE column on the record itself (e.g. {{journal_entries.idempotency_key}}) — is permanent and is the last line of defence if layer 1 fails or expires.\n* *Same transaction*: the idempotency record and the business change must commit or roll back together. If the business write commits and the process dies before the key is saved elsewhere (e.g. Redis after commit), the retry runs again → double charge.\n* *States*: {{processing}} (claimed, still running) → {{completed}} (response stored). A request that fails with 5xx is *not* stored as completed, so the client may retry it.\n* *Claiming a key atomically*: {{INSERT ... ON CONFLICT DO NOTHING RETURNING id}} in PostgreSQL — exactly one concurrent request gets a row back and runs; the others see the existing row. The UNIQUE constraint does the locking, not application code.\n* *Expiry*: an {{expires_at}} column (created_at + 24 h). Expired rows are treated as absent and removed by a periodic cleanup job. These rows are request bookkeeping, not financial records, so deleting them is fine; the business-level key stays forever.\n\n*Research questions*\n* _What RFC defines idempotency for HTTP?_ RFC 9110 §9.2.2 defines idempotent methods. The {{Idempotency-Key}} header itself is an IETF httpapi Internet-Draft (Standards Track, not yet an RFC); this project uses the {{X-Idempotency-Key}} name from CLAUDE.md/ADR-004.\n* _How long should keys be stored?_ Longer than the client's longest retry window. 24 h (Stripe also uses 24 h) covers mobile retries and next-morning resubmits; the permanent business UNIQUE key covers anything later.\n* _Same key with DIFFERENT parameters?_ Reject it without executing anything and without replaying the first response. The roadmap says {{409}}; the IETF draft uses {{422}} for payload mismatch and {{409}} for \"still processing\". Pick one, write down why, use RFC 7807 bodies.\n* _Idempotency with eventual consistency?_ Each hop owns its own check: the API stores the HTTP key; the key is passed on (gRPC metadata / Kafka event field) so Ledger's UNIQUE {{idempotency_key}} and consumers' processed-event tables reject duplicates downstream.\n\n*Resources*\n* [RFC 9110 §9.2.2 Idempotent Methods|https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2]\n* [IETF draft: The Idempotency-Key HTTP Header Field|https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/]\n* [Stripe API: Idempotent requests|https://docs.stripe.com/api/idempotent_requests]\n* [PostgreSQL INSERT … ON CONFLICT|https://www.postgresql.org/docs/15/sql-insert.html#SQL-ON-CONFLICT]\n\nh2. Part 3 — DONE WHEN\n\n* {{docs/patterns/idempotency.md}} states your key scope, TTL and storage choice (T2, T3, T6)\n* The schema has a UNIQUE constraint on the idempotency key: {{uq_idempotency_keys_user_key}} in {{accounts_db}} (T4) plus Ledger's existing {{uq_journal_entries_idempotency_key}}\n* You have written down what happens on same key + different body (409, or 422 with the reason) (T5)\n* The 24-hour expiry mechanism is decided and documented (T6)\n* _Trimmed_: the Redis layer and the Spring filter are designed in words only; building them is deferred.\n\nh2. Part 4 — Pitfalls\n\n* *Saving the key after the commit, in another store.* Crash between commit and Redis write → the retry executes again. The doc's current \"Do: Redis outside the DB transaction\" advice has exactly this gap — fix it in T3.\n* *Fingerprint without the body.* Hashing only method + path + key means a retry with a changed amount replays the old response silently (or worse, executes). Hash the body.\n* *Global key uniqueness.* {{UNIQUE (idempotency_key)}} alone lets one user's key collide with or probe another user's. Use {{UNIQUE (user_id, idempotency_key)}}.\n* *Storing 5xx responses.* Then a transient DB hiccup is replayed forever for 24 h and the customer can never complete the payment.\n* *A {{processing}} row that never finishes.* If the pod dies mid-request the key is stuck; decide now how long before a stale {{processing}} row may be taken over ({{locked_at}} older than N seconds).\n\nh2. Deferred to the advanced pass (after the project)\n\nRedis fast-path cache and its failure mode (Redis down → fall back to DB, never skip the check) · the Spring {{OncePerRequestFilter}}/interceptor and response capture · idempotency in Ledger (Oracle) and the gRPC/Kafka propagation of the key · consumer-side processed-event table (inbox) · concurrency test with 10 parallel requests (Testcontainers) · stale-lock takeover implementation · cleanup job scheduling, batching and metrics ({{idempotency_key_hits}}, conflicts) · key length/charset validation and rate limits against key flooding · PII in stored response bodies (encryption/redaction, GDPR retention) · per-operation TTLs",
     "comments": []
   },
@@ -442,8 +442,8 @@
     "key": "KAN-26",
     "type": "Story",
     "summary": "Day 10: Database Migrations Strategy",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-10",
@@ -3988,8 +3988,8 @@
     "key": "KAN-215",
     "type": "Subtask",
     "summary": "T0. Check the starting state of Docker, Flyway and Maven (~5 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -3997,7 +3997,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-07T23:02:54.816+0530",
     "description": "*Create/modify*: nothing — check the starting state\n\n*Requirements*\n* {{docker compose -f infrastructure/docker/compose.yml ps}}: {{postgres}} and {{oracle-ledger}} (or your Oracle service name) are {{healthy}}.\n* Write down what Flyway already knows, using the CLI as on Days 7–8: {{flyway info}} against {{accounts_db}} (V001–V004 {{Success}}) and the Oracle {{LEDGER}} schema (V001–V004 {{Success}}).\n* {{mvn -v}} prints Maven 3.9+ and Java 21.\n\n*Hint*\n* Load the passwords with {{set -a; source infrastructure/docker/.env; set +a}} and pass them as env vars. Don't type them on the command line (shell history).\n\n*Verify*\n* You have both {{info}} tables, and Maven 3.9+ on Java 21.",
     "comments": []
   },
@@ -4005,8 +4005,8 @@
     "key": "KAN-216",
     "type": "Subtask",
     "summary": "T1. Run the Account migrations with the Flyway Maven plugin (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4014,7 +4014,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-07T23:23:36.247+0530",
     "description": "*Create/modify*: {{services/account-service/pom.xml}}\n\n*Requirements*\n* Minimal Maven project: {{groupId}} {{com.banking}}, {{artifactId}} {{account-service}}, Java 21. No Spring yet: the app comes on a later day and is added to this same pom.\n* {{org.flywaydb:flyway-maven-plugin}} pinned to *13.13.0* (the same version as the CLI you used), with plugin dependencies {{org.flywaydb:flyway-database-postgresql}} (same version) and {{org.postgresql:postgresql}} (pin the current version from Maven Central).\n* Plugin config: {{locations}} = {{filesystem:src/main/resources/db/migration}}, {{cleanDisabled}} = {{true}}. No URL, user or password in the pom.\n* Run {{mvn flyway:info}} then {{mvn flyway:migrate}} against {{accounts_db}} as {{accounts_user}}.\n\n*Hint*\n* The plugin reads {{FLYWAY_URL}}, {{FLYWAY_USER}}, {{FLYWAY_PASSWORD}} from the environment: {{FLYWAY_URL=jdbc:postgresql://127.0.0.1:5433/accounts_db FLYWAY_USER=accounts_user FLYWAY_PASSWORD=$ACCOUNTS_DB_PASSWORD mvn flyway:info}}.\n* Maven and the CLI share {{flyway_schema_history}}, so the migrations Days 7–9 applied show as {{Success}} and {{migrate}} has nothing to do.\n\n*Verify*\n* {{mvn flyway:info}} lists V001–V004 {{Success}}; {{mvn flyway:migrate}} says \"Schema … is up to date. No migration necessary.\"",
     "comments": []
   },
@@ -4022,8 +4022,8 @@
     "key": "KAN-217",
     "type": "Subtask",
     "summary": "T2. Run the Ledger migrations on Oracle with Maven (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4031,7 +4031,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-07T23:32:19.329+0530",
     "description": "*Create/modify*: {{services/ledger-service/pom.xml}}\n\n*Requirements*\n* Same shape as T1 ({{artifactId}} {{ledger-service}}), with plugin dependencies {{org.flywaydb:flyway-database-oracle}} (13.13.0) and {{com.oracle.database.jdbc:ojdbc11}} (pin the current version from Maven Central).\n* Run {{mvn flyway:info}} and {{mvn flyway:migrate}} against {{FREEPDB1}} as the schema owner {{LEDGER}}, never as {{LEDGER_APP}} or {{SYSTEM}}.\n* No JPA/Hibernate anywhere in this pom (ADR-010).\n\n*Hint*\n* URL: {{jdbc:oracle:thin:@//127.0.0.1:1521/FREEPDB1}} (service name, so {{//}} and {{/}}, not {{:SID}}).\n* On Oracle, Flyway's history table is {{LEDGER.\"flyway_schema_history\"}} (lower-case, quoted). Look it up with exactly that name.\n\n*Verify*\n* {{mvn flyway:info}} lists Ledger V001–V004 {{Success}}; {{mvn flyway:migrate}} → \"up to date\".",
     "comments": []
   },
@@ -4039,8 +4039,8 @@
     "key": "KAN-218",
     "type": "Subtask",
     "summary": "T3. Write the IAM users migration (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4102,6 +4102,63 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. Deferred from the basic plan\n\n* Flyway in CI: {{migrate}} + {{validate}} on every PR against Testcontainers PostgreSQL and Oracle\n* Migration integration tests per service\n* Baselining an existing database ({{baselineOnMigrate}}, {{baselineVersion}})\n* {{CREATE INDEX CONCURRENTLY}} and lock guards ({{lock_timeout}}, {{statement_timeout}}) for large tables\n* Batched backfills with progress tracking and resumability\n* Flyway at app startup vs a separate migration Job in Kubernetes (init container, Helm hook)\n* Separate migration user and runtime user for every service (as Ledger already does with LEDGER / LEDGER_APP)\n* Rehearsal on a production-sized, masked dataset with timing and lock monitoring\n* Liquibase hands-on comparison\n* Repeatable migrations ({{R__}}) for grants and views\n* Migrations for API Gateway, Transaction, Payment, Notification and Audit services\n* Per-environment Flyway safety config ({{cleanDisabled}}, {{outOfOrder}}, {{validateMigrationNaming}})",
+    "comments": []
+  },
+  {
+    "key": "KAN-222",
+    "type": "Task",
+    "summary": "Day 10 (advanced): Non-blank and format CHECKs on IAM users",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-10",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: Day 10 / T3 review (KAN-218), file learning/reviews/day-10-t3-review.md, finding F3. Advanced, not blocking Day 10.\n\n*Where*: services/iam-service/src/main/resources/db/migration/V001__create_users.sql:3-10\n\n*What's wrong*\nNOT NULL only rejects NULL. An empty string is not NULL, so a probe inserting {{email = ''}}, {{password_hash = ''}}, {{first_name = ''}}, {{last_name = ''}}, {{phone_number = ''}} was *accepted*. So was {{date_of_birth = '2999-01-01'}}.\n\n*Why it matters*\nThe app's Bean Validation is the first line of defence, but the database is the last one: a bug, a migration backfill or a manual support fix can write a user with no email or an empty password hash. An empty hash is a user that may never be able to log in (or, with a buggy comparator, one that logs in with any password). A future date of birth breaks KYC age checks (a bank must refuse customers under the legal age).\n\n*How to fix* (new migration, never by editing V001 once applied)\n{code:sql}\nALTER TABLE users\n  ADD CONSTRAINT ck_users_email_not_blank       CHECK (btrim(email) <> ''),\n  ADD CONSTRAINT ck_users_password_hash_format  CHECK (password_hash ~ '^\\$2[aby]\\$12\\$.{53}$'),\n  ADD CONSTRAINT ck_users_names_not_blank       CHECK (btrim(first_name) <> '' AND btrim(last_name) <> ''),\n  ADD CONSTRAINT ck_users_phone_e164            CHECK (phone_number ~ '^\\+[1-9][0-9]{6,14}$'),\n  ADD CONSTRAINT ck_users_dob_past              CHECK (date_of_birth > DATE '1900-01-01');\n{code}\nKeep \"date of birth in the past\" and the minimum-age rule in the app (CHECK can't use {{now()}} reliably: CHECK must be immutable). Decide whether the bcrypt-format CHECK is wanted (it ties the DB to one hash algorithm; Argon2id migration would need a new migration).\n\n*Learn more*: PostgreSQL CHECK constraints (immutability rule), E.164 phone format, OWASP Password Storage Cheat Sheet.",
+    "comments": []
+  },
+  {
+    "key": "KAN-223",
+    "type": "Task",
+    "summary": "Day 10 (advanced): IAM users migration tests with Testcontainers PostgreSQL",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-10",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: Day 10 / T3 review (KAN-218), file learning/reviews/day-10-t3-review.md, \"Missing tests\". Advanced, not blocking Day 10. Same pattern as KAN-214 (Account) and KAN-212 (Ledger).\n\n*What's missing*\nNo automated test proves the IAM users migration applies and that its constraints hold. Today it was proven by hand in a throwaway container.\n\n||Test class||Test case||Scenario||Why||\n|IamMigrationIT|migrate_whenEmptyDatabase_thenV001Success|Flyway migrate on Testcontainers postgres:15-alpine|DONE WHEN: applies on an empty DB|\n|IamMigrationIT|migrate_whenRunTwice_thenNoOp|second migrate|DONE WHEN: no-op|\n|UsersConstraintsIT|insert_whenEmailDiffersOnlyByCase_then23505|A@x.com then a@x.com|case-insensitive uniqueness|\n|UsersConstraintsIT|insert_whenStatusUnknown_thenCheckViolation|status 'ACTIVE' (upper case)|ck_users_status|\n|UsersConstraintsIT|insert_whenKycLevelUnknown_thenCheckViolation|kyc_level 'gold'|ck_users_kyc_level|\n|UsersConstraintsIT|insert_whenFailedAttemptsNegative_thenCheckViolation|-1|ck_users_failed_login_attempts|\n|UsersConstraintsIT|insert_whenDefaultsOmitted_thenDefaultsApplied|only required columns|status, kyc_level, version 0, timestamps|\n|UsersConstraintsIT|insert_whenEmailOfSoftDeletedUser_then23505|re-register a soft-deleted email|documents the chosen re-registration rule|\n\n*How*: Testcontainers PostgreSQL module + Flyway API ({{Flyway.configure().dataSource(...).locations(\"filesystem:src/main/resources/db/migration\").load().migrate()}}), JUnit 5, AssertJ; assert on {{SQLException.getSQLState()}} ({{23505}}, {{23514}}).\n\n*Learn more*: Testcontainers PostgreSQL module, PostgreSQL error codes appendix.",
+    "comments": []
+  },
+  {
+    "key": "KAN-224",
+    "type": "Task",
+    "summary": "Day 10 (advanced): PII classification and protection for IAM users",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-10",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Source*: Day 10 / T3 review (KAN-218), file learning/reviews/day-10-t3-review.md, finding F4 (Architecture, system). Advanced: before IAM goes live.\n\n*Where*: services/iam-service/src/main/resources/db/migration/V001__create_users.sql:5-16 · docs/security/security-overview.md (field encryption section lists only users.ssn_encrypted and accounts.account_number_encrypted)\n\n*What's wrong*\n{{users}} now holds the most sensitive personal data in the system: date of birth, phone number, full name, email and the last login IP. All of it is plaintext. The security doc plans column encryption only for an SSN column that doesn't exist and for account numbers. There is no data classification, no retention rule, and no masking rule for logs.\n\n*Why it matters*\nName + date of birth + phone is exactly the set used for identity theft and for passing a bank's phone-support security questions. A leaked DB backup or an over-privileged read replica exposes every customer. GDPR (Art. 5 and 32) requires data minimisation, protection appropriate to risk, and deletion when the purpose ends; soft delete alone keeps the PII forever. Real banks classify each column (public / internal / confidential / restricted), encrypt \"restricted\" columns at application level (envelope encryption, keys in Vault/KMS), keep a blind index (HMAC) where they must search, and run a retention job that anonymises closed customers after the legal retention period (often 5-10 years after the relationship ends, for AML).\n\n*Recommended design* (needs an ADR)\n* ADR: \"PII classification and protection in IAM\". Context: users table PII; Decision: classify columns; encrypt DOB/phone at app level with AES-256-GCM (FieldEncryptor, key from Vault, key id stored per row for rotation); HMAC blind index for phone lookups; email stays plaintext (login key) but is masked in logs; last_login_ip moves to the audit service with its own retention; anonymisation job for users closed longer than the retention period. Consequences: no SQL search on encrypted columns, key rotation procedure needed, slightly bigger rows.\n* Alternatives: pgcrypto in the DB (key reaches the DB server: weaker), disk/TDE only (doesn't protect backups read by an insider or SQL access).\n* Update docs/security/security-overview.md and docs/services/iam/overview.md accordingly.\n\n*Learn more*: GDPR Art. 5, 17, 32; OWASP Cryptographic Storage Cheat Sheet; envelope encryption (AWS KMS / Vault Transit docs); blind indexing.",
     "comments": []
   }
 ]
