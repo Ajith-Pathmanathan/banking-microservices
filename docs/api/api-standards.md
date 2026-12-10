@@ -80,7 +80,7 @@ https://api.yourbank.com/v1/{resource}
   }
   ```
 
-- A collection is one object with an `items` array, so pagination data has somewhere to go (the shape of the page fields is defined in "Pagination").
+- A collection is one object with an `items` array, so pagination data has somewhere to go (the page fields are defined in [Pagination](#pagination)).
 - Errors are RFC 7807 Problem Details with `Content-Type: application/problem+json` (defined in "Errors (RFC 7807)").
 - No `data`/`meta` wrapper, no JSON:API `type`/`attributes`. The request ID travels in the `X-Request-ID` header, not in the body.
 - **Why**: Problem Details errors already have their own top-level shape, so a success envelope would give us two different rules. "The body is the thing; metadata is in headers" is one rule.
@@ -260,6 +260,7 @@ Every `type` used in `v1`. A service may not return a `type` that is not in this
 | `type` | Status | `title` | When |
 |---|---|---|---|
 | `/problems/validation-error` | `400` | Request validation failed | Bad JSON, missing required field, wrong type, bad amount format or decimals, unknown enum value. Carries `errors[]` |
+| `/problems/invalid-cursor` | `400` | Invalid pagination cursor | `cursor` can't be decoded or parsed into a timestamp and an ID (see [Pagination](#pagination)) |
 | `/problems/idempotency-key-missing` | `400` | Idempotency key missing or malformed | Mutation without `X-Idempotency-Key`, or the value is not a UUID |
 | `/problems/authentication-required` | `401` | Authentication required | Token missing, expired, badly signed or revoked. Sends `WWW-Authenticate: Bearer` |
 | `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong) |
@@ -435,3 +436,169 @@ Retry-After: 10
 ```
 
 "Ledger" is not named: which internal service failed is an internal detail.
+
+---
+
+## Pagination
+
+Every list endpoint uses **cursor** pagination. There is no `page`/`offset` parameter anywhere in `v1`.
+
+### Request
+
+| Query parameter | Rule |
+|---|---|
+| `limit` | Page size. Default **20**, maximum **100**. `0`, negative, non-numeric or above 100 → `400` `/problems/validation-error` (never silently clamped). |
+| `cursor` | Omitted for the first page. For the next page, the `next_cursor` from the previous response, sent back **unchanged**. |
+| filters (`status`, `type`, …) | The next-page request must repeat the same filters as the first page. A cursor is a position, not a saved search. |
+
+### Response
+
+```json
+{
+  "items": [ … ],
+  "next_cursor": "MjAyNi0x…",
+  "has_more": true
+}
+```
+
+| Field | Rule |
+|---|---|
+| `items` | The page, in the endpoint's fixed sort order. May be `[]` (empty collection → `200`, never `404`). |
+| `next_cursor` | Opaque string to fetch the next page. **`null` on the last page.** |
+| `has_more` | `true` if another page exists. Always `has_more == (next_cursor != null)`; it's there so clients don't have to test for null. |
+
+The collection is still the bare object described in [Response body](#response-body-no-envelope): no `data` or `pagination` wrapper. (Older service docs use `data.transactions` + `pagination`; this replaces them.)
+
+### Sort order: fixed and unique
+
+- Every list endpoint has **one** fixed order, documented on the endpoint. Default for history-style lists: **`created_at DESC, id DESC`** (newest first).
+- The order must be **unique**, so the last column is always `id`. Two transactions can share a `created_at` (same microsecond, or a batch insert); without `id` the server couldn't say which of them is "after" the cursor, and a page boundary between them would skip or repeat a row.
+- Clients can't choose another sort in `v1`. A `?sort=` parameter would mean a different cursor and index per sort; add it later per endpoint if needed (non-breaking).
+
+### The cursor
+
+- **Opaque to clients.** Clients never build, parse, edit or store-and-compare it. Today it's base64url (no padding) of `created_at|id` of the last row on the page, for example:
+
+  ```
+  2026-12-08T09:15:42.318204Z|3f6c1a2e-8d4b-4c9a-b1e7-5a2d9c0f6e18
+  → MjAyNi0xMi0wOFQwOToxNTo0Mi4zMTgyMDRafDNmNmMxYTJlLThkNGItNGM5YS1iMWU3LTVhMmQ5YzBmNmUxOA
+  ```
+
+  Because it's opaque, its content can change later (add a version byte, sign it) without a `/v2`.
+- **Full database precision.** The cursor carries `created_at` with microseconds, as PostgreSQL stores it, even though the JSON field shows whole seconds. Rounding it would make the seek condition skip or repeat rows that share the same second.
+- **Not a security boundary.** The user ID still comes from the JWT and `account_id` from the path, so editing a cursor can only move the position inside the caller's own data. Ownership is checked on every page exactly as on the first.
+
+### The SQL behind it (seek, not OFFSET)
+
+```sql
+SELECT id, type, direction, status, amount, currency, description, created_at
+FROM   transactions
+WHERE  account_id = :account_id
+  AND  (created_at, id) < (:cursor_created_at, :cursor_id)   -- left out on the first page
+ORDER  BY created_at DESC, id DESC
+LIMIT  :limit + 1;
+```
+
+- `LIMIT :limit + 1`: fetch one row more than asked. If it comes back, `has_more = true`; drop it and build `next_cursor` from the last row actually returned.
+- Backed by an index matching the sort: `(account_id, created_at DESC, id DESC)`. Every page is then an index seek of `limit + 1` rows, whatever the page number.
+
+### Example: transaction history of one account
+
+**First page**
+
+```
+GET /v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7/transactions?limit=2
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs…
+```
+
+```
+200 OK
+Content-Type: application/json
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "a4d8e2b1-6f3c-4e97-8a05-1c9b7d3e6f20",
+      "type": "internal_transfer",
+      "direction": "outgoing",
+      "status": "completed",
+      "amount": "100.00",
+      "currency": "USD",
+      "description": "Dinner",
+      "created_at": "2026-12-09T19:41:07Z"
+    },
+    {
+      "id": "3f6c1a2e-8d4b-4c9a-b1e7-5a2d9c0f6e18",
+      "type": "deposit",
+      "direction": "incoming",
+      "status": "completed",
+      "amount": "2500.00",
+      "currency": "USD",
+      "description": "Salary December",
+      "created_at": "2026-12-08T09:15:42Z"
+    }
+  ],
+  "next_cursor": "MjAyNi0xMi0wOFQwOToxNTo0Mi4zMTgyMDRafDNmNmMxYTJlLThkNGItNGM5YS1iMWU3LTVhMmQ5YzBmNmUxOA",
+  "has_more": true
+}
+```
+
+`next_cursor` points at the **last** item on the page (`3f6c1a2e…`, 2026-12-08 09:15:42.318204).
+
+**Next page**: same path, same `limit` and filters, plus `cursor` copied unchanged from `next_cursor`:
+
+```
+GET /v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7/transactions?limit=2&cursor=MjAyNi0xMi0wOFQwOToxNTo0Mi4zMTgyMDRafDNmNmMxYTJlLThkNGItNGM5YS1iMWU3LTVhMmQ5YzBmNmUxOA
+Authorization: Bearer eyJhbGciOiJSUzI1NiIs…
+```
+
+```
+200 OK
+Content-Type: application/json
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "c81e4f07-2b9d-4a63-9e15-7d0a3b6c2f94",
+      "type": "card_payment",
+      "direction": "outgoing",
+      "status": "completed",
+      "amount": "42.90",
+      "currency": "USD",
+      "description": "Groceries",
+      "created_at": "2026-12-07T18:03:11Z"
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+}
+```
+
+Only one row came back (fewer than `limit + 1`), so this is the last page: `next_cursor` is `null`. If a new transaction had arrived between the two calls, it would sort **before** the cursor and not appear on page 2. Nothing shifts, nothing repeats; the client sees it on its next refresh of page 1.
+
+### Invalid or tampered cursor
+
+A cursor that isn't valid base64url, doesn't split into a timestamp and a UUID, or has a value that can't be parsed → `400`, and nothing is read:
+
+```json
+{
+  "type": "/problems/invalid-cursor",
+  "title": "Invalid pagination cursor",
+  "status": 400,
+  "detail": "The cursor is not valid. Request the first page again without a cursor.",
+  "instance": "/v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7/transactions",
+  "trace_id": "6d1e9a3c5b7f40829e1d3a5c7b9f0e2d"
+}
+```
+
+The `detail` never says which part failed to decode: that's internal format, and the client is not meant to know it.
+
+### Why not offset
+
+- `OFFSET 10000` still makes the database read and throw away 10,000 rows, so deep pages get slower and slower on a transaction table that only grows. A seek costs the same on page 1 and page 1,000.
+- Offset pages shift when rows are inserted: a new transaction arriving while the customer pages back through history pushes every row down by one, so a row is **shown twice** (or skipped when one is removed from the filter). On a bank statement that looks like a duplicate payment. A cursor is anchored to a row, so pages stay stable.
+- The trade-off: no "jump to page 7" and no cheap total count. History screens scroll; they don't need either.
