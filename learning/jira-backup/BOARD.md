@@ -5,12 +5,12 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 
 | | Tickets |
 |---|---|
-| Done | 49 |
-| In progress | 2 |
-| To do | 162 |
-| **Total** | 213 |
+| Done | 53 |
+| In progress | 0 |
+| To do | 168 |
+| **Total** | 221 |
 
-**Roadmap days done**: 15 / 128
+**Roadmap days done**: 16 / 128
 
 ## Roadmap days
 
@@ -33,7 +33,7 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 | KAN-23 | Day 7: Data Modeling - Account Service Schema | Done | Sprint 1 | v0.1 Foundation |
 | KAN-24 | Day 8: Data Modeling - Ledger Schema (Double-Entry) | Done | Sprint 1 | v0.1 Foundation |
 | KAN-25 | Day 9: Idempotency Pattern - Theory & Design | Done | Sprint 2 | v0.1 Foundation |
-| KAN-26 | Day 10: Database Migrations Strategy | In Progress | Sprint 2 | v0.1 Foundation |
+| KAN-26 | Day 10: Database Migrations Strategy | Done | Sprint 2 | v0.1 Foundation |
 | KAN-27 | Day 11: API Design - RESTful Standards | To Do | Sprint 2 | v0.1 Foundation |
 | KAN-28 | Day 12: Authentication Design - JWT Strategy | To Do | Sprint 2 | v0.1 Foundation |
 | KAN-29 | Day 13: Authorization Design - RBAC vs ABAC | To Do |  | v0.1 Foundation |

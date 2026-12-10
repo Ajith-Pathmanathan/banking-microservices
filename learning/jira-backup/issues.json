@@ -442,8 +442,8 @@
     "key": "KAN-26",
     "type": "Story",
     "summary": "Day 10: Database Migrations Strategy",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-10",
@@ -456,7 +456,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-08T01:08:04.506+0530",
     "description": "*Goal*: Run every service's schema through Flyway from Maven, on PostgreSQL and on Oracle, and know how to change a schema in production without downtime.\n*Why a bank cares*: A bank can't take the app offline to rename a column, and a migration that fails halfway on a ledger with millions of rows can stop payments. A reproducible, forward-only migration process is what lets you ship schema changes on a Tuesday afternoon.\n*Prerequisites*: ✅ Flyway plain SQL decided (ADR-009) · ✅ Account V001–V004 ({{accounts_db}}) and Ledger V001–V004 (Oracle {{LEDGER}}) applied with the Flyway CLI on Days 7–9 · ✅ {{iam_db}} + {{iam_user}} created by {{infrastructure/docker/init-scripts/postgres/01-create-databases.sh}} · ❌ no service {{pom.xml}} yet (T1–T3 add a minimal one, Flyway plugin only) · ❌ no IAM migration yet (T3)\n*Time*: ~2h (6 sub-tasks, 115 min)\n*Advanced version*: run {{/day-task 10 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Migration*: a versioned SQL file that moves the schema from one version to the next. Flyway records each applied file (version, checksum, success) in {{flyway_schema_history}} in the same database.\n* *Checksum*: Flyway stores a CRC of every applied file. Editing an applied file makes {{validate}}/{{migrate}} fail. Rule: *never edit an applied migration; write a new one.*\n* *Naming*: {{V<version>__<description>.sql}} (capital V, two underscores). Versions sort numerically; this project pads to three digits ({{V001}}). {{R__name.sql}} = repeatable migration, re-run whenever its checksum changes (views, grants), applied after all versioned ones.\n* *Forward-only*: production never runs \"down\" scripts. You undo a change with a *new* migration (a forward fix). Flyway's {{undo}} command is a paid (Teams/Enterprise) feature, and can't un-drop data anyway.\n* *Transactional DDL*: PostgreSQL runs a whole migration in one transaction, so a failure rolls it all back and the history row is not written. Oracle *commits every DDL statement*: a migration failing at statement 3 leaves statements 1–2 applied and a *failed* row in the history. You then fix by hand and run {{flyway repair}}.\n* *Expand / migrate / contract*: change a schema in three releases so old and new app versions both work during a rolling deploy. Expand: add the new thing (nullable column, new table), app writes both. Migrate: backfill old rows in batches. Contract: once no running version reads the old thing, drop it.\n* *Backward-compatible change*: old code still works after it (add nullable column, add table, add index {{CONCURRENTLY}}). *Breaking*: rename/drop column, add {{NOT NULL}} without default, change a type. Breaking changes must be split with expand/contract.\n* *Flyway Maven plugin*: {{mvn flyway:migrate}} / {{info}} / {{validate}} run migrations from a build, without starting the app. Flyway 10+ ships each database as a separate module: {{flyway-database-postgresql}}, {{flyway-database-oracle}}.\n\n*Research questions*\n* _What is expand-migrate-contract?_ Splitting a breaking schema change into additive steps across several deploys, so every running app version always finds the columns it needs. The destructive step runs last, after the old code is gone.\n* _How do you rename a column without downtime?_ Add the new column → app writes both, reads old → backfill in batches → app reads new → stop writing old → drop old. Never {{ALTER TABLE … RENAME COLUMN}} under a running app. T5 writes this out.\n* _What if a migration fails halfway?_ PostgreSQL: the transaction rolls back, nothing is recorded, fix the file and run again. Oracle: earlier DDL is already committed and the history has a failed row; undo the partial change by hand, {{flyway repair}}, fix, re-run. Hence: one DDL change per Oracle migration.\n* _How do you test migrations on production-sized data?_ Restore a masked production snapshot into staging, run the migration, time it, and watch locks ({{pg_locks}}). On Postgres, a full table rewrite or an {{ACCESS EXCLUSIVE}} lock on a big table is the danger.\n* _Postgres DDL in transactions vs Oracle auto-commit: what does it mean on Oracle?_ There is no all-or-nothing migration on Oracle. Keep Oracle migrations small (ideally one DDL each) and write the manual undo for each one in the PR.\n\n*Resources*\n* [Flyway docs: Migrations (naming, versioned vs repeatable)|https://documentation.red-gate.com/fd/migrations-271585107.html]\n* [Flyway Maven plugin|https://documentation.red-gate.com/fd/maven-goal-184127408.html]\n* [PostgreSQL: ALTER TABLE (lock levels)|https://www.postgresql.org/docs/15/sql-altertable.html]\n* [Martin Fowler: Parallel Change (expand/contract)|https://martinfowler.com/bliki/ParallelChange.html]\n\nh2. Part 3 — DONE WHEN\n\n* {{mvn flyway:migrate}} applies every migration in order on an empty database, on PostgreSQL (account, IAM) *and* on Oracle (ledger) (T1–T4)\n* Running it a second time is a no-op (T4)\n* An expand/contract example for renaming a column with zero downtime is written (T5)\n* The rollback strategy is documented: forward-only, and how to undo (T5)\n* _Trimmed_: migrations for the other five services: they get theirs on the day each service is built.\n\nh2. Part 4 — Pitfalls\n\n* *{{mvn flyway:migrate}} finds no migrations.* The plugin's default location is {{classpath:db/migration}}, which only exists after {{process-resources}}. Point it at {{filesystem:src/main/resources/db/migration}}.\n* *\"No database found to handle jdbc:…\"*: Flyway 10+ needs the database module ({{flyway-database-postgresql}} / {{flyway-database-oracle}}) *and* the JDBC driver as *plugin* dependencies, not project dependencies.\n* *Passwords in {{pom.xml}}.* Use the plugin's {{FLYWAY_URL}} / {{FLYWAY_USER}} / {{FLYWAY_PASSWORD}} environment variables, loaded from {{infrastructure/docker/.env}}.\n* *Running as the wrong user.* The account schema belongs to {{accounts_user}} and the ledger schema to {{LEDGER}}. Migrating as {{postgres}} or {{SYSTEM}} creates objects the app user doesn't own. On Oracle never migrate as {{LEDGER_APP}}.\n* *\"Fixing\" an applied migration.* Editing V004 after it ran changes its checksum and every environment's next {{migrate}} fails. Write V005.\n\nh2. Deferred to the advanced pass (after the project)\n\nFlyway in CI (migrate + validate on every PR against Testcontainers Postgres/Oracle) · migration integration tests · baseline for existing databases ({{baselineOnMigrate}}) · {{CREATE INDEX CONCURRENTLY}} and lock-timeout guards ({{lock_timeout}}, {{statement_timeout}}) for big tables · batched backfills with progress tracking · Flyway at app startup vs a separate migration job in Kubernetes · migration user vs runtime user split for every service · production-sized dataset rehearsal and timing · Liquibase hands-on comparison · repeatable migrations for grants/views · migrations for the remaining services · {{flyway.cleanDisabled}} and other safety config per environment",
     "comments": []
   },
@@ -479,7 +479,7 @@
       "Sprint 2"
     ],
     "resolved": null,
-    "description": "h2. Goal\nDesign consistent, predictable APIs\n\nh2. Tasks (2 hours)\n# Define API standards document:\n#* URL structure: {{/v1/accounts/\\{id\\}/transactions}}\n#* HTTP verbs: GET (read), POST (create), PUT (replace), PATCH (update), DELETE\n#* Response codes: 200 OK, 201 Created, 400 Bad Request, 401 Unauthorized, 403 Forbidden, 404 Not Found, 409 Conflict, 429 Too Many Requests, 500 Internal Server Error\n#* Error format (RFC 7807 Problem Details)\n#* Pagination (cursor-based vs offset)\n# Design 10 core endpoints across services\n# Document each with:\n#* Purpose\n#* Request/response schemas\n#* Possible error codes\n#* Rate limits\n\nh2. Done when\n* Every status code in the standard has a documented \"use it when\" rule\n* One RFC 7807 example exists per error code\n* Cursor pagination is documented with a real request/response pair\n* Path naming is settled: plural nouns, no verbs\n\n_Source: roadmap Day 11 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: One API standard every service follows (paths, verbs, status codes, RFC 7807 errors, cursor pagination) and 10 core endpoints designed against it.\n*Why a bank cares*: Mobile apps, the web app and partners integrate once and live with it for years. If {{/accounts}} returns errors one way and {{/transfers}} another, every client writes special cases, and a misread error on a payment (retry or not?) means a double charge or a lost transfer.\n*Prerequisites*: ✅ idempotency rules incl. {{409}} vs {{422}} ({{docs/patterns/idempotency.md}}, Day 9) · ✅ rate-limit tiers in {{docs/services/api-gateway/overview.md}} · ✅ endpoints sketched in each {{docs/services/*/overview.md}} · ❌ no API standards doc yet · ⚠️ {{docs/architecture/communication-patterns.md}} \"REST API Standards\" contradicts the project rules (custom error format, money as integer cents) — T0 lists it, T6 replaces it\n*Time*: ~2h (7 sub-tasks, 120 min). Docs only, no code today.\n*Advanced version*: run {{/day-task 11 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Resource*: a noun the API exposes ({{accounts}}, {{transfers}}). A *collection* is {{/v1/accounts}}, an *item* is {{/v1/accounts/\\{accountId\\}}}, a *sub-resource* is {{/v1/accounts/\\{accountId\\}/transactions}}. Paths are plural nouns in kebab-case; the HTTP verb is the action, so no verbs in paths ({{/v1/transfers}}, not {{/v1/createTransfer}}).\n* *Verbs*: GET reads (safe, never changes anything). POST creates (not idempotent by itself, which is why every POST here needs {{X-Idempotency-Key}}). PUT replaces a whole resource, PATCH changes some fields, DELETE removes (for financial records: soft delete or a status change, never a real delete).\n* *Actions that aren't CRUD* (freeze, close): model them as a state change ({{PATCH /v1/accounts/\\{id\\}}} with {{\"status\": \"frozen\"}}) or as a new resource ({{POST /v1/accounts/\\{id\\}/holds}}), never as a verb in the path.\n* *Status code families*: 2xx worked; 4xx the client must change something (retrying the same request won't help, except {{409}} in-progress and {{429}}); 5xx the server failed (the client may retry *with the same idempotency key*). The family tells a client whether to retry — that's why the exact code matters in a bank.\n* *Problem Details*: a standard JSON error body, media type {{application/problem+json}}, fields {{type}} (a URI naming the error kind), {{title}}, {{status}}, {{detail}}, {{instance}}, plus your own extension fields (e.g. {{errors[]}} for validation, {{traceId}}). Defined in RFC 7807, which RFC 9457 (2023) replaced with the same fields; Spring 6's {{ProblemDetail}} implements it. Clients switch on {{type}}, never on the {{detail}} text.\n* *Pagination*: *offset* ({{?page=3&size=20}}) is simple but slow on big tables and skips/duplicates rows when new ones arrive between pages. *Cursor* ({{?limit=20&cursor=<opaque>}}): the server returns a {{next_cursor}} that encodes \"after this row\" (e.g. {{created_at}} + {{id}}), so pages stay stable while transactions keep arriving. Transaction history uses cursors.\n* *Versioning*: the major version is in the path ({{/v1}}). Adding fields or endpoints is not breaking; removing or renaming a field, changing a type or a status code is breaking and needs {{/v2}}. Clients must ignore fields they don't know.\n* *Money in JSON*: a *string* decimal plus currency ({{\"amount\": \"100.00\", \"currency\": \"USD\"}}). Never a JSON number (JavaScript parses it as a double) and not integer cents (currencies have 0, 2 or 3 decimals). Maps to {{BigDecimal}} in Java.\n\n*Research questions*\n* _What is REST? What are the constraints?_ An architectural style (Fielding, 2000): client–server, stateless (each request carries its own auth), cacheable, uniform interface (resources + standard verbs + representations), layered system, optional code-on-demand. Most \"REST\" APIs implement everything except hypermedia.\n* _Cursor vs offset pagination?_ Offset: random access to page N, total counts, but {{OFFSET 100000}} still reads 100,000 rows and pages shift when rows are inserted. Cursor: constant cost per page via an index seek, stable under inserts, but no \"jump to page 7\" and no cheap total. Banks use cursors for statements and history.\n* _Why do APIs need versioning?_ You can't update every client at once (old app versions stay installed for years; partners deploy on their own schedule). A version lets you ship breaking changes on {{/v2}} while {{/v1}} keeps working until it's retired with notice.\n* _What is HATEOAS?_ Responses carry links telling the client what it can do next ({{\"_links\": \\{\"cancel\": …\\}}}). Rarely used in practice: clients are coded against documented endpoints anyway. Not used here; maybe a {{Location}} header and a {{next_cursor}}, nothing more.\n\n*Resources*\n* [RFC 9457: Problem Details for HTTP APIs|https://www.rfc-editor.org/rfc/rfc9457.html] (replaces RFC 7807)\n* [Spring Framework: Error Responses / ProblemDetail|https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html]\n* [Zalando RESTful API Guidelines|https://opensource.zalando.com/restful-api-guidelines/] (naming, status codes, pagination)\n* [Stripe API reference: Pagination and Errors|https://docs.stripe.com/api/pagination] (a real fintech API to compare with)\n\nh2. Part 3 — DONE WHEN\n\n* Every status code in the standard has a documented \"use it when\" rule (T2)\n* One RFC 7807 example exists per error code (T3)\n* Cursor pagination is documented with a real request/response pair (T4)\n* Path naming is settled: plural nouns, no verbs (T1)\n* 10 core endpoints documented with purpose, request/response schema, error codes and rate limit (T5)\n\nh2. Part 4 — Pitfalls\n\n* *Money as a JSON number or integer cents.* {{10000}} (cents) in {{communication-patterns.md}} breaks for JPY (0 decimals) and BHD (3). Use {{\"100.00\"}} + currency.\n* *{{200 OK}} with an error inside the body*, or one generic {{400}} for everything. A client must know from the status code alone whether to retry. Business-rule failures (insufficient funds) are {{422}}, not {{400}}.\n* *{{404}} vs {{403}} leaking data.* If user A asks for user B's account, answer {{404}}, not {{403}}: {{403}} confirms the account exists. Keep {{403}} for \"you may see it but not do this\".\n* *Mixing conventions.* Some docs use {{/api/v1}}, the gateway routes {{/v1}}; services use snake_case JSON. Pick one prefix and one casing in T1 and write it down; don't let each endpoint choose.\n* *Putting PII or account numbers in URLs or query strings.* They end up in gateway logs, proxies and browser history. Use IDs in paths, put sensitive data in bodies.\n\nh2. Deferred to the advanced pass (after the project)\n\nOpenAPI 3.1 spec + springdoc and contract tests · API linting (Spectral) in CI · deprecation and sunset policy ({{Deprecation}}/{{Sunset}} headers, changelog) · {{ETag}}/{{If-Match}} optimistic concurrency on PUT/PATCH · rate-limit response headers ({{RateLimit}}/{{Retry-After}}) per tier · field filtering, expansion, sparse fieldsets · bulk endpoints · webhooks for partners · request signing / mTLS for partner APIs · error message localisation · CORS policy · gRPC {{Money}} uses {{int64}} cents in {{communication-patterns.md}}: align with {{BigDecimal}} on the gRPC day · HATEOAS",
     "comments": []
   },
   {
@@ -4039,8 +4039,8 @@
     "key": "KAN-218",
     "type": "Subtask",
     "summary": "T3. Write the IAM users migration (~25 min)",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4048,7 +4048,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-08T00:29:29.111+0530",
     "description": "*Create/modify*: {{services/iam-service/src/main/resources/db/migration/V001__create_users.sql}} · {{services/iam-service/pom.xml}}\n\n*Requirements*\n* {{users}} table for {{iam_db}}, based on {{docs/services/iam/overview.md}} but to this project's rules: {{UUID}} id with {{gen_random_uuid()}}, {{email}} unique, {{password_hash}}, names, {{status}} and {{kyc_level}} with {{CHECK}} lists, {{failed_login_attempts}} {{NOT NULL DEFAULT 0}}, every time column {{TIMESTAMPTZ}}, {{version BIGINT NOT NULL DEFAULT 0}}, {{deleted_at}}, {{created_at}}/{{updated_at}} {{NOT NULL DEFAULT now()}}.\n* Constraint and index names in the {{uq_/ck_/idx_users_*}} style of the Account migrations.\n* {{pom.xml}} as in T1 ({{artifactId}} {{iam-service}}). Apply with {{mvn flyway:migrate}} as {{iam_user}}.\n* Only {{users}} today. {{password_history}}, {{refresh_tokens}} etc. come with the IAM days.\n\n*Hint*\n* The doc's version uses {{TIMESTAMP}} (no time zone), has no {{version}}/{{deleted_at}}, and uses {{ON DELETE CASCADE}}, which hard-deletes. Don't copy those.\n* Store {{email}} as entered, but make uniqueness case-insensitive: {{CREATE UNIQUE INDEX … ON users (lower(email))}}. Otherwise {{A@x.com}} and {{a@x.com}} are two users.\n\n*Verify*\n* {{mvn flyway:info}} → V001 {{Success}}; in psql as {{iam_user}}: {{\\d users}} shows the constraints; inserting {{A@x.com}} then {{a@x.com}} fails with {{23505}}.",
     "comments": []
   },
@@ -4056,8 +4056,8 @@
     "key": "KAN-219",
     "type": "Subtask",
     "summary": "T4. Prove empty-database apply, no-op re-run and a failed migration (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4065,7 +4065,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-08T00:37:13.765+0530",
     "description": "*Create/modify*: nothing in the repo — throwaway containers only\n\n*Requirements*\n* *Empty PostgreSQL*: {{docker run --rm -d -p 127.0.0.1:5499:5432 -e POSTGRES_PASSWORD=… postgres:15-alpine}} (same tag as compose). Run {{mvn flyway:migrate}} for account-service and iam-service against it (use a separate database per service): every version applies in order.\n* *Empty Oracle*: start the compose image tag ({{gvenzl/oracle-free:23.26.4-slim}}) on another port with {{init-scripts/oracle}} mounted, so {{LEDGER}} and {{LEDGER_APP}} exist; then {{mvn flyway:migrate}} for ledger-service.\n* Run {{mvn flyway:migrate}} a *second* time on each: no-op.\n* *Practise a failed migration* on the throwaway Postgres: put a broken {{V900__broken.sql}} (a valid {{CREATE TABLE}} followed by a typo) in a scratch folder *outside the repo*, add it with {{-Dflyway.locations=filesystem:src/main/resources/db/migration,filesystem:/path/to/scratch}}, run migrate, and check {{flyway:info}} and the database: nothing from V900 is there. Then delete the containers.\n\n*Hint*\n* Oracle Free takes 1–3 minutes to start; wait for {{healthy}} before migrating.\n* Never point this at your dev databases: they aren't empty, and V900 doesn't belong in the repo.\n\n*Verify*\n* First run: \"Successfully applied N migrations\"; second: \"No migration necessary\". After V900: {{info}} doesn't show V900 as {{Success}} and its first table doesn't exist (Postgres rolled the whole file back).",
     "comments": []
   },
@@ -4073,8 +4073,8 @@
     "key": "KAN-220",
     "type": "Subtask",
     "summary": "T5. Write the migration conventions, expand/contract rename and rollback strategy (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-26",
@@ -4082,7 +4082,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-08T00:52:52.660+0530",
     "description": "*Create/modify*: {{docs/patterns/database-migrations.md}} (new) · {{DECISION.md}} ADR-009 (one-line pointer)\n\n*Requirements*\n* *Conventions*: file naming ({{V001__description.sql}}, three-digit versions, one change per file), plain SQL only, never edit an applied migration, schema owner runs migrations, Hibernate {{validate}} only.\n* *Expand/contract example*: rename {{accounts.status_reason}} → {{status_note}} with zero downtime, as numbered releases. For each release: the migration file name and SQL, and what the app reads and writes. Include the batched backfill.\n* *Rollback strategy*: forward-only. How to undo (a new migration), what to do when a migration fails on PostgreSQL vs Oracle ({{repair}}), why Flyway {{undo}} isn't used, and that destructive steps (drop column) are the point of no return, so they ship last.\n* Answer the research question about testing on production-sized data in 2–3 lines.\n* ADR-009: replace \"Rollback: Can rollback previous migrations if needed\" with a dated amendment pointing to the new doc (\"forward-only\").\n\n*Hint*\n* The trigger approach (keep both columns in sync with a trigger during the migrate phase) works when the app can't write both. Mention it as the alternative.\n\n*Verify*\n* A teammate could follow the rename steps without asking you anything, and ADR-009 no longer promises rollback.",
     "comments": []
   },
@@ -4159,6 +4159,143 @@
     "sprints": [],
     "resolved": null,
     "description": "*Source*: Day 10 / T3 review (KAN-218), file learning/reviews/day-10-t3-review.md, finding F4 (Architecture, system). Advanced: before IAM goes live.\n\n*Where*: services/iam-service/src/main/resources/db/migration/V001__create_users.sql:5-16 · docs/security/security-overview.md (field encryption section lists only users.ssn_encrypted and accounts.account_number_encrypted)\n\n*What's wrong*\n{{users}} now holds the most sensitive personal data in the system: date of birth, phone number, full name, email and the last login IP. All of it is plaintext. The security doc plans column encryption only for an SSN column that doesn't exist and for account numbers. There is no data classification, no retention rule, and no masking rule for logs.\n\n*Why it matters*\nName + date of birth + phone is exactly the set used for identity theft and for passing a bank's phone-support security questions. A leaked DB backup or an over-privileged read replica exposes every customer. GDPR (Art. 5 and 32) requires data minimisation, protection appropriate to risk, and deletion when the purpose ends; soft delete alone keeps the PII forever. Real banks classify each column (public / internal / confidential / restricted), encrypt \"restricted\" columns at application level (envelope encryption, keys in Vault/KMS), keep a blind index (HMAC) where they must search, and run a retention job that anonymises closed customers after the legal retention period (often 5-10 years after the relationship ends, for AML).\n\n*Recommended design* (needs an ADR)\n* ADR: \"PII classification and protection in IAM\". Context: users table PII; Decision: classify columns; encrypt DOB/phone at app level with AES-256-GCM (FieldEncryptor, key from Vault, key id stored per row for rotation); HMAC blind index for phone lookups; email stays plaintext (login key) but is masked in logs; last_login_ip moves to the audit service with its own retention; anonymisation job for users closed longer than the retention period. Consequences: no SQL search on encrypted columns, key rotation procedure needed, slightly bigger rows.\n* Alternatives: pgcrypto in the DB (key reaches the DB server: weaker), disk/TDE only (doesn't protect backups read by an insider or SQL access).\n* Update docs/security/security-overview.md and docs/services/iam/overview.md accordingly.\n\n*Learn more*: GDPR Art. 5, 17, 32; OWASP Cryptographic Storage Cheat Sheet; envelope encryption (AWS KMS / Vault Transit docs); blind indexing.",
+    "comments": []
+  },
+  {
+    "key": "KAN-225",
+    "type": "Subtask",
+    "summary": "T0. List the conflicts in today's API docs (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: nothing — read and list\n\n*Requirements*\n* Read the \"REST API Standards\" section of {{docs/architecture/communication-patterns.md}}, the gateway routes in {{docs/services/api-gateway/overview.md}}, the status table in {{docs/patterns/idempotency.md}} and the API examples in {{docs/services/account/overview.md}}.\n* Write a list (scratch note, not in the repo) of every place they disagree with each other or with {{CLAUDE.md}}: path prefix, JSON casing, error format, money format, idempotency header name, ID format, response envelope.\n\n*Hint*\n* You should find at least: {{/v1}} (gateway) vs {{/api/v1}} (idempotency doc); a custom {{\\{\"error\": \\{\"code\": …\\}\\}}} body instead of RFC 7807; {{\"amount\": 10000}} as integer; {{X-Idempotency-Key}} (project) vs {{Idempotency-Key}} (roadmap example); {{acc_…}} IDs vs UUID columns.\n\n*Verify*\n* Your list has 5+ concrete conflicts, each with the two file paths. T1 decides each one.",
+    "comments": []
+  },
+  {
+    "key": "KAN-226",
+    "type": "Subtask",
+    "summary": "T1. Settle conventions, path naming and verbs (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/api/api-standards.md}} (new) — sections \"Conventions\" and \"Paths and verbs\"\n\n*Requirements*\n* Decide and write down each T0 conflict: path prefix and version ({{/v1/…}} or {{/api/v1/…}}), JSON field casing (snake_case or camelCase), IDs (UUID as string), timestamps (ISO 8601 UTC, {{Z}}), money ({{\"amount\": \"100.00\"}} string + {{\"currency\": \"USD\"}} ISO 4217), no response envelope or one envelope everywhere, header {{X-Idempotency-Key}} (CLAUDE.md) on every POST/PUT/PATCH/DELETE, {{X-Request-ID}}.\n* Path rules: plural nouns, kebab-case, at most one level of nesting ({{/v1/accounts/\\{accountId\\}/transactions}}), no verbs, non-CRUD actions as a status change or a sub-resource.\n* Verb table: GET/POST/PUT/PATCH/DELETE, what each means here, which are idempotent by HTTP and which need the header.\n* One \"breaking vs non-breaking change\" list for versioning.\n\n*Hint*\n* The gateway already routes {{/v1/**}}; picking that means fixing only {{idempotency.md}} later. Whatever casing you choose, service docs are snake_case today, and Jackson can map either with one setting ({{PropertyNamingStrategies.SNAKE_CASE}}); what matters is that it's one rule.\n* DELETE on financial data never deletes: say what it does instead (soft delete / status {{closed}}).\n\n*Verify*\n* Someone could name a new endpoint (e.g. \"list a user's beneficiaries\") from your rules alone without asking you.",
+    "comments": []
+  },
+  {
+    "key": "KAN-227",
+    "type": "Subtask",
+    "summary": "T2. Write the status-code rules (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Status codes\"\n\n*Requirements*\n* One table: code · meaning · *use it when* · *don't use it when* · may the client retry? Codes: {{200, 201, 204, 400, 401, 403, 404, 409, 422, 429, 500, 503}} ({{CLAUDE.md}}). Decide whether {{202 Accepted}} is in the standard and why.\n* Write the tie-breakers: {{400}} vs {{422}} (malformed vs valid-but-breaks-a-business-rule); {{401}} vs {{403}}; {{403}} vs {{404}} for other users' resources; {{409}} vs {{422}} for idempotency (copy the rule from {{idempotency.md}}, don't redefine it).\n* {{201}} responses include a {{Location}} header.\n\n*Hint*\n* A transfer is accepted and runs as a saga. Either {{201}} with {{\"status\": \"pending\"}} (the transfer resource exists now) or {{202}} (only a job exists). The roadmap example uses {{201}}; decide and say why.\n\n*Verify*\n* Every code in the table has a non-empty \"use it when\" (DONE WHEN item 1).",
+    "comments": []
+  },
+  {
+    "key": "KAN-228",
+    "type": "Subtask",
+    "summary": "T3. Define the RFC 7807 error format with one example per code (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Errors (RFC 7807)\"\n\n*Requirements*\n* Body fields: {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}} + project extensions (at least {{traceId}}; {{errors[]}} with {{field}}/{{message}} for validation). Media type {{application/problem+json}}.\n* A {{type}} URI scheme (e.g. {{https://api.<bank>/problems/insufficient-funds}} or relative {{/problems/insufficient-funds}}) and a catalogue table: type → status → when.\n* *One full JSON example per error code* in your T2 table ({{400, 401, 403, 404, 409, 422, 429, 500, 503}}), each from a real banking case (invalid amount format, expired token, account of another user, transfer still processing, insufficient funds, …).\n* Rules: no stack traces, SQL or internal hostnames in {{detail}}; no PII beyond what the caller already sent; {{429}}/{{503}} send {{Retry-After}}.\n\n*Hint*\n* RFC 9457 (2023) replaced RFC 7807 with the same fields. Spring's {{ProblemDetail}} produces exactly this shape, so your examples are what the code will return later.\n* The idempotency problem types already exist in {{idempotency.md}} ({{/problems/idempotency-request-in-progress}} etc.): reuse them.\n\n*Verify*\n* One RFC 7807 example per error code (DONE WHEN item 2), and each {{type}} appears in the catalogue.",
+    "comments": []
+  },
+  {
+    "key": "KAN-229",
+    "type": "Subtask",
+    "summary": "T4. Document cursor pagination with a real request/response pair (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Pagination\"\n\n*Requirements*\n* Cursor pagination for every list endpoint: query params {{limit}} (default and max) and {{cursor}}; response with {{data[]}}, {{next_cursor}} (null on the last page) and {{has_more}}.\n* Sort order fixed and unique: e.g. {{created_at DESC, id DESC}} (the {{id}} breaks ties between rows with the same timestamp).\n* A real request/response pair for {{GET /v1/accounts/\\{accountId\\}/transactions}}: first page and the next-page request built from {{next_cursor}}.\n* 2–3 lines on why not offset, and what an invalid or tampered cursor returns ({{400}} + problem type).\n\n*Hint*\n* The cursor is *opaque* to clients: e.g. base64 of {{created_at|id}}. Clients must never build or parse it, so you can change its content later.\n* The SQL behind it is a seek, not an OFFSET: {{WHERE (created_at, id) < (:c_at, :c_id) ORDER BY created_at DESC, id DESC LIMIT :limit+1}} (fetching one extra row tells you {{has_more}}).\n\n*Verify*\n* The pair shows exactly how page 2 is requested (DONE WHEN item 3).",
+    "comments": []
+  },
+  {
+    "key": "KAN-230",
+    "type": "Subtask",
+    "summary": "T5. Design the 10 core endpoints (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/api/core-endpoints.md}} (new)\n\n*Requirements*\n* 10 endpoints across services, following T1–T4. Suggested set: {{POST /v1/users}} (register), {{POST /v1/auth/sessions}} (login), {{POST /v1/accounts}}, {{GET /v1/accounts}}, {{GET /v1/accounts/\\{accountId\\}}}, {{GET /v1/accounts/\\{accountId\\}/balances}}, {{GET /v1/accounts/\\{accountId\\}/transactions}}, {{POST /v1/transfers}}, {{GET /v1/transfers/\\{transferId\\}}}, {{POST /v1/payments}}. Swap any you like.\n* Each one: owning service, purpose (1 line), required headers, request JSON, success status + response JSON, error codes (by problem type from T3), rate-limit tier.\n* Balances show the four components {{total}}, {{available}}, {{pending}}, {{hold}}, each as money.\n\n*Hint*\n* Rate-limit tiers already exist in {{docs/services/api-gateway/overview.md}}: public 20/s (burst 40) for unauthenticated auth endpoints, financial 30/s (60) for transfers and payments, default 100/s (200). Reference them, don't invent new numbers.\n* Never return {{password_hash}}, full card numbers or internal ledger IDs. Ask yourself for each field: does the client need it?\n\n*Verify*\n* 10 endpoints, each with all 7 parts; every POST lists {{X-Idempotency-Key}}; every list endpoint uses T4's cursor format.",
+    "comments": []
+  },
+  {
+    "key": "KAN-231",
+    "type": "Subtask",
+    "summary": "T6. Replace the old REST section and record ADR-011 (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-27",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/architecture/communication-patterns.md}} (\"REST API Standards\" section) · {{DECISION.md}} (new ADR-011) · {{docs/patterns/idempotency.md}} (path prefix, only if T1 changed it)\n\n*Requirements*\n* Replace the old \"REST API Standards\" section (custom error body, integer money, envelope) with a 2–3 line summary and a link to {{docs/api/api-standards.md}}. Don't leave two standards.\n* ADR-011 \"REST API conventions\", short: Context (conflicting docs), Decision (the T1 choices: prefix, casing, money, errors, pagination), Consequences.\n* Fix any other doc you touched today that now disagrees (e.g. {{/api/v1}} in {{idempotency.md}}).\n\n*Hint*\n* Leave the gRPC {{Money int64}} cents in {{communication-patterns.md}} alone today: it's internal and gets fixed on the gRPC day (it's on the deferred list).\n\n*Verify*\n* {{grep -rn 'INSUFFICIENT_FUNDS' docs/architecture}} finds no old custom error body, and {{grep -rn \"/api/v1\" docs}} matches your T1 decision. Commit: {{KAN-<key> docs(api): add REST API standards and core endpoints}}.",
+    "comments": []
+  },
+  {
+    "key": "KAN-232",
+    "type": "Task",
+    "summary": "Day 11 (advanced): API Design - RESTful Standards",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-11",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 11 (story KAN-27). Waits in the backlog until the 120 days are done; run {{/day-task 11 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* OpenAPI 3.1 spec for the core endpoints + springdoc, and contract tests against it\n* API linting (Spectral) in CI\n* Deprecation and sunset policy ({{Deprecation}}/{{Sunset}} headers, changelog, notice periods)\n* {{ETag}}/{{If-Match}} optimistic concurrency on PUT/PATCH (maps to the {{version}} columns)\n* Rate-limit response headers ({{RateLimit}}, {{Retry-After}}) per tier\n* Field filtering, expansion, sparse fieldsets\n* Bulk endpoints\n* Webhooks for partners (signing, retries, replay)\n* Request signing / mTLS for partner APIs\n* Error message localisation\n* CORS policy\n* gRPC {{Money}} uses {{int64}} cents in {{docs/architecture/communication-patterns.md}}: align with {{BigDecimal}} on the gRPC day\n* HATEOAS (evaluate, probably reject)",
     "comments": []
   }
 ]
