@@ -222,3 +222,216 @@ Location: /v1/transfers/9b1f…             { "id": "9b1f…", "status": "pendin
 - One success code per `POST` keeps clients simple, and matches the roadmap example.
 
 If a future endpoint really only queues a job with nothing to show yet (e.g. generating a statement PDF), adding `202` for that new endpoint is a non-breaking change.
+
+---
+
+## Errors (RFC 7807)
+
+Every error response (`4xx`, `5xx`) has a Problem Details body. RFC 9457 (2023) replaced RFC 7807 and kept the same fields, so a body that is valid under one is valid under the other. Spring's `ProblemDetail` produces this shape, so the examples below are what the code returns.
+
+- `Content-Type: application/problem+json`
+- No success-style wrapper around it, and no other error format anywhere in `v1`.
+
+### Body fields
+
+| Field | Source | Rule |
+|---|---|---|
+| `type` | RFC | Relative URI naming the **kind** of problem: `/problems/insufficient-funds`. Clients branch on this, never on `title` or `detail`. Always present; never `about:blank`. |
+| `title` | RFC | Short, fixed summary of the type. Same text every time for one `type`. |
+| `status` | RFC | The HTTP status code, repeated as a number. Must equal the response status. |
+| `detail` | RFC | Human-readable explanation of **this** occurrence. For people and logs, not for parsing. |
+| `instance` | RFC | The request path that failed, without the query string: `/v1/transfers`. |
+| `trace_id` | extension | W3C trace ID (32 lowercase hex) of the request, the same value in Jaeger and in every log line. Support uses it to find the request. Always present. |
+| `errors` | extension | Only on `/problems/validation-error`: an array of `{ "field", "message" }`, one per invalid field. `field` is the JSON field name as the client sent it (snake_case, dotted for nesting: `balance.currency`). |
+
+- Extensions follow the snake_case rule like every other field, so it's `trace_id`, not `traceId`. In Spring, set them with `problem.setProperty("trace_id", …)`: the Jackson naming strategy does not rename map keys, so the key must already be snake_case.
+- A client must ignore extension fields it doesn't know. Adding a new extension is non-breaking.
+
+### `type` URI scheme
+
+- Format: `/problems/{kebab-case-name}`. The name describes the problem, not the status (`insufficient-funds`, not `unprocessable-422`).
+- Relative, so it resolves against the API host: `https://api.yourbank.com/problems/insufficient-funds`. That URL may later serve a page that explains the problem; nothing depends on it today.
+- A `type` keeps its status and meaning forever. Changing either is a breaking change (see [Versioning](#versioning)). A new situation gets a new `type`, which is non-breaking.
+
+### Catalogue
+
+Every `type` used in `v1`. A service may not return a `type` that is not in this table; adding one means adding a row here first.
+
+| `type` | Status | `title` | When |
+|---|---|---|---|
+| `/problems/validation-error` | `400` | Request validation failed | Bad JSON, missing required field, wrong type, bad amount format or decimals, unknown enum value. Carries `errors[]` |
+| `/problems/idempotency-key-missing` | `400` | Idempotency key missing or malformed | Mutation without `X-Idempotency-Key`, or the value is not a UUID |
+| `/problems/authentication-required` | `401` | Authentication required | Token missing, expired, badly signed or revoked. Sends `WWW-Authenticate: Bearer` |
+| `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong) |
+| `/problems/insufficient-permissions` | `403` | Insufficient permissions | Caller's role or scope doesn't allow the operation |
+| `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product needs |
+| `/problems/resource-not-found` | `404` | Resource not found | ID doesn't exist, belongs to another user, or was soft-deleted; unknown path |
+| `/problems/version-conflict` | `409` | Resource was modified | Optimistic-lock version mismatch |
+| `/problems/invalid-state-transition` | `409` | Status change not allowed | The requested status can't be reached from the current one (closing a closed account) |
+| `/problems/account-frozen` | `409` | Account is frozen | Money movement on a frozen account |
+| `/problems/duplicate-resource` | `409` | Resource already exists | Same beneficiary added twice |
+| `/problems/idempotency-request-in-progress` | `409` | Request still in progress | A request with the same key is still running. Sends `Retry-After: 1` (`docs/patterns/idempotency.md`) |
+| `/problems/insufficient-funds` | `422` | Insufficient funds | Available balance is below the amount |
+| `/problems/limit-exceeded` | `422` | Limit exceeded | Daily/monthly transfer limit, or maximum number of accounts |
+| `/problems/unsupported-account-type` | `422` | Unsupported account type | `account_type` code not in `account_types`, or currency not allowed for it |
+| `/problems/idempotency-key-reused` | `422` | Idempotency key reused | Same key, different method, path or body (`docs/patterns/idempotency.md`) |
+| `/problems/rate-limit-exceeded` | `429` | Too many requests | Gateway rate limiter rejected the call. Sends `Retry-After` |
+| `/problems/internal-error` | `500` | Internal server error | Unexpected exception (a bug) |
+| `/problems/service-unavailable` | `503` | Service temporarily unavailable | Dependency down or timed out, circuit breaker open, maintenance. Sends `Retry-After` |
+
+### Rules
+
+1. **Nothing internal in any field.** No stack traces, exception class names, SQL, SQLSTATE codes, table or column names, internal hostnames, pod names or service ports. A `500` says only that something went wrong and gives the `trace_id`; the real cause goes to the log under that `trace_id`.
+2. **No PII beyond what the caller sent.** `detail` may repeat the caller's own input (the amount, the account ID in the path). It never includes another user's data, full account numbers, balances, card numbers, passwords or tokens, and never says whether an email or username exists.
+3. **`429` and `503` always send `Retry-After`** (seconds). `409` sends it only for `idempotency-request-in-progress`.
+4. **`401` always sends `WWW-Authenticate: Bearer`**, with `error="invalid_token"` when a token was sent but rejected.
+5. **Another user's resource is `404`, word for word the same as a missing one** (see [Tie-breakers](#tie-breakers)). Same `title`, same `detail` template, so the body can't be used to enumerate IDs.
+6. **`title` is fixed per `type`; `detail` can vary.** Translate or reword `detail` freely; never parse it.
+7. **Stored and replayed like any business `4xx`.** A `409`/`422` body is stored against the `X-Idempotency-Key` and replayed unchanged (including the original `trace_id`) with `X-Idempotent-Replay: true`.
+
+### Examples, one per status code
+
+All examples assume `Content-Type: application/problem+json`. Only the extra headers are shown.
+
+**`400` — invalid amount format** (`POST /v1/transfers` with `"amount": 100` and `"currency": "usd"`)
+
+```json
+{
+  "type": "/problems/validation-error",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "2 fields are invalid.",
+  "instance": "/v1/transfers",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "errors": [
+    { "field": "amount", "message": "must be a decimal string, e.g. \"100.00\"" },
+    { "field": "currency", "message": "must be an uppercase ISO 4217 code, e.g. \"USD\"" }
+  ]
+}
+```
+
+**`401` — expired access token** (`GET /v1/accounts`)
+
+```
+WWW-Authenticate: Bearer error="invalid_token", error_description="The access token expired"
+```
+
+```json
+{
+  "type": "/problems/authentication-required",
+  "title": "Authentication required",
+  "status": 401,
+  "detail": "The access token has expired. Refresh it and retry.",
+  "instance": "/v1/accounts",
+  "trace_id": "0af7651916cd43dd8448eb211c80319c"
+}
+```
+
+**`403` — KYC level too low** (`POST /v1/accounts` with `"account_type": "investment"`)
+
+```json
+{
+  "type": "/problems/kyc-level-too-low",
+  "title": "KYC level too low",
+  "status": 403,
+  "detail": "Opening an investment account requires full identity verification.",
+  "instance": "/v1/accounts",
+  "trace_id": "b7ad6b7169203331b7ad6b7169203331"
+}
+```
+
+**`404` — account belongs to another user** (`GET /v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7`; the body is identical for an ID that doesn't exist)
+
+```json
+{
+  "type": "/problems/resource-not-found",
+  "title": "Resource not found",
+  "status": 404,
+  "detail": "Account 7c9e6679-7425-40de-944b-e07fc1f90ae7 was not found.",
+  "instance": "/v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "trace_id": "5e8a2c1f9d3b4a7e8c6f0b2d4a1e3c5f"
+}
+```
+
+**`409` — transfer still processing** (a retry of `POST /v1/transfers` with the same `X-Idempotency-Key` while the first is running)
+
+```
+Retry-After: 1
+```
+
+```json
+{
+  "type": "/problems/idempotency-request-in-progress",
+  "title": "Request still in progress",
+  "status": 409,
+  "detail": "A request with this idempotency key is still being processed. Retry the same request after 1 second.",
+  "instance": "/v1/transfers",
+  "trace_id": "9c1d4e7a2b5f8036c1d4e7a2b5f80361"
+}
+```
+
+**`422` — insufficient funds** (`POST /v1/transfers` for `"5000.00"` with less available)
+
+```json
+{
+  "type": "/problems/insufficient-funds",
+  "title": "Insufficient funds",
+  "status": 422,
+  "detail": "The available balance of the source account is lower than the transfer amount of 5000.00 USD.",
+  "instance": "/v1/transfers",
+  "trace_id": "3d2f1a0b9c8e7d6f5a4b3c2d1e0f9a8b"
+}
+```
+
+The balance itself is not in the body: the client already sent the amount and can read the balance with `GET /v1/accounts/{account_id}`.
+
+**`429` — rate limit hit** (gateway, `POST /v1/auth/login` too often)
+
+```
+Retry-After: 30
+```
+
+```json
+{
+  "type": "/problems/rate-limit-exceeded",
+  "title": "Too many requests",
+  "status": 429,
+  "detail": "Rate limit exceeded. Retry after 30 seconds.",
+  "instance": "/v1/auth/login",
+  "trace_id": "e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9"
+}
+```
+
+**`500` — unexpected error** (`GET /v1/accounts/{account_id}/transactions` hits a bug)
+
+```json
+{
+  "type": "/problems/internal-error",
+  "title": "Internal server error",
+  "status": 500,
+  "detail": "An unexpected error occurred. Contact support with the trace_id if it persists.",
+  "instance": "/v1/accounts/7c9e6679-7425-40de-944b-e07fc1f90ae7/transactions",
+  "trace_id": "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+}
+```
+
+The `NullPointerException`, the SQL and the pod name are in the log under this `trace_id`, never in the body.
+
+**`503` — ledger unavailable, circuit breaker open** (`POST /v1/transfers`)
+
+```
+Retry-After: 10
+```
+
+```json
+{
+  "type": "/problems/service-unavailable",
+  "title": "Service temporarily unavailable",
+  "status": 503,
+  "detail": "Transfers are temporarily unavailable. No money was moved. Retry with the same idempotency key after 10 seconds.",
+  "instance": "/v1/transfers",
+  "trace_id": "f0e1d2c3b4a5968778695a4b3c2d1e0f"
+}
+```
+
+"Ledger" is not named: which internal service failed is an internal detail.
