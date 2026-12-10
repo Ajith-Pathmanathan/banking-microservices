@@ -86,7 +86,7 @@ sequenceDiagram
     participant K as idempotency_keys
     participant B as Business tables
     Note over C,B: First request (key K1, amount 100)
-    C->>S: POST /api/v1/transfers, X-Idempotency-Key: K1
+    C->>S: POST /v1/transfers, X-Idempotency-Key: K1
     S->>K: BEGIN; INSERT … ON CONFLICT DO UPDATE … RETURNING id
     K-->>S: 1 row (key claimed, processing)
     S->>B: insert transfer, update balances
@@ -94,7 +94,7 @@ sequenceDiagram
     S->>K: COMMIT
     S-->>C: 201 Created (response lost on the network)
     Note over C,B: Retry (same key K1, same body)
-    C->>S: POST /api/v1/transfers, X-Idempotency-Key: K1
+    C->>S: POST /v1/transfers, X-Idempotency-Key: K1
     S->>K: INSERT … ON CONFLICT … RETURNING id
     K-->>S: 0 rows
     S->>K: SELECT status, request_hash, response

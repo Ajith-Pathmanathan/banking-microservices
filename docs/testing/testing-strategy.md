@@ -417,7 +417,7 @@ class LedgerConsumerPactTest {
                 .status(422)
                 .headers(Map.of("Content-Type", "application/problem+json"))
                 .body(new PactDslJsonBody()
-                        .stringValue("type", "https://yourbank.com/problems/insufficient-funds")
+                        .stringValue("type", "/problems/insufficient-funds")
                         .stringValue("title", "Insufficient funds")
                         .integerType("status", 422))
             .toPact(V4Pact.class);

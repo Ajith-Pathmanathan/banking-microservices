@@ -291,7 +291,7 @@ Journal Entry: "Interest payment"
 
 ### Base URL
 ```
-Internal: http://ledger-service:8003/api/v1
+Internal: http://ledger-service:8003/v1
 ```
 
 > **Note:** Ledger Service is internal-only. External access goes through Transaction Service.
