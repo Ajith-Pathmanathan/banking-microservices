@@ -148,6 +148,8 @@ Banking systems must handle network failures, retries, and user errors gracefull
 3. Return cached response on duplicate requests
 4. Use idempotency key as secondary unique constraint on mutation entities
 
+**Amended 2026-12-11 (Day 11)**: step 1 now covers DELETE too (every POST, PUT, PATCH and DELETE), except `/v1/auth/register` and `/v1/auth/login`, which have no JWT to scope the key to. See ADR-011.
+
 **Amended 2026-12-06 (Day 9)**: step 2 now reads: each service's `idempotency_keys` table is the source of truth, written in the same DB transaction as the business change; Redis is only an optional cache in front of it (deferred). See `docs/patterns/idempotency.md` → *Decisions (Day 9) → Storage*.
 
 ### Consequences
@@ -370,6 +372,46 @@ Rules that still apply to all services:
 | Row-lock wait control | `NOWAIT`, `SKIP LOCKED` | `NOWAIT`, `WAIT n`, `SKIP LOCKED` |
 | Query plan | `EXPLAIN ANALYZE` | `EXPLAIN PLAN` + `DBMS_XPLAN.DISPLAY_CURSOR` |
 | "Database per service" | one database + user | one schema (= user) inside a pluggable database |
+
+---
+
+## ADR-011: REST API Conventions
+
+**Date**: 2026-12-11  
+**Status**: ✅ Accepted
+
+### Context
+
+The external REST rules were spread over several docs that disagreed. `communication-patterns.md` used a `data`/`attributes`/`meta` envelope, money as integer cents (`"amount": 10000`) and a custom `{"error": {"code": …}}` body. Service overviews mixed `/api/v1` and `/v1`, used prefixed IDs (`acc_…`, `txn_…`), returned `202` for transfers and `403` for other users' accounts. Every client would have needed special cases per service, and a misread error on a payment (retry or not?) can mean a double charge.
+
+### Decision
+
+One standard, `docs/api/api-standards.md`, wins over every service doc:
+
+- **Paths**: `https://api.yourbank.com/v1/{resource}`. No `/api` segment; major version in the path. Plural kebab-case nouns, no verbs (except `/v1/auth/**`), at most one level of nesting, the caller's own data scoped by the JWT.
+- **JSON**: snake_case fields, lowercase UUID IDs with no prefixes, ISO 8601 UTC instants, no envelope: the body is the resource, a collection is `{ "items": [...] }`.
+- **Money**: a decimal string plus an ISO 4217 currency (`{"amount": "100.00", "currency": "USD"}`), with the currency's minor-unit decimals. Never a JSON number, never integer cents in REST.
+- **Status codes**: a fixed set (200, 201, 204, 400, 401, 403, 404, 409, 422, 429, 500, 503), with tie-breakers. No `202`: a transfer is `201` with `status: pending`. Another user's resource is `404`, never `403`.
+- **Errors**: RFC 7807 / RFC 9457 Problem Details (`application/problem+json`), relative `type` URIs (`/problems/insufficient-funds`) from a fixed catalogue, plus `trace_id` and `errors[]` extensions.
+- **Pagination**: cursor only (`limit`, `cursor` → `items`, `next_cursor`, `has_more`), with a fixed unique sort such as `created_at DESC, id DESC`. No offset.
+- **Idempotency**: `X-Idempotency-Key` on every POST, PUT, PATCH and DELETE, except `/v1/auth/register` and `/v1/auth/login` (ADR-004 amended).
+
+### Alternatives Considered
+
+- **Keep the envelope** (`data`/`meta`): rejected. Problem Details errors already have their own top-level shape, so an envelope would mean two body rules. Request metadata goes in headers (`X-Request-ID`).
+- **Integer minor units for money**: rejected for REST. The client must then know each currency's decimals (JPY 0, BHD 3), and the mistake is silent. gRPC may still use `int64` internally (to be aligned on the gRPC day).
+- **Offset pagination**: rejected. It gets slower on deep pages, and rows shift between pages as new transactions arrive, so a statement can show a payment twice.
+
+### Consequences
+
+- **Positive**:
+  - Clients integrate once: one error shape, one money format, one paging scheme across every service
+  - Retry behaviour follows from the status code and problem `type` alone
+  - Spring's `ProblemDetail` and Jackson's `SNAKE_CASE` naming give most of it with configuration, not code
+- **Negative**:
+  - Service overviews still show the old shapes until each service's day aligns them (list in `docs/api/core-endpoints.md`, "Follow-ups for the service docs")
+  - Changing a field, status code or problem `type` after release needs `/v2`
+  - No "jump to page N" and no cheap total count on lists
 
 ---
 
