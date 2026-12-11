@@ -807,36 +807,14 @@ message GetUserAccountsResponse {
 
 ### Access Token Claims
 
-```json
-{
-  "iss": "banking-iam",
-  "sub": "usr_123456789",
-  "aud": ["banking-api"],
-  "exp": 1705312200,
-  "iat": 1705311300,
-  "jti": "tok_unique_id",
-  "email": "user@example.com",
-  "first_name": "John",
-  "last_name": "Doe",
-  "roles": ["user", "premium"],
-  "permissions": [
-    "accounts:read",
-    "accounts:create",
-    "transactions:read",
-    "transactions:create"
-  ],
-  "kyc_level": "full",
-  "two_factor_verified": true
-}
-```
+Defined in **`docs/security/jwt-design.md`** (ADR-012), the one source for the token model: header (`RS256`, `typ: at+jwt`, `kid`), the claim set (`iss`, `sub` = `users.id`, `aud`, `client_id`, `iat`, `exp`, `jti`, `sid`, `acr`, `scope`), a full decoded example and the gateway's verifier rules. The token carries no PII and no roles.
 
 ### Token Lifetimes
 
+Access and refresh token lifetimes, and why, are in `jwt-design.md` ("Lifetimes"): access 15 min, refresh 7 days idle / 30 days absolute, `mfa_token` 5 min. Tokens that are not part of the JWT design:
+
 | Token Type | Lifetime | Storage |
 |------------|----------|---------|
-| Access Token | 15 minutes | Client memory only |
-| Refresh Token | 7 days | Secure HTTP-only cookie + DB |
-| 2FA Temp Token | 5 minutes | Redis |
 | Email Verification | 24 hours | Database |
 | Password Reset | 1 hour | Database |
 

@@ -1,11 +1,12 @@
 # Core Endpoints (v1)
 
-The 10 client-facing endpoints that the first releases build, designed against `docs/api/api-standards.md` (paths, verbs, status codes, Problem Details errors, cursor pagination). When a service overview shows a different shape for one of these endpoints, this file wins and the service doc gets fixed.
+The 10 client-facing endpoints (plus 2a, the second step of a 2FA login) that the first releases build, designed against `docs/api/api-standards.md` (paths, verbs, status codes, Problem Details errors, cursor pagination). When a service overview shows a different shape for one of these endpoints, this file wins and the service doc gets fixed.
 
 | # | Endpoint | Owner | Tier |
 |---|---|---|---|
 | 1 | `POST /v1/auth/register` | IAM | public |
 | 2 | `POST /v1/auth/login` | IAM | public |
+| 2a | `POST /v1/auth/mfa-verifications` | IAM | public |
 | 3 | `POST /v1/accounts` | Account | default |
 | 4 | `GET /v1/accounts` | Account | default |
 | 5 | `GET /v1/accounts/{account_id}` | Account | default |
@@ -37,9 +38,21 @@ The tier follows the gateway route, so `GET /v1/transfers/{transfer_id}` is in t
 - **Mutations** (`POST`): `X-Idempotency-Key: <uuid v4>` and `Content-Type: application/json`.
 - **Optional on every request**: `X-Request-ID`.
 
-**Exception: `/v1/auth/register` and `/v1/auth/login` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these two calls have no JWT yet. They are safe to retry without one:
+**Exception: `/v1/auth/register`, `/v1/auth/login` and `/v1/auth/mfa-verifications` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these calls have no JWT yet. They are safe to retry without one (the full list of auth endpoints without a key, refresh and logout included, is in `idempotency.md`, "Endpoints without an idempotency key"):
 - login changes no business state; a retry just issues a fresh token pair (`idempotency.md`: "Login: no idempotency key").
+- mfa-verifications is single-use by design: the `mfa_token` works once, so a retry can't log in twice.
 - register is idempotent by its data: `email` is unique, and the response is the same whether the address was new or already registered (see endpoint 1), so a retry can't create a second user.
+
+### Authentication level (`acr`)
+
+The access token's `acr` claim says how the user logged in (`docs/security/jwt-design.md`, "2FA and acr"): `aal1` = password only, `aal2` = password + TOTP code.
+
+| Endpoints | Required `acr` |
+|---|---|
+| 3, 4, 5, 6, 7, 9 | `aal1` |
+| 8 `POST /v1/transfers`, 10 `POST /v1/payments` (money movement) | `aal2` |
+
+A token below the required level gets `403` `/problems/insufficient-authentication-level` with `required_acr`. It is checked before the idempotency claim, so the `403` is never stored against the key.
 
 ### Common errors
 
@@ -121,15 +134,29 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 
 ```json
 {
-  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9…",
-  "refresh_token": "8f2b1c6e-5d4a-4f3b-9e8d-7c6b5a4f3e2d.Zk9xR2…",
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImlhbS0yMDI2LTEyIn0…",
+  "refresh_token": "q3Vb0kX9mR2tY7wL1cN5pE8sA4dF6gH0jK2zU9iO3eM",
   "token_type": "Bearer",
   "expires_in": 900
 }
 ```
 
 - `expires_in` is seconds until the access token expires (15 min). No user profile in the body: the client reads it with `GET /v1/users/me` when it needs it.
-- 2FA step-up is not part of these 10 endpoints. The IAM overview's `202` 2FA response is not allowed in `v1` (`api-standards.md`, "No `202 Accepted`"); it gets redesigned when 2FA is built.
+- The access token carries `acr: "aal1"` (password only). Token format and claims: `docs/security/jwt-design.md`. `refresh_token` is an opaque 43-character string.
+
+**Success, user has 2FA on**: `200 OK` with no tokens yet. Continue with endpoint 2a.
+
+```json
+{
+  "mfa_required": true,
+  "mfa_token": "Vt7pQ2xK9mB4wR6zL1cY8nE3sJ5dH0gA2fU7iO4kT8M",
+  "mfa_methods": ["totp"],
+  "expires_in": 300
+}
+```
+
+- The client branches on `mfa_required`. `200`, not `401`: the password check succeeded, so it is not an error. Not `202` either (`api-standards.md`, "No `202 Accepted`").
+- `mfa_token` is opaque, single-use and valid for `expires_in` seconds (5 min). It is never accepted as an access token.
 
 **Errors** (plus common)
 
@@ -140,7 +167,37 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 | `403` | `/problems/email-not-verified` | Correct password, but the email link was never confirmed |
 | `403` | `/problems/user-locked` | Correct password, but the user is locked (too many failed attempts, or suspended) |
 
-The two `403`s are only returned **after** the password matched, so they reveal nothing to someone who doesn't know it.
+The two `403`s are only returned **after** the password matched, so they reveal nothing to someone who doesn't know it. The same holds for the `mfa_required` body.
+
+---
+
+## 2a. `POST /v1/auth/mfa-verifications`
+
+**Owner**: IAM Service · **Tier**: public
+
+**Purpose**: Second login step for a user with 2FA on: exchange the `mfa_token` from login + a TOTP code for the normal token pair.
+
+**Headers**: `Content-Type: application/json`. No `Authorization`, no `X-Idempotency-Key`.
+
+**Request**
+
+```json
+{
+  "mfa_token": "Vt7pQ2xK9mB4wR6zL1cY8nE3sJ5dH0gA2fU7iO4kT8M",
+  "code": "492039"
+}
+```
+
+**Success**: `200 OK`, the same body as login (`access_token`, `refresh_token`, `token_type`, `expires_in: 900`). The access token carries `acr: "aal2"`, and so does every token refreshed from this session.
+
+**Errors** (plus common)
+
+| Status | Type | When |
+|---|---|---|
+| `400` | `/problems/validation-error` | Missing `mfa_token`, or `code` is not 6 digits |
+| `401` | `/problems/invalid-credentials` | Wrong or already-used code. After 5 wrong codes the `mfa_token` is deleted. Sends `WWW-Authenticate: Bearer` |
+| `401` | `/problems/authentication-required` | `mfa_token` unknown, expired or already used: start again at login. Sends `WWW-Authenticate: Bearer` |
+| `403` | `/problems/user-locked` | Too many failed attempts (passwords and codes count together) |
 
 ---
 
@@ -403,6 +460,7 @@ No balances in the list: they live in the Ledger, and putting them here would ma
 | Status | Type | When |
 |---|---|---|
 | `400` | `/problems/validation-error` | Amount not a positive decimal string, too many decimals for the currency, both or neither of `to_account_id`/`beneficiary_id`, `from_account_id == to_account_id` |
+| `403` | `/problems/insufficient-authentication-level` | Token's `acr` is `aal1`; transfers need `aal2` (2FA) |
 | `404` | `/problems/resource-not-found` | `from_account_id`/`to_account_id` is not the caller's, or `beneficiary_id` is not one of the caller's beneficiaries |
 | `409` | `/problems/account-frozen` | Source or destination account is frozen |
 | `409` | `/problems/account-not-active` | Source or destination is `pending_activation` or `closed` |
@@ -501,6 +559,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 | Status | Type | When |
 |---|---|---|
 | `400` | `/problems/validation-error` | Bad amount format, unknown `method`, missing `beneficiary_id` |
+| `403` | `/problems/insufficient-authentication-level` | Token's `acr` is `aal1`; payments need `aal2` (2FA) |
 | `404` | `/problems/resource-not-found` | `from_account_id` or `beneficiary_id` is not the caller's |
 | `409` | `/problems/account-frozen` | Source account is frozen |
 | `409` | `/problems/account-not-active` | Source account is `pending_activation` or `closed` |
@@ -514,7 +573,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 ## Follow-ups for the service docs (T6)
 
 - **Gateway routes**: `/v1/accounts/*/transactions` needs its own route to the Transaction Service, placed before the `/v1/accounts/**` route. The `/v1/balances/**` route to the Ledger has no endpoint any more (balances are served by the Account Service).
-- **IAM overview**: register returns `200` with the same body for new and existing emails (not `409 EMAIL_EXISTS`); login has no `202` 2FA response; no `data`/`meta` envelope.
+- **IAM overview**: register returns `200` with the same body for new and existing emails (not `409 EMAIL_EXISTS`); login has no `202` 2FA response (2FA is `200` + `mfa_required`, then endpoint 2a); no `data`/`meta` envelope.
 - **Account overview**: no `balance` inside the account resource; `INVALID_ACCOUNT_TYPE` is `422`, not `400`.
 - **Transaction overview**: no `202`, no `balance_after`, `403 ACCOUNT_NOT_OWNED` becomes `404`, `ACCOUNT_FROZEN` becomes `409`.
 - **Payment overview**: `/payments/ach`, `/wire`, `/card/charge` become `POST /v1/payments` with `method`; destination details come from the beneficiary.

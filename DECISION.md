@@ -150,6 +150,8 @@ Banking systems must handle network failures, retries, and user errors gracefull
 
 **Amended 2026-12-11 (Day 11)**: step 1 now covers DELETE too (every POST, PUT, PATCH and DELETE), except `/v1/auth/register` and `/v1/auth/login`, which have no JWT to scope the key to. See ADR-011.
 
+**Amended 2026-12-12 (Day 12)**: the auth endpoints without a key are now register, login, mfa-verifications, refresh, logout and logout-all. The one list, with reasons, is `docs/patterns/idempotency.md`, "Endpoints without an idempotency key". See ADR-012.
+
 **Amended 2026-12-06 (Day 9)**: step 2 now reads: each service's `idempotency_keys` table is the source of truth, written in the same DB transaction as the business change; Redis is only an optional cache in front of it (deferred). See `docs/patterns/idempotency.md` → *Decisions (Day 9) → Storage*.
 
 ### Consequences
@@ -396,6 +398,8 @@ One standard, `docs/api/api-standards.md`, wins over every service doc:
 - **Pagination**: cursor only (`limit`, `cursor` → `items`, `next_cursor`, `has_more`), with a fixed unique sort such as `created_at DESC, id DESC`. No offset.
 - **Idempotency**: `X-Idempotency-Key` on every POST, PUT, PATCH and DELETE, except `/v1/auth/register` and `/v1/auth/login` (ADR-004 amended).
 
+**Amended 2026-12-12 (Day 12)**: the exceptions now also include `/v1/auth/mfa-verifications`, `/v1/auth/refresh`, `/v1/auth/logout` and `/v1/auth/logout-all` (ADR-012). The list lives in `docs/patterns/idempotency.md`, "Endpoints without an idempotency key".
+
 ### Alternatives Considered
 
 - **Keep the envelope** (`data`/`meta`): rejected. Problem Details errors already have their own top-level shape, so an envelope would mean two body rules. Request metadata goes in headers (`X-Request-ID`).
@@ -412,6 +416,49 @@ One standard, `docs/api/api-standards.md`, wins over every service doc:
   - Service overviews still show the old shapes until each service's day aligns them (list in `docs/api/core-endpoints.md`, "Follow-ups for the service docs")
   - Changing a field, status code or problem `type` after release needs `/v2`
   - No "jump to page N" and no cheap total count on lists
+
+---
+
+## ADR-012: Token-Based Authentication
+
+**Date**: 2026-12-12  
+**Status**: ✅ Accepted
+
+### Context
+
+Every request that moves money is authorised by a token, so a token that can be forged, lives too long, can't be revoked after a phone is stolen, or claims a 2FA that never happened leads straight to account takeover. Eight services sit behind one gateway, and checking a server-side session on every call would make IAM a dependency of every request. The old docs disagreed with each other and with the roadmap: PII (`email`, names) and `usr_…` IDs in the token, `roles`/`permissions` arrays, a `2fa_verified` boolean, refresh tokens of 7 days in one place and 30 in another, refresh tokens in a cookie in one place and the JSON body in another.
+
+### Decision
+
+The full design is `docs/security/jwt-design.md`; it wins over every other doc.
+
+- **Signing**: RS256. Only IAM holds the private key (Vault); verifiers use the public key from IAM's JWKS, chosen by the `kid` header. The verifier pins `alg` and requires `typ: at+jwt` (RFC 9068).
+- **Claims**: `iss`, `sub` (the `users.id` UUID), `aud`, `client_id`, `iat`, `exp`, `jti`, `sid`, `acr`, `scope` (space-separated, `<resource>:<read|write>`). No PII, no `roles`, no `kyc_level`.
+- **Lifetimes**: access token 15 min; refresh token 7 days idle and 30 days absolute; clock skew 60 s.
+- **Refresh tokens**: opaque 256-bit random strings, stored as SHA-256 hashes, sent in the JSON body in v1. Rotated on every use, with reuse detection: a used token presented again revokes the whole session (`sid`). Each login is one `auth_sessions` row (holding `acr`, the 30-day expiry and `revoked_at`) that every refresh and every revoke locks with `SELECT … FOR UPDATE`, so a revoke can never miss a token minted at the same moment.
+- **Revocation**: logout, logout-all, password change and fraud lock revoke the session row in IAM's DB and deny-list the `sid` in the gateway's Redis (via `banking.user.events`) for 960 s. If Redis is down, money-moving calls (transfers, payments) fail closed and everything else fails open. Logout is authenticated by the refresh token in the body (RFC 7009 style), so it works with an expired access token, and always returns `204`.
+- **2FA**: `acr` = `aal1` (password) or `aal2` (password + TOTP). Transfers and payments need `aal2`, else `403 /problems/insufficient-authentication-level`. A 2FA login is `200` + `mfa_token`, then `POST /v1/auth/mfa-verifications`. A refresh keeps the session's `acr`. Binding the first second factor needs proof beyond the password (a code to the contact details verified at onboarding); changing a factor or those contact details needs `aal2`; a new factor has a 24 h cool-down for new beneficiaries.
+- **Idempotency**: `/v1/auth/mfa-verifications`, `/v1/auth/refresh`, `/v1/auth/logout` and `/v1/auth/logout-all` take no `X-Idempotency-Key`, like login (ADR-004 and ADR-011 amended; list in `docs/patterns/idempotency.md`): the first two are single-use by design, the logouts naturally idempotent.
+
+### Alternatives Considered
+
+- **HS256**: rejected. One shared secret would sit in every verifier's config, and a leak of any one service's config could mint tokens for any user.
+- **Server-side sessions (session ID cookie)**: rejected. Every request would need a lookup in a shared session store; a JWT is verified locally with a public key.
+- **JWT refresh tokens**: rejected. They are valid by signature alone, so revoking one needs the same lookup that an opaque token gives for free.
+- **Short access TTL only, no deny-list**: rejected. A fraud lock would leave up to 16 min of access, including transfers.
+
+### Consequences
+
+- **Positive**:
+  - No call to IAM per request; services trust the gateway-verified claims
+  - A leaked verifier config can't forge tokens; key rotation touches only IAM
+  - A stolen refresh token gives at most one refresh and is detected at the next one
+  - A password alone can read data but never move money, because enrolling a second factor needs more than the password
+- **Negative**:
+  - One Redis lookup per request in the gateway, plus a Kafka consumer to fill the deny-list
+  - Two parallel refreshes from one client look like reuse and log the user out: clients must refresh one at a time
+  - An `aal2` session stays `aal2` for up to 30 days; per-transaction step-up is advanced work
+  - The gateway and IAM overviews still show old shapes until their days align them (list in `jwt-design.md`, "Docs still to align")
 
 ---
 

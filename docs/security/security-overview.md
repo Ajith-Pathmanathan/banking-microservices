@@ -61,99 +61,24 @@ Security is built into every component from the start, not added as an afterthou
 │       │                       │                                             │
 │       │                       ▼                                             │
 │       │              Extract claims:                                        │
-│       │              - user_id                                              │
-│       │              - roles                                                │
-│       │              - permissions                                          │
+│       │              - sub (user UUID)                                      │
+│       │              - scope                                                │
+│       │              - acr (aal1/aal2)                                      │
 │                                                                              │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### JWT Structure
+### Tokens
 
-```java
-// security/jwt/BankingTokenClaims.java
-@Data
-@Builder
-public class BankingTokenClaims {
+The token model is defined in **`docs/security/jwt-design.md`** (ADR-012); this is only a summary.
 
-    // Standard claims (from JWT)
-    private String sub;         // userID
-    private String jti;         // unique token ID
-    private Instant iat;
-    private Instant exp;
+- **Access token**: RS256-signed JWT, `typ: at+jwt`, `kid` from IAM's JWKS. Lives 15 min. Claims: `iss`, `sub` (user UUID), `aud`, `client_id`, `iat`, `exp`, `jti`, `sid`, `acr`, `scope`. No PII, no roles.
+- **Refresh token**: opaque, stored hashed in IAM's DB, rotated on every use with reuse detection. 7 days idle, 30 days absolute.
+- **Revocation**: the session is revoked in IAM (`auth_sessions`), which kills its refresh tokens; the gateway deny-lists its `sid` in Redis.
+- **2FA**: `acr` = `aal1` / `aal2`; money movement needs `aal2`. The login challenge is a single-use `mfa_token` (5 min, Redis).
+- **API keys** (partner access): not designed yet.
 
-    // User identity
-    private String email;
-    private String firstName;
-    private String lastName;
-
-    // Authorization
-    private List<String> roles;
-    private List<String> permissions;
-
-    // Security context
-    private String kycLevel;
-    private boolean twoFactorVerified;
-
-    // Audit
-    private String sessionId;
-    private String deviceId;
-}
-```
-
-### Token Configuration
-
-| Token Type | Lifetime | Storage | Rotation |
-|------------|----------|---------|----------|
-| Access Token | 15 minutes | Memory only | On refresh |
-| Refresh Token | 7 days | HTTP-only cookie + DB | On use |
-| 2FA Token | 5 minutes | Redis | Single use |
-| API Key | 1 year | Hashed in DB | Manual |
-
-### JWT Signing
-
-```java
-// security/jwt/JwtTokenService.java
-@Service
-@RequiredArgsConstructor
-public class JwtTokenService {
-
-    // Use RS256 (asymmetric): only IAM service holds the private key,
-    // all other services verify using the public key
-    private final RSAPrivateKey privateKey;
-    private final RSAPublicKey publicKey;
-
-    @Value("${app.jwt.issuer:banking-iam}")
-    private String issuer;
-
-    @Value("${app.jwt.access-ttl:PT15M}")
-    private Duration accessTtl;
-
-    public String generateAccessToken(User user) {
-        Instant now = Instant.now();
-        return JWT.create()
-                .withIssuer(issuer)
-                .withAudience("banking-api")
-                .withSubject(user.getId().toString())
-                .withJWTId(UUID.randomUUID().toString())
-                .withIssuedAt(now)
-                .withExpiresAt(now.plus(accessTtl))
-                .withClaim("email", user.getEmail())
-                .withClaim("roles", user.getRoleNames())
-                .withClaim("permissions", user.getPermissionNames())
-                .withClaim("kyc_level", user.getKycLevel().name())
-                .withClaim("2fa_verified", user.isTwoFactorVerified())
-                .sign(Algorithm.RSA256(publicKey, privateKey));
-    }
-
-    public DecodedJWT verifyToken(String token) {
-        return JWT.require(Algorithm.RSA256(publicKey, null))
-                .withIssuer(issuer)
-                .build()
-                .verify(token);
-    }
-}
-```
+Claim tables, lifetimes with reasons, the refresh flow and the verifier rules are in that doc only, so there is one source.
 
 ---
 

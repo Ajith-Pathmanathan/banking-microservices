@@ -390,7 +390,22 @@ Per-operation TTLs are kept only as a future idea (deferred to the advanced pass
 | Transfers | 24-48 hours |
 | Account Creation | 1 hour |
 | Password Reset | 15 minutes |
-| Login | No idempotency key (not a mutation of business state) |
+| Login | No idempotency key (see below) |
+
+### Endpoints without an idempotency key
+
+**Decision (Day 12)**: every `POST`, `PUT`, `PATCH` and `DELETE` takes `X-Idempotency-Key`, except these. This table is the one list; ADR-004, ADR-011 and ADR-012 point here.
+
+| Endpoint | Why no key |
+|---|---|
+| `POST /v1/auth/register` | No JWT to scope the key to. Idempotent by its data: `email` is unique, and the response is the same for a new or existing address |
+| `POST /v1/auth/login` | No JWT. Changes no business state; a retry just issues a fresh token pair |
+| `POST /v1/auth/mfa-verifications` | No JWT. The `mfa_token` is single-use, so a retry can't log in twice |
+| `POST /v1/auth/refresh` | No JWT (the access token may have expired). The refresh token is single-use; a cached response would hand out a refresh token twice |
+| `POST /v1/auth/logout` | Naturally idempotent: revoking a revoked session changes nothing, always `204` |
+| `POST /v1/auth/logout-all` | Naturally idempotent, same reason |
+
+(`docs/security/jwt-design.md` has the design of each.)
 
 ---
 

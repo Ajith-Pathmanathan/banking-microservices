@@ -264,8 +264,9 @@ Every `type` used in `v1`. A service may not return a `type` that is not in this
 | `/problems/invalid-cursor` | `400` | Invalid pagination cursor | `cursor` can't be decoded or parsed into a timestamp and an ID (see [Pagination](#pagination)) |
 | `/problems/idempotency-key-missing` | `400` | Idempotency key missing or malformed | Mutation without `X-Idempotency-Key`, or the value is not a UUID |
 | `/problems/authentication-required` | `401` | Authentication required | Token missing, expired, badly signed or revoked. Sends `WWW-Authenticate: Bearer` |
-| `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong) |
+| `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong), or wrong 2FA code on `/v1/auth/mfa-verifications` |
 | `/problems/insufficient-permissions` | `403` | Insufficient permissions | Caller's role or scope doesn't allow the operation |
+| `/problems/insufficient-authentication-level` | `403` | Stronger authentication required | Token's `acr` is below what the endpoint needs (money movement needs `aal2`). Carries `required_acr` |
 | `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product needs |
 | `/problems/email-not-verified` | `403` | Email not verified | Correct password on login, but the email link was never confirmed |
 | `/problems/user-locked` | `403` | User is locked | Correct password on login, but the user is locked or suspended |
