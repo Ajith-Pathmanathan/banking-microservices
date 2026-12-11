@@ -3,7 +3,7 @@
 The token model every service trusts. IAM issues the tokens; the API Gateway checks them on
 every request with IAM's public key; services behind the gateway read the claims they need.
 
-Sections: [Access token](#access-token) · Token lifetimes (T2) · Refresh flow (T3) ·
+Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · Refresh flow (T3) ·
 Logout and revocation (T4) · 2FA step-up (T5) · Why RS256, not HS256 (T6)
 
 ---
@@ -31,7 +31,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `aud` | `"banking-api"` | Audience: who the token is for. A token minted for another audience (an admin console, a partner API) is rejected here. | Gateway (must contain `banking-api`) |
 | `client_id` | `"banking-mobile"` | Which client app got the token (`banking-mobile`, `banking-web`). Required by RFC 9068. | Audit Service, rate limiting and fraud rules per client; not used for access decisions |
 | `iat` | `1796981400` | Issued at, seconds since epoch (2026-12-11 09:30:00 UTC). | Gateway (rejects tokens from the future, beyond clock skew); audit |
-| `exp` | `1796982300` | Expires at, seconds since epoch. `iat` + 900 (15 min; justified in T2). | Gateway (must be in the future, allowing ≤ 60 s skew) |
+| `exp` | `1796982300` | Expires at, seconds since epoch. `iat` + 900 (15 min; see [Lifetimes](#lifetimes)). | Gateway (must be in the future, allowing ≤ 60 s skew) |
 | `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this); the optional deny-list (T4) |
 | `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`, T3/T4); gateway deny-list (T4); audit |
 | `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (T5) |
@@ -150,3 +150,50 @@ endpoints; they never trust a user ID sent in a header or body instead of the to
 - `docs/services/api-gateway/overview.md`: the authorities converter reads the `roles` claim with
   a `ROLE_` prefix. Use the default `scope` → `SCOPE_` mapping, and require `typ: at+jwt`.
 - `docs/services/iam/overview.md`: token examples with `roles` and `usr_…` IDs.
+
+---
+
+## Lifetimes
+
+| Setting | Value | Why |
+|---|---|---|
+| Access token TTL | **15 min** (`expires_in: 900`) | A stolen access token can't be revoked (it is checked locally, with no call to IAM), so its TTL is the longest a thief can use it: at most 15 min of reading balances or, with `acr: aal2`, starting transfers. The customer never sees this number: the app refreshes silently in the background. Shorter (5 min) quadruples refresh traffic to IAM for little gain once logout revokes the refresh token (T4). |
+| Refresh token idle timeout | **7 days** | A phone left in a drawer, or a refresh token copied from an old backup, stops working after a week of no use. Someone who opens the banking app at least once a week (most active customers) never has to type a password. Every refresh resets this clock, because rotation (T3) issues a new refresh token each time. |
+| Refresh token absolute lifetime | **30 days** from login | Even a session used every day ends after 30 days, and the customer types their password (and does 2FA) again. This caps how long a stolen-but-undetected refresh token chain can live, and re-checks the user regularly: a changed password, a locked account or a new 2FA requirement takes effect within a month at most. Rotation never extends it: every refresh token in a session (`sid`) carries the session's original 30-day deadline. |
+| Clock skew allowed | **60 s** | Gateway and IAM run on different hosts with NTP-synced clocks, usually a few ms apart; 60 s covers a badly drifted node without breaking valid tokens. It adds to the theft window, so it stays small: a stolen access token lives at most 15 min + 60 s = 16 min. |
+
+**Why 15 min is what makes logout work.** Logout (T4) revokes the refresh token in IAM's DB, but
+it can't touch access tokens already issued. The short access TTL is what makes that good
+enough: after logout, or after IAM revokes a session because a phone was reported stolen, the
+access token in hand dies by itself within ≤ 16 min, and no new one can be minted. A Redis
+deny-list (T4) closes that last gap only for the cases that can't wait.
+
+**Key rotation uses the same number.** Step 3 of the JWT key rollover in
+`docs/security/secret-rotation.md` waits "at least one access-token lifetime (15 min) plus clock
+skew" before removing the old key: that is 15 min + 60 s, the numbers above. If the access TTL
+ever changes, that wait changes with it.
+
+### Settling 7 days vs 30 days
+
+The roadmap says refresh tokens live 30 days; `security-overview.md` and the IAM overview say
+7 days. They are describing two different limits with one number each. Both are kept: **7 days
+idle, 30 days absolute.** A single 7-day limit with rotation would let an active session live
+forever (each refresh starts a new 7 days); a single 30-day limit would leave an unused token
+on a lost phone working for a month.
+
+This needs two timestamps in IAM, not the one `expires_at` in the IAM overview's
+`refresh_tokens` table: an idle expiry per token (`issued_at + 7 d`) and an absolute expiry per
+session (`login_at + 30 d`, the same for every token with that `sid`). A refresh is accepted only
+if both are in the future. The schema is designed in T3.
+
+### Follow-ups for T6 (lifetimes)
+
+- `docs/security/security-overview.md`, "Token Configuration" table: "Refresh Token | 7 days"
+  → "7 days idle, 30 days absolute".
+- `docs/services/iam/overview.md`, "Token Lifetimes" table: same change; `refresh_tokens` gets an
+  absolute-expiry column per session (T3).
+- `learning/ENTERPRISE_ROADMAP.md`, IAM implementation day: "Generate refresh token (30 day
+  expiry)" and `saveRefreshToken(…, expiresIn=30days)` → 7-day idle expiry plus a 30-day session
+  deadline.
+- Already consistent, no change: `expires_in: 900` in `docs/api/core-endpoints.md` and the IAM
+  overview; the 15-minute wait in `docs/security/secret-rotation.md`.
