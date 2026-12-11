@@ -4,7 +4,7 @@ The token model every service trusts. IAM issues the tokens; the API Gateway che
 every request with IAM's public key; services behind the gateway read the claims they need.
 
 Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · [Refresh flow](#refresh-flow) ·
-[Logout and revocation](#logout-and-revocation) · [2FA and acr](#2fa-and-acr) · Why RS256, not HS256 (T6)
+[Logout and revocation](#logout-and-revocation) · [2FA and acr](#2fa-and-acr) · [Why RS256, not HS256](#why-rs256-not-hs256)
 
 ---
 
@@ -32,8 +32,8 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `client_id` | `"banking-mobile"` | Which client app got the token (`banking-mobile`, `banking-web`). Required by RFC 9068. | Audit Service, rate limiting and fraud rules per client; not used for access decisions |
 | `iat` | `1796981400` | Issued at, seconds since epoch (2026-12-11 09:30:00 UTC). | Gateway (rejects tokens from the future, beyond clock skew); audit |
 | `exp` | `1796982300` | Expires at, seconds since epoch. `iat` + 900 (15 min; see [Lifetimes](#lifetimes)). | Gateway (must be in the future, allowing ≤ 60 s skew) |
-| `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this); the optional deny-list (T4) |
-| `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`, T3/T4); gateway deny-list (T4); audit |
+| `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this) |
+| `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`); gateway [deny-list](#logout-and-revocation); audit |
 | `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (see [2FA and acr](#2fa-and-acr)) |
 | `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<read\|write>`. | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
 
@@ -74,9 +74,9 @@ The test for each one: does a service need it to decide **this** request, every 
 | `kyc_level` | Only one endpoint needs it (`POST /v1/accounts`, `403 /problems/kyc-level-too-low`), and opening an account is rare. KYC can also go **up** in the middle of a session (verification finishes), and a token claim would stay stale for up to 15 min. The Account Service asks IAM over gRPC at the moment it opens the account, so the answer is always current. |
 | `email`, `first_name`, `last_name`, `phone_number`, `date_of_birth` | PII. The payload ends up in gateway logs, browser storage and crash reports, readable by anyone. The client reads the profile with `GET /v1/users/me`. |
 | Account numbers / account IDs | PII-adjacent, and they change (new account opened) while the token lives. Ownership is checked against the database, not the token. |
-| `status`, `email_verified` | Checked at login and refresh: a locked or unverified user never gets a token. Locking a user mid-session is handled by revocation (T4), not by a claim. |
-| `two_factor_verified` / `2fa_verified` | Replaced by `acr`, a standard claim with levels instead of a boolean (T5). |
-| `auth_time` | Not needed for the basic step-up rule (`acr` alone). Considered again in T5 if step-up needs "2FA in the last N minutes". |
+| `status`, `email_verified` | Checked at login and refresh: a locked or unverified user never gets a token. Locking a user mid-session is handled by [revocation](#logout-and-revocation), not by a claim. |
+| A 2FA boolean (`2fa_verified`) | Replaced by `acr`, a standard claim with levels instead of a yes/no (see [2FA and acr](#2fa-and-acr)). |
+| `auth_time` | Not needed for the basic step-up rule (`acr` alone). To add if step-up ever needs "2FA in the last N minutes" (see [2FA and acr](#2fa-and-acr)). |
 | `nbf` | Always equal to `iat` here (see above). |
 
 ### Full example
@@ -116,7 +116,7 @@ Decoded payload:
 ```
 
 Header + payload are about 600 bytes encoded; with the RS256 signature (2048-bit key, 342
-characters) the whole token is about 940 bytes. `scope` is the largest claim, about 40% of the
+characters) the whole token is about 940 bytes. `scope` is the largest claim, about 30% of the
 payload: the first thing to shorten if the size ever matters.
 
 ### Verifier rules
@@ -142,31 +142,22 @@ Only after these pass does the gateway look at `scope` (route allowed?) and pass
 Services behind the gateway check `scope`, `acr` and ownership against `sub` for their own
 endpoints; they never trust a user ID sent in a header or body instead of the token.
 
-### Follow-ups for T6 (old docs that disagree)
-
-- `docs/security/security-overview.md`: the `BankingTokenClaims` class and `generateAccessToken`
-  put `email`, `roles`, `permissions`, `kyc_level` and `2fa_verified` in the token. Replace with
-  the claims above.
-- `docs/services/api-gateway/overview.md`: the authorities converter reads the `roles` claim with
-  a `ROLE_` prefix. Use the default `scope` → `SCOPE_` mapping, and require `typ: at+jwt`.
-- `docs/services/iam/overview.md`: token examples with `roles` and `usr_…` IDs.
-
 ---
 
 ## Lifetimes
 
 | Setting | Value | Why |
 |---|---|---|
-| Access token TTL | **15 min** (`expires_in: 900`) | A stolen access token can't be revoked (it is checked locally, with no call to IAM), so its TTL is the longest a thief can use it: at most 15 min of reading balances or, with `acr: aal2`, starting transfers. The customer never sees this number: the app refreshes silently in the background. Shorter (5 min) quadruples refresh traffic to IAM for little gain once logout revokes the refresh token (T4). |
-| Refresh token idle timeout | **7 days** | A phone left in a drawer, or a refresh token copied from an old backup, stops working after a week of no use. Someone who opens the banking app at least once a week (most active customers) never has to type a password. Every refresh resets this clock, because rotation (T3) issues a new refresh token each time. |
-| Refresh token absolute lifetime | **30 days** from login | Even a session used every day ends after 30 days, and the customer types their password (and does 2FA) again. This caps how long a stolen-but-undetected refresh token chain can live, and re-checks the user regularly: a changed password, a locked account or a new 2FA requirement takes effect within a month at most. Rotation never extends it: every refresh token in a session (`sid`) carries the session's original 30-day deadline. |
+| Access token TTL | **15 min** (`expires_in: 900`) | A stolen access token can't be revoked (it is checked locally, with no call to IAM), so its TTL is the longest a thief can use it: at most 15 min of reading balances or, with `acr: aal2`, starting transfers. The customer never sees this number: the app refreshes silently in the background. Shorter (5 min) quadruples refresh traffic to IAM for little gain once logout revokes the session (see [Logout and revocation](#logout-and-revocation)). |
+| Refresh token idle timeout | **7 days** | A phone left in a drawer, or a refresh token copied from an old backup, stops working after a week of no use. Someone who opens the banking app at least once a week (most active customers) never has to type a password. Every refresh resets this clock, because rotation (see [Refresh flow](#refresh-flow)) issues a new refresh token each time. |
+| Refresh token absolute lifetime | **30 days** from login | Even a session used every day ends after 30 days, and the customer types their password (and does 2FA) again. This caps how long a stolen-but-undetected refresh token chain can live, and re-checks the user regularly: a changed password, a locked account or a new 2FA requirement takes effect within a month at most. Rotation never extends it: the deadline is stored once on the session row, which a refresh never changes. |
 | Clock skew allowed | **60 s** | Gateway and IAM run on different hosts with NTP-synced clocks, usually a few ms apart; 60 s covers a badly drifted node without breaking valid tokens. It adds to the theft window, so it stays small: a stolen access token lives at most 15 min + 60 s = 16 min. |
 
-**Why 15 min is what makes logout work.** Logout (T4) revokes the refresh token in IAM's DB, but
+**Why 15 min is what makes logout work.** Logout revokes the session in IAM's DB, but
 it can't touch access tokens already issued. The short access TTL is what makes that good
 enough: after logout, or after IAM revokes a session because a phone was reported stolen, the
-access token in hand dies by itself within ≤ 16 min, and no new one can be minted. A Redis
-deny-list (T4) closes that last gap only for the cases that can't wait.
+access token in hand dies by itself within ≤ 16 min, and no new one can be minted. The Redis
+[deny-list](#logout-and-revocation) closes that last gap only for the cases that can't wait.
 
 **Key rotation uses the same number.** Step 3 of the JWT key rollover in
 `docs/security/secret-rotation.md` waits "at least one access-token lifetime (15 min) plus clock
@@ -182,21 +173,9 @@ forever (each refresh starts a new 7 days); a single 30-day limit would leave an
 on a lost phone working for a month.
 
 This needs two timestamps in IAM, not the one `expires_at` in the IAM overview's
-`refresh_tokens` table: an idle expiry per token (`issued_at + 7 d`) and an absolute expiry per
-session (`login_at + 30 d`, the same for every token with that `sid`). A refresh is accepted only
-if both are in the future. The schema is designed in T3.
-
-### Follow-ups for T6 (lifetimes)
-
-- `docs/security/security-overview.md`, "Token Configuration" table: "Refresh Token | 7 days"
-  → "7 days idle, 30 days absolute".
-- `docs/services/iam/overview.md`, "Token Lifetimes" table: same change; `refresh_tokens` gets an
-  absolute-expiry column per session (T3).
-- `learning/ENTERPRISE_ROADMAP.md`, IAM implementation day: "Generate refresh token (30 day
-  expiry)" and `saveRefreshToken(…, expiresIn=30days)` → 7-day idle expiry plus a 30-day session
-  deadline.
-- Already consistent, no change: `expires_in: 900` in `docs/api/core-endpoints.md` and the IAM
-  overview; the 15-minute wait in `docs/security/secret-rotation.md`.
+`refresh_tokens` table: an idle expiry per token (`refresh_tokens.expires_at`, created + 7 d) and
+an absolute expiry per session (`auth_sessions.expires_at`, login + 30 d). A refresh is accepted
+only if both are in the future (see the [storage sketch](#storage-sketch-iam-auth_sessions-and-refresh_tokens)).
 
 ---
 
@@ -223,32 +202,56 @@ Security BCP (RFC 9700 §4.14).
   cookie only helps a browser and brings CSRF protection with it, so it waits for the web app
   (with PKCE, deferred to the advanced pass).
 
-### Storage sketch (IAM, `refresh_tokens`)
+### Storage sketch (IAM, `auth_sessions` and `refresh_tokens`)
 
-Not the migration (that comes on the IAM days): the columns and why.
+Not the migration (that comes on the IAM days): the tables and why. One row per **login**
+(the session, the "family"), and one row per **refresh token** issued in it.
+
+`auth_sessions`: everything that belongs to the login, stored once.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `id` | `UUID` PK | One row per refresh token ever issued |
+| `id` | `UUID` PK | The session. Equals the access token's `sid` |
 | `user_id` | `UUID NOT NULL` → `users(id)` | Whose session |
-| `session_id` | `UUID NOT NULL` | The "family": every token from one login and its refreshes. Equals the access token's `sid` |
+| `acr` | `VARCHAR(10) NOT NULL` | `aal1` / `aal2` from the login; never changes (see [2FA and acr](#2fa-and-acr)) |
+| `created_at` | `TIMESTAMPTZ NOT NULL` | Login time |
+| `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)) |
+| `revoked_at` | `TIMESTAMPTZ` | Set by logout, logout-all, password change, fraud lock, reuse detection. Not null = every token of the session is dead |
+| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse` |
+
+`refresh_tokens`: one row per token ever issued.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | `UUID` PK | The token |
+| `session_id` | `UUID NOT NULL` → `auth_sessions(id)` | Its session |
 | `token_hash` | `CHAR(64) NOT NULL` **`UNIQUE`** | Hex SHA-256 of the token. The `UNIQUE` index is also the lookup index for refresh |
 | `created_at` | `TIMESTAMPTZ NOT NULL` | When issued |
-| `expires_at` | `TIMESTAMPTZ NOT NULL` | Idle expiry: `created_at + 7 d` (see [Lifetimes](#lifetimes)) |
-| `session_expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: login time + 30 d, copied unchanged into every token of the session |
-| `acr` | `VARCHAR(10) NOT NULL` | `aal1` / `aal2` from the login, copied unchanged into every token of the session (see [2FA and acr](#2fa-and-acr)) |
+| `expires_at` | `TIMESTAMPTZ NOT NULL` | Idle expiry: `created_at + 7 d` |
 | `used_at` | `TIMESTAMPTZ` | Set when this token is exchanged. Not null = may never be accepted again |
-| `revoked_at` | `TIMESTAMPTZ` | Set by logout, reuse detection, password change, user lock |
 | `replaced_by` | `UUID` → `refresh_tokens(id)` | The token this one was exchanged for (helps the audit trail) |
 
 Indexes:
-- `UNIQUE (token_hash)`: every refresh finds its row by hash, and a collision (practically
-  impossible with 256 bits) fails loudly instead of matching two rows.
-- `(session_id)`: reuse detection and logout revoke a whole session at once.
-- `(user_id)`: "log out everywhere" and revoke-on-password-change.
+- `refresh_tokens UNIQUE (token_hash)`: every refresh finds its row by hash, and a collision
+  (practically impossible with 256 bits) fails loudly instead of matching two rows.
+- `refresh_tokens (session_id)`: the audit trail of one session.
+- `auth_sessions (user_id) WHERE revoked_at IS NULL`: "log out everywhere" and
+  revoke-on-password-change find the user's live sessions.
+
+**Why revocation lives on the session row, not on the token rows.** Revoking with
+`UPDATE refresh_tokens SET revoked_at = now() WHERE session_id = :sid` looks complete, but it
+isn't. In PostgreSQL's READ COMMITTED, that `UPDATE` only sees rows that existed when it
+started. A refresh of the same session that is running at that moment inserts its new token
+**after** that, so the new token is never revoked: a live token in a "revoked" session.
+(Reproduced on PostgreSQL 15 in the Day 12 review.) With one session row that every refresh
+locks (`SELECT … FOR UPDATE`) and every revoke updates, the two can't overlap: either the revoke
+waits for the refresh and the new token dies with the session, or the refresh waits for the
+revoke and sees `revoked_at`. It is Day 7's `SELECT … FOR UPDATE` on the account row, applied
+to a login session.
 
 Rows are never deleted on use; they are the evidence trail for "which device refreshed when".
-A cleanup job removes rows whose `session_expires_at` is long past (retention set with Audit).
+A cleanup job removes sessions (and their tokens) whose `expires_at` is long past (retention
+set with Audit).
 
 ### `POST /v1/auth/refresh`
 
@@ -285,46 +288,52 @@ Steps, in IAM:
 1. `hash = SHA-256(refresh_token)`.
 2. **Begin transaction.** `SELECT … FROM refresh_tokens WHERE token_hash = :hash`.
    No row → `401`.
-3. `used_at IS NOT NULL` → **reuse detected**: go to [Reuse detection](#reuse-detection).
-4. `revoked_at IS NOT NULL`, or `expires_at <= now()`, or `session_expires_at <= now()` →
-   `401`.
-5. Load the user: `status = 'active'` and not locked, else revoke the session and `401` (a
+3. **Lock the session:** `SELECT … FROM auth_sessions WHERE id = :session_id FOR UPDATE`. From
+   here on, every refresh and every revoke of this session runs one at a time.
+4. Session `revoked_at IS NOT NULL` or `expires_at <= now()` (30-day absolute) → `401`.
+5. Token `used_at IS NOT NULL` → **reuse detected**: go to [Reuse detection](#reuse-detection).
+6. Token `expires_at <= now()` (7-day idle) → `401`.
+7. Load the user: `status = 'active'` and not locked, else revoke the session and `401` (a
    suspended user's session ends at the next refresh, ≤ 15 min).
-6. **Claim the token:**
-   `UPDATE refresh_tokens SET used_at = now() WHERE id = :id AND used_at IS NULL AND revoked_at IS NULL`.
-   Row count must be **1**. Row count 0 means a parallel request got there first: treat it as
-   reuse (step 3). This is Day 7's optimistic locking applied to tokens: the `WHERE` re-checks
-   the state we read, and the count proves we won.
-7. Insert the new row: new random token, same `user_id`, `session_id` and
-   `session_expires_at`, `expires_at = now() + 7 d`; set the old row's `replaced_by`.
-8. **Commit**, then sign the new access token (same `sid`, a fresh `jti`, the `acr` of the
-   session's login) and return both.
+8. **Claim the token:**
+   `UPDATE refresh_tokens SET used_at = now() WHERE id = :id AND used_at IS NULL`.
+   Row count must be **1**. With the session lock held it always is; the check stays as a
+   safety net, so a bug in the locking can never mint two pairs from one token.
+9. Insert the new row: new random token, same `session_id`, `expires_at = now() + 7 d`; set the
+   old row's `replaced_by`.
+10. **Commit**, then sign the new access token (same `sid`, a fresh `jti`, the session's `acr`)
+    and return both.
 
-Steps 6 and 7 are one transaction: either the old token is used **and** a new one exists, or
-neither. Without the row-count check, two parallel refreshes would both read `used_at IS NULL`
-and both mint a token pair from one refresh token.
+Steps 8 and 9 are one transaction: either the old token is used **and** a new one exists, or
+neither. Two parallel refreshes with the same token queue on the session lock: the first wins,
+the second then finds `used_at` set and is treated as reuse (see "False alarms" below).
 
 ### Reuse detection
 
 A used token can come back for only two reasons: someone copied it, or a bug. IAM can't
 tell whether the copy is in the attacker's hands or the user's, so it trusts neither:
 
-1. `UPDATE refresh_tokens SET revoked_at = now() WHERE session_id = :sid AND revoked_at IS NULL`
-   (every token of the family, including the newest one, whoever holds it).
-2. Publish a `banking.user.events` "session revoked (refresh token reuse)" event for Audit and
-   Notification.
-3. Return `401` `/problems/authentication-required`.
+1. `UPDATE auth_sessions SET revoked_at = now(), revoke_reason = 'refresh_token_reuse' WHERE id = :sid`
+   (one row, already locked in step 3). Every token of the family, including the newest one,
+   whoever holds it, is dead from this commit on, because every refresh checks the session.
+2. In the same transaction, write the `session.revoked` event to the outbox for the gateway's
+   deny-list, Audit and Notification (see [Logout and revocation](#logout-and-revocation)).
+3. Commit, then return `401` `/problems/authentication-required`.
 
 The revoke must **commit even though the request fails**. In Spring, throwing the `401`
-exception inside the same `@Transactional` method rolls the revoke back; do the revoke in its
-own transaction (`REQUIRES_NEW`) or commit before mapping to the error.
+exception from the `@Transactional` method rolls the revoke back. Don't fix that with
+`REQUIRES_NEW`: the outer transaction holds the session lock from step 3, so a new inner
+transaction updating the same row would wait for it forever (a self-deadlock). Instead, return
+a result (e.g. a sealed `RefreshOutcome` with a `ReuseDetected` case) so the transaction
+commits, and map it to `401` in the controller; or mark the exception
+`@Transactional(noRollbackFor = RefreshTokenReuseException.class)`.
 
 **What the real user experiences:** the app's next refresh fails with `401`, it drops its
 tokens and shows the login screen ("For your security, please log in again"), and the user
 gets a push or email: "We signed you out on all sessions of this device because of unusual
 activity. If this wasn't you, change your password." Any access token already issued (to the
-user or the attacker) still works until its `exp`, ≤ 16 min; T4's deny-list on `sid` can cut
-that short.
+user or the attacker) would work until its `exp`, ≤ 16 min; the [deny-list](#logout-and-revocation)
+on `sid` cuts that to seconds.
 
 **False alarms.** An app that sends two refreshes at once (two screens waking up together), or
 retries after the response was lost on a bad network, presents a used token and gets logged
@@ -340,26 +349,26 @@ sequenceDiagram
     actor U as User's app
     actor A as Attacker
     participant IAM
-    participant DB as IAM DB (refresh_tokens)
+    participant DB as IAM DB (auth_sessions, refresh_tokens)
 
     U->>IAM: POST /v1/auth/login (email, password)
-    IAM->>DB: INSERT RT1 (session S)
+    IAM->>DB: INSERT session S + RT1
     IAM-->>U: 200 AT1 + RT1
 
     Note over U,A: RT1 is copied (malware, backup, logs)
 
     U->>IAM: POST /v1/auth/refresh (RT1)
-    IAM->>DB: UPDATE RT1 SET used_at WHERE used_at IS NULL → 1 row
+    IAM->>DB: lock session S (FOR UPDATE), claim RT1 → 1 row
     IAM->>DB: INSERT RT2 (session S)
     IAM-->>U: 200 AT2 + RT2
 
     A->>IAM: POST /v1/auth/refresh (RT1)
-    IAM->>DB: SELECT RT1 → used_at is set: reuse
-    IAM->>DB: UPDATE all tokens of session S SET revoked_at
+    IAM->>DB: lock session S, RT1 has used_at: reuse
+    IAM->>DB: UPDATE auth_sessions S SET revoked_at
     IAM-->>A: 401 authentication-required
 
     U->>IAM: POST /v1/auth/refresh (RT2)
-    IAM->>DB: SELECT RT2 → revoked
+    IAM->>DB: lock session S → revoked
     IAM-->>U: 401 → login screen, "please log in again"
 ```
 
@@ -379,24 +388,15 @@ Either way a stolen refresh token gives at most one refresh, and the theft is de
 next refresh by whoever comes second. If the user never opens the app again, the stolen chain
 still dies at the 7-day idle or 30-day absolute limit.
 
-### Follow-ups for T6 (refresh flow)
-
-- `docs/api/core-endpoints.md`, login example: `refresh_token` shows a `<uuid>.<secret>` value;
-  use a 43-character base64url string like the examples above.
-- `docs/services/iam/overview.md`: the `refresh_tokens` table lacks `session_id`, `used_at`,
-  `session_expires_at`, `replaced_by` and a `UNIQUE` on `token_hash`; `token_hash` is
-  `VARCHAR(255)` with a plain index. Replace with the sketch above.
-- `docs/security/security-overview.md` and the IAM overview: refresh token storage "HTTP-only
-  cookie" → JSON body for v1.
-
 ---
 
 ## Logout and revocation
 
 Two things can be revoked, and they behave differently:
 
-- **Refresh tokens** live in IAM's DB. Revoking them is one `UPDATE … SET revoked_at = now()`,
-  effective at once: no new access token can be minted.
+- **Sessions and their refresh tokens** live in IAM's DB. Revoking a session is one
+  `UPDATE auth_sessions SET revoked_at = now()` on its row (taking the same lock as a refresh),
+  effective at once: no new access token can be minted from it.
 - **Access tokens already issued** are checked by the gateway with the public key alone. IAM
   can't reach into them; left alone they keep working until `exp` (≤ 15 min + 60 s skew = 16 min).
 
@@ -413,7 +413,7 @@ Two things can be revoked, and they behave differently:
 
 How it works:
 
-1. IAM revokes the refresh tokens in its DB and, in the same transaction, writes a
+1. IAM revokes the session row(s) in its DB and, in the same transaction, writes a
    `session.revoked` event `{user_id, sids[], reason}` to its outbox, which publishes it to
    `banking.user.events`. (Gateway Redis is the gateway's own store: IAM never writes to it
    directly.)
@@ -428,54 +428,55 @@ Propagation is the outbox poll + Kafka + one Redis write: about a second, writte
 "≤ 5 s" to leave room for a slow consumer.
 
 **If Redis is down:** the gateway can't tell whether a session is revoked.
-- **Reads (`GET`) fail open:** the request is let through, and an alert fires. The worst case
+- **Everything else fails open** (reads, and `POST /v1/accounts`, which moves no money): the
+  request is let through, and an alert fires. The worst case
   is the old bound from option (a), 16 min of read access, while turning a Redis outage into
   "nobody can see their balance" would make the cache a single point of failure for the whole
   bank. (Spring Cloud Gateway's Redis rate limiter fails open in the same situation.)
-- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`, `POST /v1/accounts`) fail
-  closed:** `503` `/problems/service-unavailable` with `Retry-After`. A revoked token must
+- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`) fail closed:** `503` `/problems/service-unavailable` with `Retry-After`. A revoked token must
   never move money; customers can retry in a minute.
 
 ### The three cases
 
-| | What IAM does to refresh tokens | Access tokens already issued | Old token can still call `GET /v1/accounts` for |
+| | What IAM revokes | Access tokens already issued | Old token can still call `GET /v1/accounts` for |
 |---|---|---|---|
-| **`POST /v1/auth/logout`** (this device) | Revokes every token of this `sid` | `sid` deny-listed | **≤ 5 s** (Redis down: ≤ 16 min) |
-| **`POST /v1/auth/logout-all`**, or password change / reset | Revokes every token of every session of the user (`WHERE user_id = :sub AND revoked_at IS NULL`) | Every one of those `sid`s deny-listed | **≤ 5 s** on every device (Redis down: ≤ 16 min) |
+| **`POST /v1/auth/logout`** (this device) | This session (its `auth_sessions` row) | `sid` deny-listed | **≤ 5 s** (Redis down: ≤ 16 min) |
+| **`POST /v1/auth/logout-all`**, or password change / reset | Every live session of the user (`UPDATE auth_sessions … WHERE user_id = :sub AND revoked_at IS NULL`) | Every one of those `sid`s deny-listed | **≤ 5 s** on every device (Redis down: ≤ 16 min) |
 | **Fraud lock** (fraud team suspends the user) | `users.status = 'suspended'` **and** all sessions revoked, as above | Every `sid` deny-listed; `reason = fraud_lock` | **≤ 5 s** (Redis down: ≤ 16 min of reads, but **0** money movement, which fails closed) |
 
 Case details:
 
-- **Logout.** `POST /v1/auth/logout`, `Authorization: Bearer <access_token>`, no body: the `sid`
-  comes from the token, so the client can't log out someone else's session. `204`. Logging out
-  twice changes nothing; the second call usually gets `401` (its `sid` is already deny-listed),
-  and the client treats that as "logged out" too. The client deletes both tokens locally
-  whatever the answer.
-- **Logout everywhere / password change.** `POST /v1/auth/logout-all` (same headers, `204`). A
-  password change or reset also revokes every session, the current one included: the app logs
-  in again with the new password. A thief holding a session from the old password is out.
+- **Logout.** `POST /v1/auth/logout` with the refresh token in the body,
+  `{ "refresh_token": "…" }`, like OAuth token revocation (RFC 7009). IAM hashes it, finds its
+  session and revokes it. No `Authorization` needed: when a user taps "Log out" after the app
+  was idle, the access token has usually expired, and a logout that depended on it would fail
+  while the session stayed alive for days. Holding the refresh token is the proof: whoever has
+  it could use it anyway, so letting them end the session gives them nothing. Always `204`,
+  also for an unknown, expired or already revoked token, so logout can't be used to test
+  whether a token is valid. The client deletes both tokens locally whatever the answer.
+- **Logout everywhere / password change.** `POST /v1/auth/logout-all` with
+  `Authorization: Bearer <access_token>` (`sub` comes from it; if it has expired, the app
+  refreshes first), `204`. A password change or reset also revokes every session, the current
+  one included: the app logs in again with the new password. A thief holding a session from the
+  old password is out.
+- **No `X-Idempotency-Key`** on either: both are naturally idempotent (revoking a revoked
+  session changes nothing). The full list of auth endpoints without a key is in
+  `docs/patterns/idempotency.md`.
 - **Fraud lock.** Not a customer endpoint: an internal IAM call from the fraud/ops tools
   (gRPC, staff only, audited). The suspended status also blocks login (`403`
-  `/problems/user-locked`) and refresh ([step 5](#post-v1authrefresh)), so the user can't get a
+  `/problems/user-locked`) and refresh ([step 7](#post-v1authrefresh)), so the user can't get a
   new token while the case is open. Notification tells the customer to call the bank.
 
 Reuse detection in the [refresh flow](#reuse-detection) is a fourth trigger: it revokes one
 `sid` exactly like logout, with `reason = refresh_token_reuse`.
-
-### Follow-ups for T6 (revocation)
-
-- `docs/services/iam/overview.md`, `POST /auth/logout`: drop the `refresh_token` body (the `sid`
-  in the access token identifies the session), and use `/v1/auth/…` paths.
-- `docs/services/api-gateway/overview.md`: add the `revoked:sid:<sid>` check after JWT
-  validation, the `banking.user.events` consumer, and the fail-open/fail-closed rule per route.
 
 ---
 
 ## 2FA and acr
 
 `acr` (authentication context class) says **how** the user proved who they are. Services
-decide on it; a boolean like `two_factor_verified` set once at login and never re-checked is
-what this replaces.
+decide on it; a yes/no `2fa_verified` flag set once at login and never re-checked is what
+this replaces.
 
 ### Levels
 
@@ -486,14 +487,33 @@ what this replaces.
 
 Names are NIST SP 800-63B's authenticator assurance levels, so an auditor reads them without a
 glossary. v1's second factor is TOTP (RFC 6238, 6 digits, 30 s step, ±1 step allowed, a code
-can't be used twice). SMS is not offered: SIM swap makes it weak for a bank. Enrolment (QR code,
-recovery codes) is designed with the IAM service.
+can't be used twice). SMS is not offered: SIM swap makes it weak for a bank. The enrolment
+screens (QR code, recovery codes) are designed with the IAM service, under the rules below.
+
+### Enrolling a second factor
+
+`aal2` is only as strong as the step that binds the factor to the user. Someone with only the
+stolen password gets an `aal1` session. If that session could register a TOTP app, the attacker
+would enrol their own phone, log in again at `aal2` and move money, and every check in this
+design would pass. So, whatever the screens look like:
+
+1. **The first factor needs proof beyond the password.** An `aal1` session alone can't bind it:
+   binding also needs a one-time code sent to the email address or phone number verified at
+   onboarding, or happens inside the onboarding/KYC flow itself.
+2. **Adding, replacing or removing a factor** when the user already has one needs `aal2`.
+   Losing the only factor goes through recovery codes or a support process with identity
+   checks, never through `aal1`.
+3. **The contact details used in rule 1** (email, phone) can only be changed at `aal2`,
+   otherwise rule 1 can be bypassed by changing them first.
+4. **Cool-down and notice:** a newly bound factor can't authorise payments to beneficiaries
+   added in the next 24 h, and every enrolment is announced on the existing channels ("A new
+   authenticator was added. Not you? Call us.").
 
 ### Which endpoint needs which level
 
 | Endpoints (`docs/api/core-endpoints.md`) | Required `acr` | Why |
 |---|---|---|
-| Reads: 4, 5, 6, 7, 9 and `GET /v1/users/me` | `aal1` | Seeing your own data; a stolen password alone can't move money |
+| Reads: 4, 5, 6, 7, 9 and `GET /v1/users/me` | `aal1` | Seeing your own data. A stolen password alone can't move money, as long as enrolment follows the [rules above](#enrolling-a-second-factor) |
 | 3 `POST /v1/accounts` | `aal1` | Opens an empty account in the user's own name: no money moves, and the KYC check guards it |
 | 8 `POST /v1/transfers` | **`aal2`** | Moves money |
 | 10 `POST /v1/payments` | **`aal2`** | Moves money out of the bank, hard to recall |
@@ -527,7 +547,8 @@ Content-Type: application/problem+json
 ("authenticated, but not allowed"). RFC 9470 (OAuth step-up) uses `401` with
 `WWW-Authenticate: Bearer error="insufficient_user_authentication"`, but our clients answer
 every `401` by refreshing the token, and a refresh keeps `aal1`: the app would loop. On this
-`403` the app sends the user to log in with 2FA (or to set it up, if they have none).
+`403` the app sends the user to log in with 2FA (or to enrolment, if they have no second
+factor yet).
 
 ### Login when the user has 2FA on
 
@@ -573,9 +594,9 @@ login again).
 
 ### Refresh keeps the login's `acr`
 
-The `acr` is a property of the **session**: IAM stores it on every refresh token row of the
-session ([storage sketch](#storage-sketch-iam-refresh_tokens)), and a refresh copies it into the
-new access token. Refreshing never upgrades a password-only session to `aal2`, and never
+The `acr` is a property of the **session**: IAM stores it once on the session row
+([storage sketch](#storage-sketch-iam-auth_sessions-and-refresh_tokens)), and every refresh copies
+it into the new access token. Refreshing never upgrades a password-only session to `aal2`, and never
 downgrades an `aal2` one. The only way to `aal2` is to enter a code.
 
 Consequence: an `aal2` session stays `aal2` for up to 30 days (absolute lifetime). v1 accepts
@@ -583,9 +604,49 @@ that because transfers are also bounded by limits (`/problems/limit-exceeded`) a
 revocation rules above. Asking for the code again per transfer, or after N minutes
 (`auth_time`), is the advanced step-up (PSD2 dynamic linking).
 
-### Follow-ups for T6 (2FA)
+---
 
-- `docs/services/iam/overview.md`: login's `202` with `requires_2fa` / `2fa_token` → `200` with
-  `mfa_required` / `mfa_token`; the 2FA verify endpoint → `POST /v1/auth/mfa-verifications`.
-- `docs/security/security-overview.md`: `2fa_verified` claim → `acr`; "2FA Token" row →
-  `mfa_token`, opaque, 5 min, Redis, single use.
+## Why RS256, not HS256
+
+HS256 signs and verifies with **one shared secret**, so every party that can check a token
+can also mint one. In this system the gateway verifies every request, and the services behind
+it may verify too: with HS256 the same secret would sit in the config of up to 8 services, and
+a leak of any one of them (a misconfigured Vault policy, a heap dump, a debug log, a copied
+`.env`) would let the attacker sign `sub` = any customer, `acr: "aal2"`, `scope` with
+`transfers:write`, and move anyone's money with tokens the gateway can't tell from real ones.
+RS256 splits the two jobs: IAM alone holds the **private key** (in Vault) and is the only
+service that can sign; everyone else verifies with the **public key**, which is safe to publish
+at IAM's JWKS endpoint (`/.well-known/jwks.json`) because it can't create a signature. A leak
+of a verifier's config then reveals nothing that can forge a token, and rotating the key is a
+change in one service, not eight (`docs/security/secret-rotation.md`). The cost is small: a
+bigger signature (about 340 characters on every request) and slower signing, which IAM pays
+once per token; RSA verification, the part done on every request, is fast.
+
+Recorded as ADR-012 in `DECISION.md`, with the rest of this design.
+
+---
+
+## Docs still to align
+
+Done on Day 12: the claim examples and lifetime tables in `docs/security/security-overview.md`
+and `docs/services/iam/overview.md` now point here, and `docs/api/core-endpoints.md` uses the
+token formats above. Left for the days that build each part:
+
+- **API Gateway day** (`docs/services/api-gateway/overview.md`): the authorities converter reads
+  `roles` with a `ROLE_` prefix → default `scope` → `SCOPE_` mapping; require `typ: at+jwt`;
+  add the `revoked:sid:<sid>` check, its `banking.user.events` consumer, and the
+  fail-open/fail-closed rule per route.
+- **IAM days** (`docs/services/iam/overview.md`):
+  - `refresh_tokens` and `user_sessions` → the
+    [storage sketch](#storage-sketch-iam-auth_sessions-and-refresh_tokens): `auth_sessions`
+    (`acr`, absolute `expires_at`, `revoked_at`) and `refresh_tokens` (`session_id`, `used_at`,
+    `replaced_by`, `UNIQUE (token_hash)`).
+  - Login's `202` + `2fa_token` → `200` + `mfa_required` / `mfa_token`; `/auth/verify-2fa` →
+    `POST /v1/auth/mfa-verifications`; logout keeps its `refresh_token` body but drops the required
+    `Authorization` header and always returns `204`; 2FA enrolment follows
+    [the enrolment rules](#enrolling-a-second-factor); `/auth/…` →
+    `/v1/auth/…`; refresh token in the JSON body, not a cookie, in v1.
+  - The `ValidateToken` gRPC call: the gateway verifies locally with JWKS and doesn't need it.
+- **Roadmap, IAM login day** (`learning/ENTERPRISE_ROADMAP.md`): "refresh token (30 day expiry)"
+  → 7-day idle + 30-day absolute; claims `user_id, email, roles, kyc_level` → the
+  [claim set](#claims).

@@ -38,7 +38,7 @@ The tier follows the gateway route, so `GET /v1/transfers/{transfer_id}` is in t
 - **Mutations** (`POST`): `X-Idempotency-Key: <uuid v4>` and `Content-Type: application/json`.
 - **Optional on every request**: `X-Request-ID`.
 
-**Exception: `/v1/auth/register`, `/v1/auth/login` and `/v1/auth/mfa-verifications` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these two calls have no JWT yet. They are safe to retry without one:
+**Exception: `/v1/auth/register`, `/v1/auth/login` and `/v1/auth/mfa-verifications` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these calls have no JWT yet. They are safe to retry without one (the full list of auth endpoints without a key, refresh and logout included, is in `idempotency.md`, "Endpoints without an idempotency key"):
 - login changes no business state; a retry just issues a fresh token pair (`idempotency.md`: "Login: no idempotency key").
 - mfa-verifications is single-use by design: the `mfa_token` works once, so a retry can't log in twice.
 - register is idempotent by its data: `email` is unique, and the response is the same whether the address was new or already registered (see endpoint 1), so a retry can't create a second user.
@@ -134,15 +134,15 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 
 ```json
 {
-  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9…",
-  "refresh_token": "8f2b1c6e-5d4a-4f3b-9e8d-7c6b5a4f3e2d.Zk9xR2…",
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImlhbS0yMDI2LTEyIn0…",
+  "refresh_token": "q3Vb0kX9mR2tY7wL1cN5pE8sA4dF6gH0jK2zU9iO3eM",
   "token_type": "Bearer",
   "expires_in": 900
 }
 ```
 
 - `expires_in` is seconds until the access token expires (15 min). No user profile in the body: the client reads it with `GET /v1/users/me` when it needs it.
-- The access token carries `acr: "aal1"` (password only).
+- The access token carries `acr: "aal1"` (password only). Token format and claims: `docs/security/jwt-design.md`. `refresh_token` is an opaque 43-character string.
 
 **Success, user has 2FA on**: `200 OK` with no tokens yet. Continue with endpoint 2a.
 
