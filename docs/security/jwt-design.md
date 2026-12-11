@@ -4,7 +4,7 @@ The token model every service trusts. IAM issues the tokens; the API Gateway che
 every request with IAM's public key; services behind the gateway read the claims they need.
 
 Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · [Refresh flow](#refresh-flow) ·
-[Logout and revocation](#logout-and-revocation) · 2FA step-up (T5) · Why RS256, not HS256 (T6)
+[Logout and revocation](#logout-and-revocation) · [2FA and acr](#2fa-and-acr) · Why RS256, not HS256 (T6)
 
 ---
 
@@ -34,7 +34,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `exp` | `1796982300` | Expires at, seconds since epoch. `iat` + 900 (15 min; see [Lifetimes](#lifetimes)). | Gateway (must be in the future, allowing ≤ 60 s skew) |
 | `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this); the optional deny-list (T4) |
 | `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`, T3/T4); gateway deny-list (T4); audit |
-| `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (T5) |
+| `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (see [2FA and acr](#2fa-and-acr)) |
 | `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<read\|write>`. | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
 
 No `nbf`: a token is valid from the moment it is issued, so `nbf` would always equal `iat`
@@ -236,6 +236,7 @@ Not the migration (that comes on the IAM days): the columns and why.
 | `created_at` | `TIMESTAMPTZ NOT NULL` | When issued |
 | `expires_at` | `TIMESTAMPTZ NOT NULL` | Idle expiry: `created_at + 7 d` (see [Lifetimes](#lifetimes)) |
 | `session_expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: login time + 30 d, copied unchanged into every token of the session |
+| `acr` | `VARCHAR(10) NOT NULL` | `aal1` / `aal2` from the login, copied unchanged into every token of the session (see [2FA and acr](#2fa-and-acr)) |
 | `used_at` | `TIMESTAMPTZ` | Set when this token is exchanged. Not null = may never be accepted again |
 | `revoked_at` | `TIMESTAMPTZ` | Set by logout, reuse detection, password change, user lock |
 | `replaced_by` | `UUID` → `refresh_tokens(id)` | The token this one was exchanged for (helps the audit trail) |
@@ -467,3 +468,124 @@ Reuse detection in the [refresh flow](#reuse-detection) is a fourth trigger: it 
   in the access token identifies the session), and use `/v1/auth/…` paths.
 - `docs/services/api-gateway/overview.md`: add the `revoked:sid:<sid>` check after JWT
   validation, the `banking.user.events` consumer, and the fail-open/fail-closed rule per route.
+
+---
+
+## 2FA and acr
+
+`acr` (authentication context class) says **how** the user proved who they are. Services
+decide on it; a boolean like `two_factor_verified` set once at login and never re-checked is
+what this replaces.
+
+### Levels
+
+| `acr` | Means | How it's earned |
+|---|---|---|
+| `aal1` | Password only | `POST /v1/auth/login` for a user without 2FA |
+| `aal2` | Password + a second factor | `POST /v1/auth/login` then `POST /v1/auth/mfa-verifications` with a valid TOTP code |
+
+Names are NIST SP 800-63B's authenticator assurance levels, so an auditor reads them without a
+glossary. v1's second factor is TOTP (RFC 6238, 6 digits, 30 s step, ±1 step allowed, a code
+can't be used twice). SMS is not offered: SIM swap makes it weak for a bank. Enrolment (QR code,
+recovery codes) is designed with the IAM service.
+
+### Which endpoint needs which level
+
+| Endpoints (`docs/api/core-endpoints.md`) | Required `acr` | Why |
+|---|---|---|
+| Reads: 4, 5, 6, 7, 9 and `GET /v1/users/me` | `aal1` | Seeing your own data; a stolen password alone can't move money |
+| 3 `POST /v1/accounts` | `aal1` | Opens an empty account in the user's own name: no money moves, and the KYC check guards it |
+| 8 `POST /v1/transfers` | **`aal2`** | Moves money |
+| 10 `POST /v1/payments` | **`aal2`** | Moves money out of the bank, hard to recall |
+
+Rule of thumb: anything that moves money, or later changes where money can go (adding a
+beneficiary, changing the phone number or password), needs `aal2`.
+
+The owning service checks it (Transaction for 8, Payment for 10), after the gateway's
+[verifier rules](#verifier-rules) and **before** the idempotency claim. So a `403` here is
+never stored against the `X-Idempotency-Key`, and the same request can be retried with the same
+key once the user has an `aal2` token.
+
+A weak token gets:
+
+```
+HTTP/1.1 403 Forbidden
+Content-Type: application/problem+json
+
+{
+  "type": "/problems/insufficient-authentication-level",
+  "title": "Stronger authentication required",
+  "status": 403,
+  "detail": "This operation needs two-factor authentication.",
+  "instance": "/v1/transfers",
+  "required_acr": "aal2",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+`403`, not `401`: the token is valid, it just isn't strong enough, which is our `403` meaning
+("authenticated, but not allowed"). RFC 9470 (OAuth step-up) uses `401` with
+`WWW-Authenticate: Bearer error="insufficient_user_authentication"`, but our clients answer
+every `401` by refreshing the token, and a refresh keeps `aal1`: the app would loop. On this
+`403` the app sends the user to log in with 2FA (or to set it up, if they have none).
+
+### Login when the user has 2FA on
+
+Two steps, and no access token until both are done.
+
+**Step 1, `POST /v1/auth/login`** (unchanged request). Password correct and 2FA on →
+`200 OK`, with a different body:
+
+```json
+{
+  "mfa_required": true,
+  "mfa_token": "Vt7pQ2xK9mB4wR6zL1cY8nE3sJ5dH0gA2fU7iO4kT8M",
+  "mfa_methods": ["totp"],
+  "expires_in": 300
+}
+```
+
+`200` with a different body, not `401` with a new problem type: the password check
+**succeeded**, so an error would be wrong for logs and alerts (a failed-login spike) and for
+client code that treats `401` as "credentials bad, show an error". The client branches on
+`mfa_required`. Like the `403`s on login, this body comes only after the password matched, so
+it tells nobody without the password whether 2FA is on.
+
+**Step 2, `POST /v1/auth/mfa-verifications`**: `{ "mfa_token": "…", "code": "492039" }` → the
+normal login body (`access_token`, `refresh_token`, `token_type`, `expires_in: 900`), with
+`acr: "aal2"` in the access token. Wrong code → `401` `/problems/invalid-credentials`.
+Unknown, expired or used `mfa_token` → `401` `/problems/authentication-required` (start the
+login again).
+
+### The `mfa_token`
+
+- **Opaque**, 256 bits from `SecureRandom`, base64url (like the refresh token). Not a JWT, so
+  the gateway can never mistake it for an access token: it has no `typ: at+jwt`, no signature,
+  nothing to verify. (Were it a JWT, it would need its own `typ`, e.g. `mfa+jwt`, and
+  `aud: iam`, and [verifier rule 2](#verifier-rules) would reject it.)
+- **Stored in IAM's Redis** as `mfa:<sha256(token)>` → `{user_id, attempts}`, with
+  `EX 300`: 5 min to open the authenticator app and type the code.
+- **Single use:** on a correct code IAM `DEL`s the key and issues tokens only if `DEL` returned
+  1, so two parallel submissions can't both log in.
+- **Limited attempts:** each wrong code increments `attempts` and the user's
+  `failed_login_attempts` (the same lock as wrong passwords). After 5 wrong codes the
+  `mfa_token` is deleted and the user starts again from the password.
+
+### Refresh keeps the login's `acr`
+
+The `acr` is a property of the **session**: IAM stores it on every refresh token row of the
+session ([storage sketch](#storage-sketch-iam-refresh_tokens)), and a refresh copies it into the
+new access token. Refreshing never upgrades a password-only session to `aal2`, and never
+downgrades an `aal2` one. The only way to `aal2` is to enter a code.
+
+Consequence: an `aal2` session stays `aal2` for up to 30 days (absolute lifetime). v1 accepts
+that because transfers are also bounded by limits (`/problems/limit-exceeded`) and the
+revocation rules above. Asking for the code again per transfer, or after N minutes
+(`auth_time`), is the advanced step-up (PSD2 dynamic linking).
+
+### Follow-ups for T6 (2FA)
+
+- `docs/services/iam/overview.md`: login's `202` with `requires_2fa` / `2fa_token` → `200` with
+  `mfa_required` / `mfa_token`; the 2FA verify endpoint → `POST /v1/auth/mfa-verifications`.
+- `docs/security/security-overview.md`: `2fa_verified` claim → `acr`; "2FA Token" row →
+  `mfa_token`, opaque, 5 min, Redis, single use.
