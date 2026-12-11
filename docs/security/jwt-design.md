@@ -3,7 +3,7 @@
 The token model every service trusts. IAM issues the tokens; the API Gateway checks them on
 every request with IAM's public key; services behind the gateway read the claims they need.
 
-Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · Refresh flow (T3) ·
+Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · [Refresh flow](#refresh-flow) ·
 Logout and revocation (T4) · 2FA step-up (T5) · Why RS256, not HS256 (T6)
 
 ---
@@ -197,3 +197,193 @@ if both are in the future. The schema is designed in T3.
   deadline.
 - Already consistent, no change: `expires_in: 900` in `docs/api/core-endpoints.md` and the IAM
   overview; the 15-minute wait in `docs/security/secret-rotation.md`.
+
+---
+
+## Refresh flow
+
+The access token lives 15 min; the refresh token gets the client a new one without a password.
+Every refresh **rotates** the refresh token (the old one works once), and a used token that
+comes back is treated as stolen: the whole login session is killed. This follows the OAuth 2.0
+Security BCP (RFC 9700 §4.14).
+
+### Refresh token format
+
+- **Opaque, not a JWT.** 32 bytes (256 bits) from `SecureRandom`, base64url without padding:
+  43 characters, e.g. `q3Vb0kX9mR2tY7wL1cN5pE8sA4dF6gH0jK2zU9iO3eM`. It means nothing on its
+  own; only IAM's database gives it meaning, so IAM can revoke it with one `UPDATE`. A JWT
+  refresh token would be valid by signature alone, exactly what we don't want for a 30-day
+  credential.
+- **Stored hashed.** IAM stores `SHA-256(token)`, never the token. A DB dump then holds no live
+  sessions. SHA-256 (not BCrypt) is enough: the token is 256 random bits, not a guessable
+  password, so there is nothing to brute-force, and the hash must be fast and deterministic so
+  it can be looked up by index.
+- **Transport for v1: the JSON body** (same as Day 11's login). v1's first client is the
+  mobile app, which keeps it in the OS keystore (Keychain / Android Keystore); an HTTP-only
+  cookie only helps a browser and brings CSRF protection with it, so it waits for the web app
+  (with PKCE, deferred to the advanced pass).
+
+### Storage sketch (IAM, `refresh_tokens`)
+
+Not the migration (that comes on the IAM days): the columns and why.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | `UUID` PK | One row per refresh token ever issued |
+| `user_id` | `UUID NOT NULL` → `users(id)` | Whose session |
+| `session_id` | `UUID NOT NULL` | The "family": every token from one login and its refreshes. Equals the access token's `sid` |
+| `token_hash` | `CHAR(64) NOT NULL` **`UNIQUE`** | Hex SHA-256 of the token. The `UNIQUE` index is also the lookup index for refresh |
+| `created_at` | `TIMESTAMPTZ NOT NULL` | When issued |
+| `expires_at` | `TIMESTAMPTZ NOT NULL` | Idle expiry: `created_at + 7 d` (see [Lifetimes](#lifetimes)) |
+| `session_expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: login time + 30 d, copied unchanged into every token of the session |
+| `used_at` | `TIMESTAMPTZ` | Set when this token is exchanged. Not null = may never be accepted again |
+| `revoked_at` | `TIMESTAMPTZ` | Set by logout, reuse detection, password change, user lock |
+| `replaced_by` | `UUID` → `refresh_tokens(id)` | The token this one was exchanged for (helps the audit trail) |
+
+Indexes:
+- `UNIQUE (token_hash)`: every refresh finds its row by hash, and a collision (practically
+  impossible with 256 bits) fails loudly instead of matching two rows.
+- `(session_id)`: reuse detection and logout revoke a whole session at once.
+- `(user_id)`: "log out everywhere" and revoke-on-password-change.
+
+Rows are never deleted on use; they are the evidence trail for "which device refreshed when".
+A cleanup job removes rows whose `session_expires_at` is long past (retention set with Audit).
+
+### `POST /v1/auth/refresh`
+
+**Tier**: public (no `Authorization`: the access token may already be expired). **No
+`X-Idempotency-Key`**: like login there is no JWT to scope the key to, and a retry must not
+return a refresh token that was already handed out.
+
+Request:
+
+```json
+{
+  "refresh_token": "q3Vb0kX9mR2tY7wL1cN5pE8sA4dF6gH0jK2zU9iO3eM"
+}
+```
+
+`200 OK`, the same shape as login:
+
+```json
+{
+  "access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImlhbS0yMDI2LTEyIn0…",
+  "refresh_token": "Hn4Lw8cQ1xZ6vB3mT9kR5yP2sJ7dG0fA4uE8iW1oN6c",
+  "token_type": "Bearer",
+  "expires_in": 900
+}
+```
+
+Errors: `400` `/problems/validation-error` (field missing or not 43 base64url characters).
+Every other failure (unknown, expired, used, revoked, user locked) is the same `401`
+`/problems/authentication-required` with `WWW-Authenticate: Bearer`: the client can't tell
+which, so an attacker learns nothing from probing. IAM logs the real reason.
+
+Steps, in IAM:
+
+1. `hash = SHA-256(refresh_token)`.
+2. **Begin transaction.** `SELECT … FROM refresh_tokens WHERE token_hash = :hash`.
+   No row → `401`.
+3. `used_at IS NOT NULL` → **reuse detected**: go to [Reuse detection](#reuse-detection).
+4. `revoked_at IS NOT NULL`, or `expires_at <= now()`, or `session_expires_at <= now()` →
+   `401`.
+5. Load the user: `status = 'active'` and not locked, else revoke the session and `401` (a
+   suspended user's session ends at the next refresh, ≤ 15 min).
+6. **Claim the token:**
+   `UPDATE refresh_tokens SET used_at = now() WHERE id = :id AND used_at IS NULL AND revoked_at IS NULL`.
+   Row count must be **1**. Row count 0 means a parallel request got there first: treat it as
+   reuse (step 3). This is Day 7's optimistic locking applied to tokens: the `WHERE` re-checks
+   the state we read, and the count proves we won.
+7. Insert the new row: new random token, same `user_id`, `session_id` and
+   `session_expires_at`, `expires_at = now() + 7 d`; set the old row's `replaced_by`.
+8. **Commit**, then sign the new access token (same `sid`, a fresh `jti`, the `acr` of the
+   session's login) and return both.
+
+Steps 6 and 7 are one transaction: either the old token is used **and** a new one exists, or
+neither. Without the row-count check, two parallel refreshes would both read `used_at IS NULL`
+and both mint a token pair from one refresh token.
+
+### Reuse detection
+
+A used token can come back for only two reasons: someone copied it, or a bug. IAM can't
+tell whether the copy is in the attacker's hands or the user's, so it trusts neither:
+
+1. `UPDATE refresh_tokens SET revoked_at = now() WHERE session_id = :sid AND revoked_at IS NULL`
+   (every token of the family, including the newest one, whoever holds it).
+2. Publish a `banking.user.events` "session revoked (refresh token reuse)" event for Audit and
+   Notification.
+3. Return `401` `/problems/authentication-required`.
+
+The revoke must **commit even though the request fails**. In Spring, throwing the `401`
+exception inside the same `@Transactional` method rolls the revoke back; do the revoke in its
+own transaction (`REQUIRES_NEW`) or commit before mapping to the error.
+
+**What the real user experiences:** the app's next refresh fails with `401`, it drops its
+tokens and shows the login screen ("For your security, please log in again"), and the user
+gets a push or email: "We signed you out on all sessions of this device because of unusual
+activity. If this wasn't you, change your password." Any access token already issued (to the
+user or the attacker) still works until its `exp`, ≤ 16 min; T4's deny-list on `sid` can cut
+that short.
+
+**False alarms.** An app that sends two refreshes at once (two screens waking up together), or
+retries after the response was lost on a bad network, presents a used token and gets logged
+out. v1 accepts that: the client must run **one refresh at a time** (single-flight: other
+requests wait for the refresh in progress). A short grace window for the lost-response case is
+deferred to the advanced pass.
+
+### Sequence: login, refresh, stolen token replayed
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User's app
+    actor A as Attacker
+    participant IAM
+    participant DB as IAM DB (refresh_tokens)
+
+    U->>IAM: POST /v1/auth/login (email, password)
+    IAM->>DB: INSERT RT1 (session S)
+    IAM-->>U: 200 AT1 + RT1
+
+    Note over U,A: RT1 is copied (malware, backup, logs)
+
+    U->>IAM: POST /v1/auth/refresh (RT1)
+    IAM->>DB: UPDATE RT1 SET used_at WHERE used_at IS NULL → 1 row
+    IAM->>DB: INSERT RT2 (session S)
+    IAM-->>U: 200 AT2 + RT2
+
+    A->>IAM: POST /v1/auth/refresh (RT1)
+    IAM->>DB: SELECT RT1 → used_at is set: reuse
+    IAM->>DB: UPDATE all tokens of session S SET revoked_at
+    IAM-->>A: 401 authentication-required
+
+    U->>IAM: POST /v1/auth/refresh (RT2)
+    IAM->>DB: SELECT RT2 → revoked
+    IAM-->>U: 401 → login screen, "please log in again"
+```
+
+### Walking it with a stolen token
+
+- **Attacker replays after the user has refreshed (the diagram):** the attacker loses access
+  at the replay (steps 8–11): they get no new tokens, and the session is revoked. Yes, the real
+  user's next refresh also fails (steps 12–14), because RT2 belongs to the revoked session; they
+  log in again. An access token the attacker might already hold dies at its `exp` (≤ 16 min).
+- **Attacker refreshes first:** the attacker gets AT2 + RT2 and the user still holds RT1. At the
+  user's next refresh (≤ 15 min later, when AT1 expires), RT1 is a used token: reuse
+  detected, the session is revoked, and the attacker's RT2 dies with it. The attacker loses
+  access at that moment (their AT2 lasts until its `exp`); the user's refresh fails too and
+  they log in again.
+
+Either way a stolen refresh token gives at most one refresh, and the theft is detected at the
+next refresh by whoever comes second. If the user never opens the app again, the stolen chain
+still dies at the 7-day idle or 30-day absolute limit.
+
+### Follow-ups for T6 (refresh flow)
+
+- `docs/api/core-endpoints.md`, login example: `refresh_token` shows a `<uuid>.<secret>` value;
+  use a 43-character base64url string like the examples above.
+- `docs/services/iam/overview.md`: the `refresh_tokens` table lacks `session_id`, `used_at`,
+  `session_expires_at`, `replaced_by` and a `UNIQUE` on `token_hash`; `token_hash` is
+  `VARCHAR(255)` with a plain index. Replace with the sketch above.
+- `docs/security/security-overview.md` and the IAM overview: refresh token storage "HTTP-only
+  cookie" → JSON body for v1.
