@@ -294,7 +294,8 @@ Steps, in IAM:
 5. Token `used_at IS NOT NULL` → **reuse detected**: go to [Reuse detection](#reuse-detection).
 6. Token `expires_at <= now()` (7-day idle) → `401`.
 7. Load the user: `status = 'active'` and not locked, else revoke the session and `401` (a
-   suspended user's session ends at the next refresh, ≤ 15 min).
+   suspended user's session ends at the next refresh, ≤ 15 min; see
+   [Revoke, then fail](#revoke-then-fail)).
 8. **Claim the token:**
    `UPDATE refresh_tokens SET used_at = now() WHERE id = :id AND used_at IS NULL`.
    Row count must be **1**. With the session lock held it always is; the check stays as a
@@ -308,6 +309,20 @@ Steps 8 and 9 are one transaction: either the old token is used **and** a new on
 neither. Two parallel refreshes with the same token queue on the session lock: the first wins,
 the second then finds `used_at` set and is treated as reuse (see "False alarms" below).
 
+#### Revoke, then fail
+
+Steps 5 (reuse) and 7 (user no longer active) both revoke the session and then answer `401`. The
+revoke, and the `session.revoked` outbox event written with it, must **commit even though the
+request fails**, or the session is never marked revoked, the audit trail has no
+`revoke_reason` and the gateway never deny-lists the `sid`.
+
+In Spring, throwing the `401` exception from the `@Transactional` method rolls the revoke back.
+Don't fix that with `REQUIRES_NEW`: the outer transaction holds the session lock from step 3,
+so a new inner transaction updating the same row would wait for it forever (a self-deadlock).
+Instead, return a result (e.g. a sealed `RefreshOutcome` with `ReuseDetected` and
+`UserInactive` cases) so the transaction commits, and map it to `401` in the controller; or
+mark the exception `@Transactional(noRollbackFor = SessionRevokedException.class)`.
+
 ### Reuse detection
 
 A used token can come back for only two reasons: someone copied it, or a bug. IAM can't
@@ -320,13 +335,8 @@ tell whether the copy is in the attacker's hands or the user's, so it trusts nei
    deny-list, Audit and Notification (see [Logout and revocation](#logout-and-revocation)).
 3. Commit, then return `401` `/problems/authentication-required`.
 
-The revoke must **commit even though the request fails**. In Spring, throwing the `401`
-exception from the `@Transactional` method rolls the revoke back. Don't fix that with
-`REQUIRES_NEW`: the outer transaction holds the session lock from step 3, so a new inner
-transaction updating the same row would wait for it forever (a self-deadlock). Instead, return
-a result (e.g. a sealed `RefreshOutcome` with a `ReuseDetected` case) so the transaction
-commits, and map it to `401` in the controller; or mark the exception
-`@Transactional(noRollbackFor = RefreshTokenReuseException.class)`.
+The revoke must commit even though the request fails: see
+[Revoke, then fail](#revoke-then-fail).
 
 **What the real user experiences:** the app's next refresh fails with `401`, it drops its
 tokens and shows the login screen ("For your security, please log in again"), and the user
@@ -429,12 +439,13 @@ Propagation is the outbox poll + Kafka + one Redis write: about a second, writte
 
 **If Redis is down:** the gateway can't tell whether a session is revoked.
 - **Everything else fails open** (reads, and `POST /v1/accounts`, which moves no money): the
-  request is let through, and an alert fires. The worst case
-  is the old bound from option (a), 16 min of read access, while turning a Redis outage into
-  "nobody can see their balance" would make the cache a single point of failure for the whole
-  bank. (Spring Cloud Gateway's Redis rate limiter fails open in the same situation.)
-- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`) fail closed:** `503` `/problems/service-unavailable` with `Retry-After`. A revoked token must
-  never move money; customers can retry in a minute.
+  request is let through, and an alert fires. The worst case is the old bound from option (a),
+  16 min of read access, while turning a Redis outage into "nobody can see their balance" would
+  make the cache a single point of failure for the whole bank. (Spring Cloud Gateway's Redis
+  rate limiter fails open in the same situation.)
+- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`) fail closed:** `503`
+  `/problems/service-unavailable` with `Retry-After`. A revoked token must never move money;
+  customers can retry in a minute.
 
 ### The three cases
 

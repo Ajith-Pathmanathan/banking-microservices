@@ -74,7 +74,7 @@ The token model is defined in **`docs/security/jwt-design.md`** (ADR-012); this 
 
 - **Access token**: RS256-signed JWT, `typ: at+jwt`, `kid` from IAM's JWKS. Lives 15 min. Claims: `iss`, `sub` (user UUID), `aud`, `client_id`, `iat`, `exp`, `jti`, `sid`, `acr`, `scope`. No PII, no roles.
 - **Refresh token**: opaque, stored hashed in IAM's DB, rotated on every use with reuse detection. 7 days idle, 30 days absolute.
-- **Revocation**: refresh tokens revoked in IAM; the gateway deny-lists the session (`sid`) in Redis.
+- **Revocation**: the session is revoked in IAM (`auth_sessions`), which kills its refresh tokens; the gateway deny-lists its `sid` in Redis.
 - **2FA**: `acr` = `aal1` / `aal2`; money movement needs `aal2`. The login challenge is a single-use `mfa_token` (5 min, Redis).
 - **API keys** (partner access): not designed yet.
 
