@@ -4,7 +4,7 @@ The token model every service trusts. IAM issues the tokens; the API Gateway che
 every request with IAM's public key; services behind the gateway read the claims they need.
 
 Sections: [Access token](#access-token) · [Lifetimes](#lifetimes) · [Refresh flow](#refresh-flow) ·
-Logout and revocation (T4) · 2FA step-up (T5) · Why RS256, not HS256 (T6)
+[Logout and revocation](#logout-and-revocation) · 2FA step-up (T5) · Why RS256, not HS256 (T6)
 
 ---
 
@@ -387,3 +387,83 @@ still dies at the 7-day idle or 30-day absolute limit.
   `VARCHAR(255)` with a plain index. Replace with the sketch above.
 - `docs/security/security-overview.md` and the IAM overview: refresh token storage "HTTP-only
   cookie" → JSON body for v1.
+
+---
+
+## Logout and revocation
+
+Two things can be revoked, and they behave differently:
+
+- **Refresh tokens** live in IAM's DB. Revoking them is one `UPDATE … SET revoked_at = now()`,
+  effective at once: no new access token can be minted.
+- **Access tokens already issued** are checked by the gateway with the public key alone. IAM
+  can't reach into them; left alone they keep working until `exp` (≤ 15 min + 60 s skew = 16 min).
+
+### v1 strategy for issued access tokens: deny-list by `sid`
+
+| Option | Trade-off |
+|---|---|
+| (a) Short TTL only | Zero cost per request and nothing new to run, but every revocation, including "the fraud team just locked this account", leaves the old access token working for up to 16 min: up to 16 min of transfers on a hijacked account. |
+| **(b) Redis deny-list keyed by `sid`** ✅ | One Redis `GET` per request (sub-millisecond; the gateway already calls the same Redis for rate limiting on every request), plus a consumer to keep it filled. In return a revoked session stops within about a second. |
+
+**v1 picks (b).** The fraud-lock case has to stop *now*, and (a) can't. Keyed by `sid`, not
+`jti`: one entry per session covers every access token minted in it (each refresh mints a new
+`jti` but keeps the `sid`), and "log out everywhere" is one entry per session.
+
+How it works:
+
+1. IAM revokes the refresh tokens in its DB and, in the same transaction, writes a
+   `session.revoked` event `{user_id, sids[], reason}` to its outbox, which publishes it to
+   `banking.user.events`. (Gateway Redis is the gateway's own store: IAM never writes to it
+   directly.)
+2. The gateway consumes the event and, for each `sid`, writes
+   `SET revoked:sid:<sid> 1 EX 960`. TTL = the longest an access token of that session can
+   still live: 900 s TTL + 60 s skew. After that, every token of the session has expired on its
+   own, and the entry would only waste memory.
+3. On every request, after the [verifier rules](#verifier-rules) pass, the gateway checks
+   `EXISTS revoked:sid:<sid>`. Present → `401` `/problems/authentication-required`.
+
+Propagation is the outbox poll + Kafka + one Redis write: about a second, written below as
+"≤ 5 s" to leave room for a slow consumer.
+
+**If Redis is down:** the gateway can't tell whether a session is revoked.
+- **Reads (`GET`) fail open:** the request is let through, and an alert fires. The worst case
+  is the old bound from option (a), 16 min of read access, while turning a Redis outage into
+  "nobody can see their balance" would make the cache a single point of failure for the whole
+  bank. (Spring Cloud Gateway's Redis rate limiter fails open in the same situation.)
+- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`, `POST /v1/accounts`) fail
+  closed:** `503` `/problems/service-unavailable` with `Retry-After`. A revoked token must
+  never move money; customers can retry in a minute.
+
+### The three cases
+
+| | What IAM does to refresh tokens | Access tokens already issued | Old token can still call `GET /v1/accounts` for |
+|---|---|---|---|
+| **`POST /v1/auth/logout`** (this device) | Revokes every token of this `sid` | `sid` deny-listed | **≤ 5 s** (Redis down: ≤ 16 min) |
+| **`POST /v1/auth/logout-all`**, or password change / reset | Revokes every token of every session of the user (`WHERE user_id = :sub AND revoked_at IS NULL`) | Every one of those `sid`s deny-listed | **≤ 5 s** on every device (Redis down: ≤ 16 min) |
+| **Fraud lock** (fraud team suspends the user) | `users.status = 'suspended'` **and** all sessions revoked, as above | Every `sid` deny-listed; `reason = fraud_lock` | **≤ 5 s** (Redis down: ≤ 16 min of reads, but **0** money movement, which fails closed) |
+
+Case details:
+
+- **Logout.** `POST /v1/auth/logout`, `Authorization: Bearer <access_token>`, no body: the `sid`
+  comes from the token, so the client can't log out someone else's session. `204`. Logging out
+  twice changes nothing; the second call usually gets `401` (its `sid` is already deny-listed),
+  and the client treats that as "logged out" too. The client deletes both tokens locally
+  whatever the answer.
+- **Logout everywhere / password change.** `POST /v1/auth/logout-all` (same headers, `204`). A
+  password change or reset also revokes every session, the current one included: the app logs
+  in again with the new password. A thief holding a session from the old password is out.
+- **Fraud lock.** Not a customer endpoint: an internal IAM call from the fraud/ops tools
+  (gRPC, staff only, audited). The suspended status also blocks login (`403`
+  `/problems/user-locked`) and refresh ([step 5](#post-v1authrefresh)), so the user can't get a
+  new token while the case is open. Notification tells the customer to call the bank.
+
+Reuse detection in the [refresh flow](#reuse-detection) is a fourth trigger: it revokes one
+`sid` exactly like logout, with `reason = refresh_token_reuse`.
+
+### Follow-ups for T6 (revocation)
+
+- `docs/services/iam/overview.md`, `POST /auth/logout`: drop the `refresh_token` body (the `sid`
+  in the access token identifies the session), and use `/v1/auth/…` paths.
+- `docs/services/api-gateway/overview.md`: add the `revoked:sid:<sid>` check after JWT
+  validation, the `banking.user.events` consumer, and the fail-open/fail-closed rule per route.
