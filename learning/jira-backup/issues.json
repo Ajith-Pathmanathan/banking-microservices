@@ -464,8 +464,8 @@
     "key": "KAN-27",
     "type": "Story",
     "summary": "Day 11: API Design - RESTful Standards",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-11",
@@ -478,7 +478,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-11T00:20:37.130+0530",
     "description": "*Goal*: One API standard every service follows (paths, verbs, status codes, RFC 7807 errors, cursor pagination) and 10 core endpoints designed against it.\n*Why a bank cares*: Mobile apps, the web app and partners integrate once and live with it for years. If {{/accounts}} returns errors one way and {{/transfers}} another, every client writes special cases, and a misread error on a payment (retry or not?) means a double charge or a lost transfer.\n*Prerequisites*: ✅ idempotency rules incl. {{409}} vs {{422}} ({{docs/patterns/idempotency.md}}, Day 9) · ✅ rate-limit tiers in {{docs/services/api-gateway/overview.md}} · ✅ endpoints sketched in each {{docs/services/*/overview.md}} · ❌ no API standards doc yet · ⚠️ {{docs/architecture/communication-patterns.md}} \"REST API Standards\" contradicts the project rules (custom error format, money as integer cents) — T0 lists it, T6 replaces it\n*Time*: ~2h (7 sub-tasks, 120 min). Docs only, no code today.\n*Advanced version*: run {{/day-task 11 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Resource*: a noun the API exposes ({{accounts}}, {{transfers}}). A *collection* is {{/v1/accounts}}, an *item* is {{/v1/accounts/\\{accountId\\}}}, a *sub-resource* is {{/v1/accounts/\\{accountId\\}/transactions}}. Paths are plural nouns in kebab-case; the HTTP verb is the action, so no verbs in paths ({{/v1/transfers}}, not {{/v1/createTransfer}}).\n* *Verbs*: GET reads (safe, never changes anything). POST creates (not idempotent by itself, which is why every POST here needs {{X-Idempotency-Key}}). PUT replaces a whole resource, PATCH changes some fields, DELETE removes (for financial records: soft delete or a status change, never a real delete).\n* *Actions that aren't CRUD* (freeze, close): model them as a state change ({{PATCH /v1/accounts/\\{id\\}}} with {{\"status\": \"frozen\"}}) or as a new resource ({{POST /v1/accounts/\\{id\\}/holds}}), never as a verb in the path.\n* *Status code families*: 2xx worked; 4xx the client must change something (retrying the same request won't help, except {{409}} in-progress and {{429}}); 5xx the server failed (the client may retry *with the same idempotency key*). The family tells a client whether to retry — that's why the exact code matters in a bank.\n* *Problem Details*: a standard JSON error body, media type {{application/problem+json}}, fields {{type}} (a URI naming the error kind), {{title}}, {{status}}, {{detail}}, {{instance}}, plus your own extension fields (e.g. {{errors[]}} for validation, {{traceId}}). Defined in RFC 7807, which RFC 9457 (2023) replaced with the same fields; Spring 6's {{ProblemDetail}} implements it. Clients switch on {{type}}, never on the {{detail}} text.\n* *Pagination*: *offset* ({{?page=3&size=20}}) is simple but slow on big tables and skips/duplicates rows when new ones arrive between pages. *Cursor* ({{?limit=20&cursor=<opaque>}}): the server returns a {{next_cursor}} that encodes \"after this row\" (e.g. {{created_at}} + {{id}}), so pages stay stable while transactions keep arriving. Transaction history uses cursors.\n* *Versioning*: the major version is in the path ({{/v1}}). Adding fields or endpoints is not breaking; removing or renaming a field, changing a type or a status code is breaking and needs {{/v2}}. Clients must ignore fields they don't know.\n* *Money in JSON*: a *string* decimal plus currency ({{\"amount\": \"100.00\", \"currency\": \"USD\"}}). Never a JSON number (JavaScript parses it as a double) and not integer cents (currencies have 0, 2 or 3 decimals). Maps to {{BigDecimal}} in Java.\n\n*Research questions*\n* _What is REST? What are the constraints?_ An architectural style (Fielding, 2000): client–server, stateless (each request carries its own auth), cacheable, uniform interface (resources + standard verbs + representations), layered system, optional code-on-demand. Most \"REST\" APIs implement everything except hypermedia.\n* _Cursor vs offset pagination?_ Offset: random access to page N, total counts, but {{OFFSET 100000}} still reads 100,000 rows and pages shift when rows are inserted. Cursor: constant cost per page via an index seek, stable under inserts, but no \"jump to page 7\" and no cheap total. Banks use cursors for statements and history.\n* _Why do APIs need versioning?_ You can't update every client at once (old app versions stay installed for years; partners deploy on their own schedule). A version lets you ship breaking changes on {{/v2}} while {{/v1}} keeps working until it's retired with notice.\n* _What is HATEOAS?_ Responses carry links telling the client what it can do next ({{\"_links\": \\{\"cancel\": …\\}}}). Rarely used in practice: clients are coded against documented endpoints anyway. Not used here; maybe a {{Location}} header and a {{next_cursor}}, nothing more.\n\n*Resources*\n* [RFC 9457: Problem Details for HTTP APIs|https://www.rfc-editor.org/rfc/rfc9457.html] (replaces RFC 7807)\n* [Spring Framework: Error Responses / ProblemDetail|https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html]\n* [Zalando RESTful API Guidelines|https://opensource.zalando.com/restful-api-guidelines/] (naming, status codes, pagination)\n* [Stripe API reference: Pagination and Errors|https://docs.stripe.com/api/pagination] (a real fintech API to compare with)\n\nh2. Part 3 — DONE WHEN\n\n* Every status code in the standard has a documented \"use it when\" rule (T2)\n* One RFC 7807 example exists per error code (T3)\n* Cursor pagination is documented with a real request/response pair (T4)\n* Path naming is settled: plural nouns, no verbs (T1)\n* 10 core endpoints documented with purpose, request/response schema, error codes and rate limit (T5)\n\nh2. Part 4 — Pitfalls\n\n* *Money as a JSON number or integer cents.* {{10000}} (cents) in {{communication-patterns.md}} breaks for JPY (0 decimals) and BHD (3). Use {{\"100.00\"}} + currency.\n* *{{200 OK}} with an error inside the body*, or one generic {{400}} for everything. A client must know from the status code alone whether to retry. Business-rule failures (insufficient funds) are {{422}}, not {{400}}.\n* *{{404}} vs {{403}} leaking data.* If user A asks for user B's account, answer {{404}}, not {{403}}: {{403}} confirms the account exists. Keep {{403}} for \"you may see it but not do this\".\n* *Mixing conventions.* Some docs use {{/api/v1}}, the gateway routes {{/v1}}; services use snake_case JSON. Pick one prefix and one casing in T1 and write it down; don't let each endpoint choose.\n* *Putting PII or account numbers in URLs or query strings.* They end up in gateway logs, proxies and browser history. Use IDs in paths, put sensitive data in bodies.\n\nh2. Deferred to the advanced pass (after the project)\n\nOpenAPI 3.1 spec + springdoc and contract tests · API linting (Spectral) in CI · deprecation and sunset policy ({{Deprecation}}/{{Sunset}} headers, changelog) · {{ETag}}/{{If-Match}} optimistic concurrency on PUT/PATCH · rate-limit response headers ({{RateLimit}}/{{Retry-After}}) per tier · field filtering, expansion, sparse fieldsets · bulk endpoints · webhooks for partners · request signing / mTLS for partner APIs · error message localisation · CORS policy · gRPC {{Money}} uses {{int64}} cents in {{communication-patterns.md}}: align with {{BigDecimal}} on the gRPC day · HATEOAS",
     "comments": []
   },
@@ -501,7 +501,7 @@
       "Sprint 2"
     ],
     "resolved": null,
-    "description": "h2. Goal\nDesign a secure, scalable token-based authentication system\n\nh2. Tasks (2 hours)\n# Design JWT payload structure:\n{code}\n{\n  \"sub\": \"user_123\", // User ID\n  \"email\": \"user@example.com\",\n  \"roles\": [\"customer\"],\n  \"permissions\": [\"read:account\", \"write:transfer\"],\n  \"kyc_level\": \"verified\",\n  \"2fa_verified\": true,\n  \"session_id\": \"sess_abc\", // For logout all sessions\n  \"iat\": 1679384920, // Issued at\n  \"exp\": 1679385820 // Expires in 15 min\n}\n{code}\n# Design refresh token flow\n# Design token revocation strategy:\n#* Problem: JWTs are stateless, can't revoke individual tokens\n#* Solution: Maintain blacklist in Redis or tie to session_id\n# Design 2FA integration (token only valid after 2FA)\n\nh2. Done when\n* An RS256 key pair exists and the private key is *not* in git\n* Claims are documented: {{sub}}, {{iat}}, {{exp}}, {{jti}}, {{acr}}, {{scope}}\n* Access and refresh TTLs are chosen with a written justification\n* You can explain in one paragraph why not HS256\n\n_Source: roadmap Day 12 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Design the token model every service trusts: an RS256-signed short-lived access JWT, a rotating refresh token, logout/revocation and 2FA step-up, written down in one doc ({{docs/security/jwt-design.md}}).\n*Why a bank cares*: Every request that moves money is authorised by this token. A token that can be forged (weak signing), lives too long, can't be revoked after a phone is stolen, or claims 2FA it never did, is a direct path to an account takeover and a regulator-reportable incident.\n*Prerequisites*: ✅ RS256 key pair generated into Vault by {{infrastructure/scripts/seed-vault.sh}} ({{secret/jwt/private-key}}, {{secret/jwt/public-key}}) · ✅ {{*.pem}}/{{*.key}} in {{.gitignore}} · ✅ key rollover with {{kid}} + JWKS in {{docs/security/secret-rotation.md}} · ✅ {{POST /v1/auth/login}} contract in {{docs/api/core-endpoints.md}} · ✅ IAM {{users}} table (V001) · ⚠️ {{docs/security/security-overview.md}} and {{docs/services/iam/overview.md}} disagree with the roadmap (refresh TTL 7 d vs 30 d, cookie vs JSON body, PII and {{usr_}} IDs in the token, {{permissions}} vs {{scope}}, {{two_factor_verified}} vs {{acr}}): T6 settles them\n*Time*: ~2h (7 sub-tasks, 120 min). Design and docs; the only \"build\" is checking the key pair. Code comes in the IAM days.\n*Advanced version*: run {{/day-task 12 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *JWT*: three base64url parts {{header.payload.signature}}. Anyone can *read* the payload (it's encoded, not encrypted); only the signature stops anyone *changing* it. So: no secrets and no PII in claims.\n* *Access token*: short-lived JWT sent as {{Authorization: Bearer}} on every call. The gateway checks it *locally* with the public key: no call to IAM per request. Price: once issued, it stays valid until {{exp}}.\n* *Refresh token*: long-lived, sent only to {{POST /v1/auth/refresh}} to get a new access token. Make it an *opaque random string* stored *hashed* in IAM's DB (not a JWT): then IAM can revoke it with one {{UPDATE}}.\n* *Rotation + reuse detection*: every refresh returns a *new* refresh token and marks the old one used. If a used one is ever presented again, someone copied it: revoke the whole session (\"token family\"). This is the OAuth 2.0 Security BCP (RFC 9700) recommendation.\n* *Registered claims* (RFC 7519): {{iss}} who issued, {{sub}} the user ID, {{aud}} who it's for, {{exp}}/{{iat}} expiry/issued-at (seconds since epoch), {{jti}} unique token ID. *{{scope}}*: space-separated permissions ({{\"accounts:read transfers:write\"}}). *{{acr}}*: how strongly the user authenticated (password only vs password + 2FA). *{{sid}}*: the login session, the handle for logout.\n* *RS256 vs HS256*: HS256 uses *one shared secret* to sign and verify, so every service that verifies could also mint tokens. RS256 signs with a *private key only IAM holds* and verifies with a *public key* anyone may have. One leaked verifier can't forge a token.\n* *{{kid}} and JWKS*: the header's {{kid}} says which key signed it; the gateway picks the public key with that {{kid}} from IAM's JWKS endpoint ({{/.well-known/jwks.json}}). That is what makes key rotation possible without logging anyone out (already designed in {{secret-rotation.md}}).\n* *Revocation*: you can't \"un-sign\" a JWT. Options: keep the access TTL short and revoke the refresh token (user is out within ≤15 min), or add a Redis deny-list of {{sid}}/{{jti}} that the gateway checks (instant, but one Redis call per request).\n\n*Research questions*\n* _Why are JWTs better than session cookies for microservices?_ A server session needs every service (or the gateway) to look the session up in a shared store on every request. A JWT carries its own verified claims, so 8 services can check it with a public key and no shared state. The cost is revocation (see above). Cookies are a *transport*; a JWT could even travel in one.\n* _HS256 vs RS256?_ HS256 = HMAC with one shared secret (sign = verify). RS256 = RSA signature: private key signs, public key verifies. With 8 verifiers, HS256 means 8 copies of a secret that can mint tokens; RS256 means one private key in IAM/Vault and a public key that's safe to publish.\n* _How do you handle key rotation?_ {{kid}} in every token header + JWKS with old and new public keys side by side: publish new → sign with new → wait one access TTL → remove old. Already written in {{docs/security/secret-rotation.md}}.\n* _What is refresh token rotation?_ Each refresh token works once; using it returns a new one. A stolen token is then usable at most once, and the second use (by the attacker or the real user) is detected and kills the session.\n\n*Resources*\n* [RFC 7519: JSON Web Token|https://www.rfc-editor.org/rfc/rfc7519] and [RFC 9068: JWT profile for OAuth 2.0 access tokens|https://www.rfc-editor.org/rfc/rfc9068] ({{typ: at+jwt}}, required claims)\n* [RFC 8725: JWT Best Current Practices|https://www.rfc-editor.org/rfc/rfc8725] (algorithm confusion, {{alg: none}})\n* [RFC 9700: OAuth 2.0 Security Best Current Practice|https://www.rfc-editor.org/rfc/rfc9700] (refresh token rotation, section 4.14)\n* [OWASP JSON Web Token Cheat Sheet for Java|https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html]\n\nh2. Part 3 — DONE WHEN\n\n* An RS256 key pair exists and the private key is *not* in git (T0)\n* Claims are documented: {{sub}}, {{iat}}, {{exp}}, {{jti}}, {{acr}}, {{scope}} (T1)\n* Access and refresh TTLs are chosen with a written justification (T2)\n* You can explain in one paragraph why not HS256 (T6)\n* Also covered (roadmap task list): refresh flow (T3), revocation strategy (T4), 2FA integration (T5)\n\nh2. Part 4 — Pitfalls\n\n* *PII in the token.* {{email}}, {{first_name}}, {{last_name}} in the payload end up in gateway logs, browser storage and crash reports, readable by anyone. Put the UUID in {{sub}}; fetch the profile with {{GET /v1/users/me}}.\n* *Algorithm confusion.* A verifier that trusts the token's own {{alg}} header accepts {{alg: none}}, or HS256 \"signed\" with the *public* key as the HMAC secret. Pin RS256 in the verifier; never read {{alg}} from the token.\n* *Refresh token stored in plain text.* A DB dump then hands out live sessions. Store a SHA-256 hash, compare hashes, like a password reset token.\n* *Rotation without reuse detection.* Issuing a new refresh token on each use but never checking if an old one comes back gives you none of the security. The reuse check is the point.\n* *A {{two_factor_verified: true}} boolean set at login and never re-checked.* Use {{acr}} and have the transfer endpoints *require* the 2FA level, so a password-only token can read but not move money.\n\nh2. Deferred to the advanced pass (after the project)\n\nSender-constrained tokens (DPoP / mTLS) · device binding and device fingerprints · OIDC provider features (ID token, discovery, PKCE for the web app) · Redis deny-list implementation + gateway cost measurement · WebAuthn/passkeys and TOTP enrolment · risk-based / adaptive authentication · step-up per transaction amount (PSD2 SCA dynamic linking) · session management UI and per-device logout · key storage in an HSM/KMS, automated rotation job · ES256 vs RS256 comparison and token size budget · JWT fuzz and alg-confusion tests · login anomaly alerts (impossible travel, credential stuffing) · regulation (PSD2 SCA, FFIEC authentication guidance, NIST SP 800-63B AAL levels)",
     "comments": []
   },
   {
@@ -4165,8 +4165,8 @@
     "key": "KAN-225",
     "type": "Subtask",
     "summary": "T0. List the conflicts in today's API docs (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4174,7 +4174,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-09T01:18:36.312+0530",
     "description": "*Create/modify*: nothing — read and list\n\n*Requirements*\n* Read the \"REST API Standards\" section of {{docs/architecture/communication-patterns.md}}, the gateway routes in {{docs/services/api-gateway/overview.md}}, the status table in {{docs/patterns/idempotency.md}} and the API examples in {{docs/services/account/overview.md}}.\n* Write a list (scratch note, not in the repo) of every place they disagree with each other or with {{CLAUDE.md}}: path prefix, JSON casing, error format, money format, idempotency header name, ID format, response envelope.\n\n*Hint*\n* You should find at least: {{/v1}} (gateway) vs {{/api/v1}} (idempotency doc); a custom {{\\{\"error\": \\{\"code\": …\\}\\}}} body instead of RFC 7807; {{\"amount\": 10000}} as integer; {{X-Idempotency-Key}} (project) vs {{Idempotency-Key}} (roadmap example); {{acc_…}} IDs vs UUID columns.\n\n*Verify*\n* Your list has 5+ concrete conflicts, each with the two file paths. T1 decides each one.",
     "comments": []
   },
@@ -4182,8 +4182,8 @@
     "key": "KAN-226",
     "type": "Subtask",
     "summary": "T1. Settle conventions, path naming and verbs (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4191,7 +4191,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-09T01:32:28.871+0530",
     "description": "*Create/modify*: {{docs/api/api-standards.md}} (new) — sections \"Conventions\" and \"Paths and verbs\"\n\n*Requirements*\n* Decide and write down each T0 conflict: path prefix and version ({{/v1/…}} or {{/api/v1/…}}), JSON field casing (snake_case or camelCase), IDs (UUID as string), timestamps (ISO 8601 UTC, {{Z}}), money ({{\"amount\": \"100.00\"}} string + {{\"currency\": \"USD\"}} ISO 4217), no response envelope or one envelope everywhere, header {{X-Idempotency-Key}} (CLAUDE.md) on every POST/PUT/PATCH/DELETE, {{X-Request-ID}}.\n* Path rules: plural nouns, kebab-case, at most one level of nesting ({{/v1/accounts/\\{accountId\\}/transactions}}), no verbs, non-CRUD actions as a status change or a sub-resource.\n* Verb table: GET/POST/PUT/PATCH/DELETE, what each means here, which are idempotent by HTTP and which need the header.\n* One \"breaking vs non-breaking change\" list for versioning.\n\n*Hint*\n* The gateway already routes {{/v1/**}}; picking that means fixing only {{idempotency.md}} later. Whatever casing you choose, service docs are snake_case today, and Jackson can map either with one setting ({{PropertyNamingStrategies.SNAKE_CASE}}); what matters is that it's one rule.\n* DELETE on financial data never deletes: say what it does instead (soft delete / status {{closed}}).\n\n*Verify*\n* Someone could name a new endpoint (e.g. \"list a user's beneficiaries\") from your rules alone without asking you.",
     "comments": []
   },
@@ -4199,8 +4199,8 @@
     "key": "KAN-227",
     "type": "Subtask",
     "summary": "T2. Write the status-code rules (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4208,7 +4208,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-09T02:08:14.641+0530",
     "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Status codes\"\n\n*Requirements*\n* One table: code · meaning · *use it when* · *don't use it when* · may the client retry? Codes: {{200, 201, 204, 400, 401, 403, 404, 409, 422, 429, 500, 503}} ({{CLAUDE.md}}). Decide whether {{202 Accepted}} is in the standard and why.\n* Write the tie-breakers: {{400}} vs {{422}} (malformed vs valid-but-breaks-a-business-rule); {{401}} vs {{403}}; {{403}} vs {{404}} for other users' resources; {{409}} vs {{422}} for idempotency (copy the rule from {{idempotency.md}}, don't redefine it).\n* {{201}} responses include a {{Location}} header.\n\n*Hint*\n* A transfer is accepted and runs as a saga. Either {{201}} with {{\"status\": \"pending\"}} (the transfer resource exists now) or {{202}} (only a job exists). The roadmap example uses {{201}}; decide and say why.\n\n*Verify*\n* Every code in the table has a non-empty \"use it when\" (DONE WHEN item 1).",
     "comments": []
   },
@@ -4216,8 +4216,8 @@
     "key": "KAN-228",
     "type": "Subtask",
     "summary": "T3. Define the RFC 7807 error format with one example per code (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4225,7 +4225,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-10T17:19:15.649+0530",
     "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Errors (RFC 7807)\"\n\n*Requirements*\n* Body fields: {{type}}, {{title}}, {{status}}, {{detail}}, {{instance}} + project extensions (at least {{traceId}}; {{errors[]}} with {{field}}/{{message}} for validation). Media type {{application/problem+json}}.\n* A {{type}} URI scheme (e.g. {{https://api.<bank>/problems/insufficient-funds}} or relative {{/problems/insufficient-funds}}) and a catalogue table: type → status → when.\n* *One full JSON example per error code* in your T2 table ({{400, 401, 403, 404, 409, 422, 429, 500, 503}}), each from a real banking case (invalid amount format, expired token, account of another user, transfer still processing, insufficient funds, …).\n* Rules: no stack traces, SQL or internal hostnames in {{detail}}; no PII beyond what the caller already sent; {{429}}/{{503}} send {{Retry-After}}.\n\n*Hint*\n* RFC 9457 (2023) replaced RFC 7807 with the same fields. Spring's {{ProblemDetail}} produces exactly this shape, so your examples are what the code will return later.\n* The idempotency problem types already exist in {{idempotency.md}} ({{/problems/idempotency-request-in-progress}} etc.): reuse them.\n\n*Verify*\n* One RFC 7807 example per error code (DONE WHEN item 2), and each {{type}} appears in the catalogue.",
     "comments": []
   },
@@ -4233,8 +4233,8 @@
     "key": "KAN-229",
     "type": "Subtask",
     "summary": "T4. Document cursor pagination with a real request/response pair (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4242,7 +4242,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-10T20:11:59.818+0530",
     "description": "*Create/modify*: {{docs/api/api-standards.md}} — section \"Pagination\"\n\n*Requirements*\n* Cursor pagination for every list endpoint: query params {{limit}} (default and max) and {{cursor}}; response with {{data[]}}, {{next_cursor}} (null on the last page) and {{has_more}}.\n* Sort order fixed and unique: e.g. {{created_at DESC, id DESC}} (the {{id}} breaks ties between rows with the same timestamp).\n* A real request/response pair for {{GET /v1/accounts/\\{accountId\\}/transactions}}: first page and the next-page request built from {{next_cursor}}.\n* 2–3 lines on why not offset, and what an invalid or tampered cursor returns ({{400}} + problem type).\n\n*Hint*\n* The cursor is *opaque* to clients: e.g. base64 of {{created_at|id}}. Clients must never build or parse it, so you can change its content later.\n* The SQL behind it is a seek, not an OFFSET: {{WHERE (created_at, id) < (:c_at, :c_id) ORDER BY created_at DESC, id DESC LIMIT :limit+1}} (fetching one extra row tells you {{has_more}}).\n\n*Verify*\n* The pair shows exactly how page 2 is requested (DONE WHEN item 3).",
     "comments": []
   },
@@ -4250,8 +4250,8 @@
     "key": "KAN-230",
     "type": "Subtask",
     "summary": "T5. Design the 10 core endpoints (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4259,7 +4259,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-11T00:12:12.081+0530",
     "description": "*Create/modify*: {{docs/api/core-endpoints.md}} (new)\n\n*Requirements*\n* 10 endpoints across services, following T1–T4. Suggested set: {{POST /v1/users}} (register), {{POST /v1/auth/sessions}} (login), {{POST /v1/accounts}}, {{GET /v1/accounts}}, {{GET /v1/accounts/\\{accountId\\}}}, {{GET /v1/accounts/\\{accountId\\}/balances}}, {{GET /v1/accounts/\\{accountId\\}/transactions}}, {{POST /v1/transfers}}, {{GET /v1/transfers/\\{transferId\\}}}, {{POST /v1/payments}}. Swap any you like.\n* Each one: owning service, purpose (1 line), required headers, request JSON, success status + response JSON, error codes (by problem type from T3), rate-limit tier.\n* Balances show the four components {{total}}, {{available}}, {{pending}}, {{hold}}, each as money.\n\n*Hint*\n* Rate-limit tiers already exist in {{docs/services/api-gateway/overview.md}}: public 20/s (burst 40) for unauthenticated auth endpoints, financial 30/s (60) for transfers and payments, default 100/s (200). Reference them, don't invent new numbers.\n* Never return {{password_hash}}, full card numbers or internal ledger IDs. Ask yourself for each field: does the client need it?\n\n*Verify*\n* 10 endpoints, each with all 7 parts; every POST lists {{X-Idempotency-Key}}; every list endpoint uses T4's cursor format.",
     "comments": []
   },
@@ -4267,8 +4267,8 @@
     "key": "KAN-231",
     "type": "Subtask",
     "summary": "T6. Replace the old REST section and record ADR-011 (~10 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-27",
@@ -4276,7 +4276,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-11T00:20:29.052+0530",
     "description": "*Create/modify*: {{docs/architecture/communication-patterns.md}} (\"REST API Standards\" section) · {{DECISION.md}} (new ADR-011) · {{docs/patterns/idempotency.md}} (path prefix, only if T1 changed it)\n\n*Requirements*\n* Replace the old \"REST API Standards\" section (custom error body, integer money, envelope) with a 2–3 line summary and a link to {{docs/api/api-standards.md}}. Don't leave two standards.\n* ADR-011 \"REST API conventions\", short: Context (conflicting docs), Decision (the T1 choices: prefix, casing, money, errors, pagination), Consequences.\n* Fix any other doc you touched today that now disagrees (e.g. {{/api/v1}} in {{idempotency.md}}).\n\n*Hint*\n* Leave the gRPC {{Money int64}} cents in {{communication-patterns.md}} alone today: it's internal and gets fixed on the gRPC day (it's on the deferred list).\n\n*Verify*\n* {{grep -rn 'INSUFFICIENT_FUNDS' docs/architecture}} finds no old custom error body, and {{grep -rn \"/api/v1\" docs}} matches your T1 decision. Commit: {{KAN-<key> docs(api): add REST API standards and core endpoints}}.",
     "comments": []
   },
@@ -4296,6 +4296,219 @@
     "sprints": [],
     "resolved": null,
     "description": "Advanced pass for Day 11 (story KAN-27). Waits in the backlog until the 120 days are done; run {{/day-task 11 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* OpenAPI 3.1 spec for the core endpoints + springdoc, and contract tests against it\n* API linting (Spectral) in CI\n* Deprecation and sunset policy ({{Deprecation}}/{{Sunset}} headers, changelog, notice periods)\n* {{ETag}}/{{If-Match}} optimistic concurrency on PUT/PATCH (maps to the {{version}} columns)\n* Rate-limit response headers ({{RateLimit}}, {{Retry-After}}) per tier\n* Field filtering, expansion, sparse fieldsets\n* Bulk endpoints\n* Webhooks for partners (signing, retries, replay)\n* Request signing / mTLS for partner APIs\n* Error message localisation\n* CORS policy\n* gRPC {{Money}} uses {{int64}} cents in {{docs/architecture/communication-patterns.md}}: align with {{BigDecimal}} on the gRPC day\n* HATEOAS (evaluate, probably reject)",
+    "comments": []
+  },
+  {
+    "key": "KAN-233",
+    "type": "Subtask",
+    "summary": "T0. Check the RS256 key pair in Vault and that no private key is in git (~10 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-11T16:12:32.222+0530",
+    "description": "*Create/modify*: nothing new; check what Day 6 already built ({{infrastructure/scripts/seed-vault.sh}})\n\n*Requirements*\n* Vault holds {{secret/jwt/private-key}} and {{secret/jwt/public-key}}; the public key is RSA 2048 bits or more.\n* No private key is tracked in git, now or in history.\n* Write down (one line, for T1) the {{kid}} naming you'll use, e.g. {{iam-2026-12}} (date-based, so rotation in {{secret-rotation.md}} has a natural next name).\n\n*Hint*\n* {{.gitignore}} already ignores {{*.pem}} and {{*.key}}, but a key pasted into a YAML or {{.env.example}} would not be caught: search content, not just names.\n\n*Verify*\n{code:bash}\nvault kv get -field=value secret/jwt/public-key | openssl pkey -pubin -noout -text | head -1   # Public-Key: (2048 bit)\ngit ls-files | grep -Ei '\\.(pem|key|p12|jks)$'                                                # no output\ngit log --all -p | grep -c 'PRIVATE KEY'                                                        # 0\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-234",
+    "type": "Subtask",
+    "summary": "T1. Define the access token header and claims (~25 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-12T01:10:28.054+0530",
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} (new) — section \"Access token\"\n\n*Requirements*\n* Header: {{alg: RS256}}, {{typ: at+jwt}} (RFC 9068), {{kid}}.\n* A claims table — name, example, meaning, who reads it — covering at least {{iss}}, {{sub}}, {{aud}}, {{iat}}, {{exp}}, {{jti}}, {{sid}}, {{acr}}, {{scope}}. Decide whether {{roles}} and {{kyc_level}} belong in the token (who needs them on every request?) and write the reason.\n* {{sub}} is the user's UUID (the {{users.id}} from V001), not {{usr_…}}. {{scope}} is one space-separated string, using names that match your Day 11 resources ({{accounts:read}}, {{transfers:write}}, …).\n* A full example: decoded header + payload. No email, names, phone or account numbers.\n* Verifier rules: which claims the gateway *must* check ({{alg}} pinned, signature by {{kid}}, {{iss}}, {{aud}}, {{exp}}/{{nbf}} with ≤60 s clock skew).\n\n*Hint*\n* Every claim costs bytes on every request and becomes data you can't change until the token expires. Ask for each one: does a service need it to decide *this* request?\n* Spring Security's resource server maps {{scope}} to authorities {{SCOPE_accounts:read}} out of the box: one reason to use {{scope}} instead of a custom {{permissions}} array.\n\n*Verify*\n* The example decodes in jwt.io-style tools to exactly your table (paste only the made-up example, never a real token), and {{grep -nE 'email|first_name|usr_' docs/security/jwt-design.md}} finds nothing in the example payload.",
+    "comments": []
+  },
+  {
+    "key": "KAN-235",
+    "type": "Subtask",
+    "summary": "T2. Choose token lifetimes and justify each (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-12T02:48:26.453+0530",
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"Lifetimes\"\n\n*Requirements*\n* Choose: access token TTL, refresh token *idle* timeout (unused for N days → dead), refresh token *absolute* lifetime (after N days log in again even if active), and allowed clock skew.\n* One \"why\" line per number, in banking terms (what a stolen token can do for how long; how often a customer has to type a password).\n* Settle the conflict: the roadmap says refresh 30 d, {{security-overview.md}} and the IAM overview say 7 d. Pick one, say why, and note which docs T6 must fix.\n\n*Hint*\n* A common banking shape: access ~5–15 min, refresh idle a few days, absolute ≤30 days. A short access TTL is what makes \"revoke the refresh token\" a good-enough logout (T4); write that link down.\n* The access TTL also sets the minimum wait in key rotation step 3 in {{secret-rotation.md}}: keep the two consistent.\n\n*Verify*\n* The doc has a table with 4 numbers and 4 reasons; {{expires_in}} in the login example of {{docs/api/core-endpoints.md}} equals your access TTL in seconds.",
+    "comments": []
+  },
+  {
+    "key": "KAN-236",
+    "type": "Subtask",
+    "summary": "T3. Design the refresh flow with rotation and reuse detection (~25 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-12T03:05:20.531+0530",
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"Refresh flow\"\n\n*Requirements*\n* Refresh token format: opaque, ≥256 bits from a secure random source, base64url. Not a JWT.\n* Storage sketch for IAM (the table, not the migration): {{refresh_tokens}} with at least {{id}}, {{user_id}}, {{session_id}} (the \"family\"), {{token_hash}}, {{created_at}}, {{expires_at}}, {{used_at}}, {{revoked_at}}. Which column is {{UNIQUE}}? Which index serves the lookup?\n* {{POST /v1/auth/refresh}}: request/response JSON (same shape as login), and the steps: hash → find → check not used/revoked/expired → mark used → issue new pair in *one* transaction.\n* *Reuse detection*: a used token presented again → revoke every token of that {{session_id}} → {{401}} {{/problems/authentication-required}}. Write what the real user experiences.\n* A Mermaid sequence diagram: login → refresh → attacker replays old token → session killed.\n\n*Hint*\n* The \"mark used + insert new\" must be atomic, or two parallel refreshes (a phone waking up with two tabs) both succeed. {{UPDATE … SET used_at = now() WHERE token_hash = ? AND used_at IS NULL}} and check the row count = 1: the optimistic-locking idea from Day 7, applied to tokens.\n* Decide the transport: Day 11's login returns {{refresh_token}} in the JSON body (good for mobile); the old docs say HTTP-only cookie (good for a browser). Pick for v1, write one line why.\n\n*Verify*\n* Walk the diagram with a stolen token: at what step does the attacker lose access, and does the real user's next refresh also fail? Both answers are in the doc.",
+    "comments": []
+  },
+  {
+    "key": "KAN-237",
+    "type": "Subtask",
+    "summary": "T4. Design logout and revocation (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-12T03:30:06.577+0530",
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"Logout and revocation\"\n\n*Requirements*\n* Three cases, each with what happens to the refresh tokens and to access tokens already issued:\n** {{POST /v1/auth/logout}} (this device → revoke this {{sid}})\n** {{POST /v1/auth/logout-all}} / password change (all sessions of the user)\n** Security emergency: account locked by fraud team (must stop *now*, not in 15 min)\n* Choose the v1 strategy for already-issued access tokens: *(a)* short TTL only, or *(b)* Redis deny-list keyed by {{sid}} (or {{jti}}) with a TTL = remaining token life, checked by the gateway. Write the trade-off in 2–3 lines and pick one.\n* State what the gateway does if Redis is down (fail open or fail closed?) if you picked (b).\n\n*Hint*\n* Deny-listing {{sid}} instead of {{jti}} needs one entry per *session*, not per token, and works for \"logout all\" with one entry per session.\n* Revoking refresh tokens is a DB update in IAM; that alone is enough for logout if the access TTL is short. The deny-list only buys the last ≤15 min.\n\n*Verify*\n* For each of the three cases the doc answers: \"how long can the old access token still call {{GET /v1/accounts}}?\" with a number.",
+    "comments": []
+  },
+  {
+    "key": "KAN-238",
+    "type": "Subtask",
+    "summary": "T5. Design 2FA step-up with the acr claim (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": "2026-12-12T03:34:55.174+0530",
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"2FA and acr\"\n\n*Requirements*\n* Define your {{acr}} values (e.g. one for password only, one for password + second factor) and which one each core endpoint from {{docs/api/core-endpoints.md}} needs: reads vs {{POST /v1/transfers}}, {{POST /v1/payments}}.\n* Login flow when the user has 2FA on: what does {{POST /v1/auth/login}} return *before* the code is entered? No access token yet. Day 11 ruled out {{202}}: choose between {{200}} with a different body (an {{mfa_token}} + {{mfa_required: true}}) or {{401}} with a new problem type, and add it to the API docs.\n* The second step ({{POST /v1/auth/mfa-verifications}} or similar): input {{mfa_token}} + code → the normal token pair with the strong {{acr}}.\n* What a transfer with a weak-{{acr}} token gets: status + problem type (add it to the catalogue in {{api-standards.md}}).\n\n*Hint*\n* The {{mfa_token}} is single-use and short (the old docs say 5 min, in Redis); it must never be accepted as an access token, so give it a different {{aud}} or {{typ}}.\n* A refresh keeps the {{acr}} of the original login: refreshing must not upgrade a password-only session.\n\n*Verify*\n* {{grep -n acr docs/security/jwt-design.md docs/api/core-endpoints.md}} shows the levels and the endpoints that require them; the new problem type is in the {{api-standards.md}} catalogue.",
+    "comments": []
+  },
+  {
+    "key": "KAN-239",
+    "type": "Subtask",
+    "summary": "T6. Explain why not HS256, record ADR-012 and align the old docs (~15 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-28",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 2"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"Why RS256, not HS256\" · {{DECISION.md}} (ADR-012) · {{docs/security/security-overview.md}} and {{docs/services/iam/overview.md}} (JWT sections)\n\n*Requirements*\n* One paragraph (the DONE WHEN item): why not HS256 *for this system* — 8 services verify, who could mint tokens with a shared secret, what a leak of one service's config means. Mention that the public key is safe to publish via JWKS.\n* ADR-012 \"Token-based authentication\": Context, Decision (RS256 + {{kid}}, claim set, TTLs, opaque rotating refresh tokens, revocation choice, {{acr}} for 2FA), Consequences.\n* Replace the claim examples and lifetime tables in {{security-overview.md}} and the IAM overview with a short summary + link to {{jwt-design.md}}, so there is one source (same move as Day 11 T6).\n\n*Hint*\n* The {{BankingTokenClaims}} Java snippet in {{security-overview.md}} lists {{email}}, {{firstName}}, {{lastName}}: replace it with the link rather than fixing Java today. Keep request bodies ({{email}} in login/register) as they are; only the *token* must lose PII.\n\n*Verify*\n{code:bash}\ngrep -n -A15 'Access Token Claims' docs/services/iam/overview.md     # a link to jwt-design.md, no claims JSON\ngrep -rn 'two_factor_verified\\|twoFactorVerified\\|firstName' docs/security   # no output\ngrep -n 'ADR-012' DECISION.md\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-240",
+    "type": "Task",
+    "summary": "Day 12 (advanced): Authentication Design - JWT Strategy",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-12",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 12 (story KAN-28). Waits in the backlog until the 120 days are done; run {{/day-task 12 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Sender-constrained tokens (DPoP or mTLS-bound access tokens)\n* Device binding and device fingerprints on refresh tokens\n* OIDC provider features: ID token, discovery document, PKCE for the web app\n* Redis deny-list implementation in the gateway + latency cost measurement\n* WebAuthn/passkeys and TOTP enrolment flows\n* Risk-based / adaptive authentication (new device, new country, unusual amount)\n* Step-up per transaction (PSD2 SCA dynamic linking of amount and payee)\n* Session management UI and per-device logout\n* Signing key in an HSM/KMS; automated rotation job for the JWT key\n* ES256 vs RS256 comparison and a token size budget\n* JWT fuzz and algorithm-confusion tests ({{alg: none}}, HS256 with the public key)\n* Login anomaly alerts (impossible travel, credential stuffing, refresh-token reuse spikes)\n* Regulation: PSD2 SCA, FFIEC authentication guidance, NIST SP 800-63B AAL levels",
+    "comments": []
+  },
+  {
+    "key": "KAN-241",
+    "type": "Task",
+    "summary": "Day 12 (advanced): Revocation pipeline: outbox, consumer lag guard and service-level checks",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-12",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/jwt-design.md}} lines 383-406 (deny-list pipeline), {{DECISION.md}} ADR-012 \"Revocation\"\n*Category*: Architecture (system) · Severity 🟡 · Found in the Day 12 review ({{learning/reviews/day-12-review.md}}, F7)\n\nh3. What's wrong\nThe ≤ 5 s revocation promise rests on a chain: IAM outbox → Kafka ({{banking.user.events}}) → gateway consumer → gateway Redis. Only one failure is designed: \"Redis down\" (reads fail open, money calls fail closed). Three others are not:\n* The *outbox* is named but no doc in the repo defines it (table, relay, poll interval, ordering, retries).\n* If the *gateway consumer* is down or lagging while Redis is healthy, the gateway sees \"not revoked\" for every session and lets *everything* through, money movement included, for up to 16 min. Nothing detects it.\n* Transaction and Payment services trust the gateway alone; they never check that the user is still active.\n\nh3. Why it matters\nFraud lock is the case that justified the deny-list. Scenario: Kafka broker restart, consumer group rebalancing for 3 min, fraud team locks a hijacked user → the attacker can keep sending {{POST /v1/transfers}} with an {{aal2}} token for the rest of the token's life. A real bank treats \"revocation not applied\" like \"Redis down\" for money routes.\n\nh3. How to fix\n# Write {{docs/patterns/transactional-outbox.md}} (table, relay, at-least-once, ordering per {{user_id}}) and reference it from ADR-012.\n# Gateway: a heartbeat key written by the consumer (e.g. {{revocation:consumer:last_seen}}, also a lag metric). If it's older than N seconds, money routes fail closed exactly like \"Redis down\"; alert on lag.\n# Defence in depth for fraud lock: Transaction/Payment check user status via IAM gRPC (cached ≤ 5 s) before the saga starts, or consume {{user.suspended}} into a local deny table.\n# Runbook: \"revocation pipeline degraded\".\n\nh3. Learn more\n* Transactional outbox (microservices.io), Debezium outbox event router\n* Kafka consumer lag monitoring (Burrow, {{kafka-consumer-groups}})\n* Fail-open vs fail-closed design",
+    "comments": []
+  },
+  {
+    "key": "KAN-242",
+    "type": "Task",
+    "summary": "Day 12 (advanced): Refresh token reuse grace window for lost responses",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-12",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/jwt-design.md}} lines 308-312 (\"False alarms\")\n*Category*: Security / UX · Severity 🔵 · Found in the Day 12 review ({{learning/reviews/day-12-review.md}}, F8)\n\nh3. What's wrong\nA refresh whose response is lost on a bad mobile network (request committed, response never arrives) is retried with the same, now-used token → reuse detection → the whole session is revoked and the user is logged out. v1 accepts this and asks clients for single-flight refresh, which prevents parallel refreshes but not lost responses.\n\nh3. Why it matters\nOn mobile networks lost responses are common (tunnels, lifts, network switch). Each one looks like a theft: users get logged out and receive a \"suspicious activity\" message, support calls rise, and real reuse alerts drown in false ones.\n\nh3. How to fix (compare)\n* *Grace window* (Auth0 \"reuse interval\", Okta \"grace period\"): for N seconds (e.g. 30 s) after {{used_at}}, presenting the just-used token returns the *same* successor pair again instead of revoking (store the successor's encrypted token or re-mint it). After N seconds, reuse = theft as today.\n* *Idempotent refresh*: the client sends a request ID; IAM caches the response for 30 s.\nRecommend the grace window, limited to the *immediate* predecessor and to one replay, logged.\n\nh3. Learn more\n* RFC 9700 §4.14.2 (refresh token rotation)\n* Auth0 docs: refresh token rotation, reuse interval",
+    "comments": []
+  },
+  {
+    "key": "KAN-243",
+    "type": "Task",
+    "summary": "Day 12 (advanced): Gateway JWKS cache, unknown-kid refetch limit and per-environment iss",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-12",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/jwt-design.md}} lines 128-139 (verifier rules), line 29 ({{iss}})\n*Category*: Security · Severity 🔵 · Found in the Day 12 review ({{learning/reviews/day-12-review.md}}, F9)\n\nh3. What's wrong\n* Rule 3 \"unknown {{kid}} → refresh the JWKS once, then reject\" has no rate limit: tokens with random {{kid}}s make the gateway re-fetch IAM's JWKS on every request.\n* JWKS cache lifetime and behaviour when IAM's JWKS endpoint is down are not stated.\n* {{iss}} is one fixed string {{https://iam.banking.local}} ({{.local}} is the mDNS special-use domain, RFC 6762); it should be a real HTTPS URL per environment, set by config, so a staging token can never pass the production check.\n\nh3. Why it matters\nAn unauthenticated attacker can turn the gateway into an amplifier against IAM (each bogus request = one JWKS fetch), and if IAM is slow, every request with a new {{kid}} waits. Shared {{iss}} across environments removes one layer that stops tokens crossing from staging to prod.\n\nh3. How to fix\n* JWKS cache with a TTL (e.g. 5 min), refresh on unknown {{kid}} at most once per 30 s (Nimbus {{JWKSourceBuilder}} has rate limiting and outage tolerance built in), serve the cached set if IAM is down.\n* {{iss}} from config per environment ({{https://iam.<env>.yourbank.com}}).\n\nh3. Learn more\n* Nimbus JOSE+JWT {{JWKSourceBuilder}} (cache, rate limit, outage tolerance)\n* RFC 8725 §3.8 (validate issuer and subject)",
+    "comments": []
+  },
+  {
+    "key": "KAN-244",
+    "type": "Task",
+    "summary": "Day 12 (advanced): Tests for token verification, refresh rotation, MFA and revocation",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-12",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: future IAM Service and API Gateway tests (Day 12 was a design day, no code yet)\n*Category*: Tests · Found in the Day 12 review ({{learning/reviews/day-12-review.md}}, \"Missing tests\")\n\nTests to write when IAM and the gateway are built. Testcontainers (PostgreSQL, Redis, Kafka), fixed {{Clock}}, no {{Thread.sleep}}.\n\n||Test class||Test case||Scenario||Why||\n|{{AccessTokenVerifierTest}}|{{verify_whenAlgNone_thenRejected}}|token with {{alg: none}}|algorithm confusion (RFC 8725)|\n|{{AccessTokenVerifierTest}}|{{verify_whenHs256SignedWithPublicKey_thenRejected}}|HS256 with the RSA public key as secret|algorithm confusion|\n|{{AccessTokenVerifierTest}}|{{verify_whenTypIsJwt_thenRejected}}|valid signature, {{typ: JWT}}|only {{at+jwt}} is an access token|\n|{{AccessTokenVerifierTest}}|{{verify_whenExpiredBeyondSkew_thenRejected}} / {{whenExpiredWithinSkew_thenAccepted}}|{{exp}} = now − 61 s / now − 59 s|60 s skew bound|\n|{{AccessTokenVerifierTest}}|{{verify_whenAudOrIssWrong_thenRejected}}|other {{aud}} / {{iss}}|token from another audience or environment|\n|{{RefreshTokenServiceIT}}|{{refresh_whenValid_thenRotatesAndKeepsSidAndAcr}}|normal refresh|rotation, {{acr}} not upgraded|\n|{{RefreshTokenServiceIT}}|{{refresh_whenUsedTokenReplayed_thenSessionRevoked}}|RT1 twice|reuse detection|\n|{{RefreshTokenServiceIT}}|{{refresh_whenTwoParallelRequests_thenOnlyOneSucceeds}}|same token, 2 threads|row-count claim|\n|{{RefreshTokenServiceIT}}|{{refresh_whenRevokeRacesRefresh_thenNoLiveTokenLeft}}|reuse revoke concurrent with a valid refresh|the race in review F1|\n|{{RefreshTokenServiceIT}}|{{refresh_whenIdleOrAbsoluteExpired_thenUnauthorized}}|7 d idle / 30 d absolute|both lifetimes|\n|{{RefreshTokenServiceIT}}|{{reuseRevoke_whenRequestFails_thenRevokeCommitted}}|revoke + 401|{{REQUIRES_NEW}} pitfall|\n|{{MfaVerificationIT}}|{{verify_whenSameTokenTwiceInParallel_thenOneLogin}}|parallel correct codes|single use|\n|{{MfaVerificationIT}}|{{verify_whenFiveWrongCodes_thenTokenDeleted}}|5 wrong codes|attempt limit|\n|{{MfaVerificationIT}}|{{verify_whenCodeReused_thenRejected}}|same TOTP code twice|TOTP replay|\n|{{TransferAcrIT}}|{{createTransfer_whenAal1_then403AndKeyNotStored}}|{{aal1}} token, then retry with {{aal2}} and same key|acr check before idempotency claim|\n|{{RevocationFilterIT}}|{{request_whenSidDenyListed_then401}}|deny-listed {{sid}}|deny-list works|\n|{{RevocationFilterIT}}|{{request_whenRedisDown_thenGetAllowedAndTransfer503}}|Redis stopped|fail open / fail closed rule|\n|{{LogoutIT}}|{{logout_whenAccessTokenExpired_thenSessionStillRevoked}}|expired access token|review F3|",
     "comments": []
   }
 ]
