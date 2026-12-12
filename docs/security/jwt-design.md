@@ -35,7 +35,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this) |
 | `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`); gateway [deny-list](#logout-and-revocation); audit |
 | `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (see [2FA and acr](#2fa-and-acr)) |
-| `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<read\|write>`. | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
+| `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<action>` (`read`/`write` for customers; staff actions are in `docs/security/authorization-design.md`). | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
 
 No `nbf`: a token is valid from the moment it is issued, so `nbf` would always equal `iat`
 and only cost bytes. The verifier still checks `nbf` if a token ever carries one.
@@ -43,7 +43,8 @@ and only cost bytes. The verifier still checks `nbf` if a token ever carries one
 #### Scopes
 
 Names follow the Day 11 resources (`docs/api/core-endpoints.md`). A normal customer gets all
-of them; staff, partner or read-only tokens later get a smaller set.
+of them. Staff tokens carry a different set, from the role → permission tables in
+`docs/security/authorization-design.md`; partner or read-only tokens later get a smaller one.
 
 | Scope | Endpoints |
 |---|---|
@@ -70,7 +71,7 @@ The test for each one: does a service need it to decide **this** request, every 
 
 | Left out | Reason |
 |---|---|
-| `roles` | Only one role exists today (`customer`), and Spring authorises on scopes. IAM turns the user's role into a scope set **when it issues the token**; services check scopes. A second list would be two sources of truth for the same decision. If staff tokens arrive, they get different scopes (and possibly a different `aud`), not a `roles` claim. |
+| `roles` | Spring authorises on scopes, not roles. IAM turns the user's role into a scope set **when it issues the token**; services check scopes. A second list would be two sources of truth for the same decision. Staff tokens get different scopes (and possibly a different `aud`), not a `roles` claim; the roles are in `docs/security/authorization-design.md`. |
 | `kyc_level` | Only one endpoint needs it (`POST /v1/accounts`, `403 /problems/kyc-level-too-low`), and opening an account is rare. KYC can also go **up** in the middle of a session (verification finishes), and a token claim would stay stale for up to 15 min. The Account Service asks IAM over gRPC at the moment it opens the account, so the answer is always current. |
 | `email`, `first_name`, `last_name`, `phone_number`, `date_of_birth` | PII. The payload ends up in gateway logs, browser storage and crash reports, readable by anyone. The client reads the profile with `GET /v1/users/me`. |
 | Account numbers / account IDs | PII-adjacent, and they change (new account opened) while the token lives. Ownership is checked against the database, not the token. |
