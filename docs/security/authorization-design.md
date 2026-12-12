@@ -3,7 +3,8 @@
 Who may do what, in all 8 services. `docs/security/jwt-design.md` answers "who is calling, and how
 strongly did they log in?"; this doc answers "may they do **this**?".
 
-Sections: [Roles](#roles) · [Permissions](#permissions)
+Sections: [Roles](#roles) · [Permissions](#permissions) ·
+[Role → permission matrix](#role--permission-matrix)
 
 ---
 
@@ -70,7 +71,7 @@ one is mapped to its endpoints. All of them mean **the caller's own data only**.
 |---|---|
 | `profile:read` | Read their own profile |
 | `accounts:read` | List and read their own accounts and balances |
-| `accounts:write` | Open an account in their own name |
+| `accounts:write` | Open an account in their own name, and later close it |
 | `transactions:read` | Read the history of their own accounts |
 | `transfers:read` | Read their own transfers |
 | `transfers:write` | Transfer from their own account |
@@ -127,3 +128,97 @@ A token already issued keeps its scopes until it expires (≤ 16 min with clock 
 long for someone who was just dismissed, so **changing or removing a staff role also revokes all
 of that user's sessions**, which stops their tokens within about 5 s
 ([Logout and revocation](jwt-design.md#logout-and-revocation)).
+
+---
+
+## Role → permission matrix
+
+**Anything not listed here is denied**, for every role and every service. A new endpoint is
+closed until it has a row.
+
+How to read a cell:
+
+| Cell | Meaning |
+|---|---|
+| `own` | Allowed on the caller's own data only. The service checks ownership on top of the permission |
+| `any` | Allowed on any customer's data. No ownership check, always an audit entry |
+| `staff` | Allowed on staff users, not on customers |
+| `public` | No token needed |
+| `—` | Denied |
+| A service name, in "Service only" | Only that service may call it (gRPC or Kafka). No human role can |
+
+The number after an endpoint is its number in `docs/api/core-endpoints.md`. Rows marked † are
+planned: their contract isn't designed yet, but who may use them is decided here.
+
+| Service | Operation | Permission | `customer` | `support` | `compliance` | `admin` | Service only |
+|---|---|---|---|---|---|---|---|
+| **API Gateway** | Pass a request to a public route (`/v1/auth/**` except logout-all) | none | `public` | `public` | `public` | `public` | — |
+| **API Gateway** | Pass a request to any other route: valid token **and** the route's permission | the route's | `own` | `any` | `any` | `staff` | — |
+| **API Gateway** | Read metrics (not routed from outside) | none | — | — | — | — | Prometheus |
+| **IAM** | `POST /v1/auth/register` (1); always creates a `customer` | none | `public` | — | — | — | — |
+| **IAM** | `POST /v1/auth/login` (2), `mfa-verifications` (2a), `refresh`, `logout` | none | `public` | `public` | `public` | `public` | — |
+| **IAM** | `POST /v1/auth/logout-all` | any valid token | `own` | `own` | `own` | `own` | — |
+| **IAM** | `GET /v1/users/me` | `profile:read` | `own` | — | — | — | — |
+| **IAM** | Change own contact details † | `profile:write` | `own` | — | — | — | — |
+| **IAM** | Read a customer's profile † | `users:read-any` | — | `any` | `any` | — | — |
+| **IAM** | Sign a customer out everywhere † | `sessions:revoke-any` | — | `any` | `any` | — | — |
+| **IAM** | Suspend or reinstate a customer † | `users:suspend` | — | — | `any` | — | — |
+| **IAM** | List staff users and roles † | `staff:read` | — | — | — | `staff` | — |
+| **IAM** | Create or disable staff, assign a role (never their own) † | `staff:manage` | — | — | — | `staff` | — |
+| **IAM** | gRPC `GetUser` (KYC level, status) | none | — | — | — | — | Account, Payment |
+| **Account** | `POST /v1/accounts` (3) | `accounts:write` | `own` | — | — | — | — |
+| **Account** | `GET /v1/accounts` (4), `GET /v1/accounts/{account_id}` (5) | `accounts:read` | `own` | — | — | — | — |
+| **Account** | `GET /v1/accounts/{account_id}/balances` (6) | `accounts:read` | `own` | — | — | — | — |
+| **Account** | Close an account † | `accounts:write` | `own` | — | — | — | — |
+| **Account** | List, add or remove beneficiaries † | `beneficiaries:read`, `beneficiaries:write` | `own` | — | — | — | — |
+| **Account** | Read any customer's accounts and balances † | `accounts:read-any` | — | `any` | `any` | — | — |
+| **Account** | Freeze or unfreeze an account † | `accounts:freeze` | — | — | `any` | — | — |
+| **Account** | gRPC `ValidateOwnership` | none | — | — | — | — | Transaction, Payment |
+| **Ledger** | gRPC `GetBalance` | none | — | — | — | — | Account, Transaction, Payment |
+| **Ledger** | Open a ledger account | none | — | — | — | — | Account |
+| **Ledger** | Create, release or capture a hold | none | — | — | — | — | Transaction, Payment |
+| **Ledger** | gRPC `CreateJournalEntry` (a correction is a new, reversing entry) | none | — | — | — | — | Transaction, Payment |
+| **Ledger** | Edit or delete a posted journal line | none | — | — | — | — | — |
+| **Transaction** | `GET /v1/accounts/{account_id}/transactions` (7) | `transactions:read` | `own` | — | — | — | — |
+| **Transaction** | `POST /v1/transfers` (8) | `transfers:write` | `own` | — | — | — | — |
+| **Transaction** | `GET /v1/transfers/{transfer_id}` (9) | `transfers:read` | `own` | — | — | — | — |
+| **Transaction** | Read any account's history † | `transactions:read-any` | — | `any` | `any` | — | — |
+| **Transaction** | Read any transfer † | `transfers:read-any` | — | `any` | `any` | — | — |
+| **Transaction** | Approve or reject a held transfer † | `transfers:approve` | — | — | `any` | — | — |
+| **Payment** | `POST /v1/payments` (10) | `payments:write` | `own` | — | — | — | — |
+| **Payment** | `GET /v1/payments/{payment_id}` | `payments:read` | `own` | — | — | — | — |
+| **Payment** | Read any payment † | `payments:read-any` | — | `any` | `any` | — | — |
+| **Notification** | Read own notifications and preferences † | `notifications:read` | `own` | — | — | — | — |
+| **Notification** | Change preferences, devices, read markers † | `notifications:write` | `own` | — | — | — | — |
+| **Notification** | Send a notification (from a Kafka event or the internal call) | none | — | — | — | — | IAM, Account, Transaction, Payment |
+| **Audit** | Search and read audit events † | `audit:read` | — | — | `any` | — | — |
+| **Audit** | Write an audit event (from Kafka) | none | — | — | — | — | Every service |
+| **Audit** | Edit or delete an audit event | none | — | — | — | — | — |
+
+### Reading the columns
+
+- **`customer`**: only `own`, everywhere. The permission alone is never enough: the service also
+  checks that this account, transfer or payment is theirs.
+- **`support`**: reads, plus one action, signing a customer out. Nothing here touches money.
+- **`compliance`**: the same reads, plus the stops (freeze, suspend) and the decision on held
+  transfers. It can't *start* a transfer, so it can never approve its own.
+- **`admin`**: staff management only. No transfer, no payment, no customer data.
+- **Two rows are `—` in every column**, services included: nobody edits journal lines or audit
+  events. For the Ledger the database enforces it: `LEDGER_APP` has no `UPDATE` or `DELETE` on
+  journal tables (migration V004). The schema owner `LEDGER` still could; a trigger that stops
+  the owner too is advanced work (KAN-194). The Audit tables need the same grants when they are built.
+
+### What the gateway checks and what it leaves to the service
+
+The gateway checks the token and the permission of the route. It can't check `own`: whether an
+account belongs to the caller is in the Account Service's database. So the gateway is the first
+check, never the only one, and **every service checks the permission again** for its own
+endpoints. If a route is misconfigured, the service still refuses.
+
+### Planned permissions
+
+The matrix needs five customer permissions that no v1 endpoint uses yet: `profile:write`,
+`beneficiaries:read`, `beneficiaries:write`, `notifications:read` and `notifications:write`. They are
+**not issued in tokens yet**. Each joins the customer table above and the scope table in
+`jwt-design.md` when its endpoint is designed, so tokens don't grow for nothing. Changing contact
+details and adding a beneficiary will also need `aal2`: both change where money can go.
