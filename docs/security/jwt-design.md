@@ -27,7 +27,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | Claim | Example | Meaning | Who reads it |
 |---|---|---|---|
 | `iss` | `"https://iam.banking.local"` | Issuer: who minted the token. One fixed string. | Gateway (must equal the configured issuer) |
-| `sub` | `"3f6c2a8e-9b1d-4e7a-a5c3-2d8f0b6e4a91"` | The user: `users.id` (UUID) from IAM's V001 migration. Not the `usr_…` form, not the email. | Gateway (passes it on); every service, for ownership checks (`account.user_id = sub`) and to scope idempotency keys `(user_id, key)` |
+| `sub` | `"3f6c2a8e-9b1d-4e7a-a5c3-2d8f0b6e4a91"` | The user: `users.id` (UUID) from IAM's V001 migration. Not the `usr_…` form, not the email. | Gateway (passes it on); every service, for ownership checks (a live `account_holders` row for `sub`, see `docs/security/authorization-design.md`) and to scope idempotency keys `(user_id, key)` |
 | `aud` | `"banking-api"` | Audience: who the token is for. A token minted for another audience (an admin console, a partner API) is rejected here. | Gateway (must contain `banking-api`) |
 | `client_id` | `"banking-mobile"` | Which client app got the token (`banking-mobile`, `banking-web`). Required by RFC 9068. | Audit Service, rate limiting and fraud rules per client; not used for access decisions |
 | `iat` | `1796981400` | Issued at, seconds since epoch (2026-12-11 09:30:00 UTC). | Gateway (rejects tokens from the future, beyond clock skew); audit |

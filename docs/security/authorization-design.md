@@ -4,7 +4,7 @@ Who may do what, in all 8 services. `docs/security/jwt-design.md` answers "who i
 strongly did they log in?"; this doc answers "may they do **this**?".
 
 Sections: [Roles](#roles) · [Permissions](#permissions) ·
-[Role → permission matrix](#role--permission-matrix)
+[Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule)
 
 ---
 
@@ -222,3 +222,113 @@ The matrix needs five customer permissions that no v1 endpoint uses yet: `profil
 **not issued in tokens yet**. Each joins the customer table above and the scope table in
 `jwt-design.md` when its endpoint is designed, so tokens don't grow for nothing. Changing contact
 details and adding a beneficiary will also need `aal2`: both change where money can go.
+
+---
+
+## Object-level rule
+
+> **A customer can reach an account only if `account_holders` has a live row (`removed_at IS NULL`)
+> for that account and the token's `sub`. Everything that belongs to an account follows the same rule.**
+
+A permission says *what kind* of call is allowed; this rule says *which* account. Without it, any
+customer could change the ID in `GET /v1/accounts/{account_id}` and read someone else's money. That is
+broken object level authorization, number 1 in the OWASP API Security Top 10 (2023).
+
+### Why `account_holders`, not `accounts.user_id`
+
+The owner is stored in two places: `accounts.user_id` (V001) and the `primary` row in
+`account_holders` (V002). Only one can decide access.
+
+- `accounts.user_id` holds **one** user, so a joint holder would get `404` on their own account.
+- `account_holders` knows every holder, their role, and when they were removed.
+
+So `account_holders` decides. `accounts.user_id` only records the customer who opened the account,
+and is **never used for authorization**. This means `POST /v1/accounts` must insert the account
+and its `primary` row in **one transaction**, or the customer can't see the account they just opened.
+
+### What each holder may do
+
+| Role in `account_holders` | Read account, balances, history | Move money out | Close the account |
+|---|---|---|---|
+| `primary` | ✅ | ✅ | ✅ |
+| `holder` (joint) | ✅ | ✅ | — |
+| `authorized_user` | ✅ | — | — |
+| Removed (`removed_at` set) or no row | — | — | — |
+
+`authorized_user` is read-only in v1. There are no per-person spending limits yet, so letting them
+move money would mean *all* the money. Giving more later is easy; taking it back is not.
+
+These are roles **on one account**. They have nothing to do with the roles in [Roles](#roles): the same
+`customer` can be `primary` on one account and `authorized_user` on another.
+
+### The check is part of the query
+
+```sql
+SELECT a.*, h.role AS holder_role
+FROM accounts a
+JOIN account_holders h ON h.account_id = a.id
+WHERE a.id = :account_id
+  AND a.deleted_at IS NULL
+  AND h.user_id = :sub          -- from the token, never from the request
+  AND h.removed_at IS NULL;
+```
+
+No row → `404`. "Doesn't exist" and "not yours" are the same empty result, so the code can't
+accidentally answer them differently, and there is no separate `if` to forget. Loading the account
+by ID first and comparing afterwards has both problems.
+
+`GET /v1/accounts` uses the same join without `a.id`, so joint accounts appear in the list too.
+
+### Where the check runs
+
+| Data | Owning service | Rule |
+|---|---|---|
+| Account, balances (5, 6) | Account | The query above. For balances it runs **before** the Ledger is called: the Ledger doesn't know who owns an account |
+| Account history (7) | Transaction | gRPC `ValidateOwnership(account_id, sub)` to Account; any live holder |
+| New transfer (8), new payment (10) | Transaction, Payment | `ValidateOwnership` on `from_account_id`; role must be `primary` or `holder`. For a transfer's `to_account_id`, any live holder |
+| One transfer (9), one payment | Transaction, Payment | Load it, then `ValidateOwnership` on its **source account**; any live holder |
+| Beneficiaries | Account | They belong to a person, not to an account: `beneficiaries.user_id = :sub` in the query |
+| Notifications, preferences, devices | Notification | `user_id = :sub` in the query |
+| Profile | IAM | `users.id = :sub`; the path has no ID to change (`/v1/users/me`) |
+
+**A transfer follows its source account, not the person who made it.** A joint holder sees the
+transfer in the account's history, so opening it must work too. And someone removed from the
+account stops seeing its transfers, including the ones they made.
+
+**Staff don't go through this rule.** Their `…:read-any` calls use separate back-office endpoints with
+their own queries and an audit entry. There is no "or is staff" inside the customer query: that is
+how an ownership check ends up skipped for everyone.
+
+### When the check fails
+
+| Situation | Answer |
+|---|---|
+| No live holder row: a stranger, a removed holder, or an unknown ID | `404` `/problems/resource-not-found`, the same body in all three cases |
+| Live row, but the role is too low (`authorized_user` starts a transfer) | `403` `/problems/insufficient-permissions`. Nothing is leaked: they can already see this account |
+| The Account Service doesn't answer (timeout, circuit breaker open) | `503` `/problems/service-unavailable` with `Retry-After`. **Fail closed**, for reads too: "I couldn't check" is never "yes" |
+
+A "yes" from `ValidateOwnership` is not cached in v1. A cached one would let a removed holder keep
+moving money until it expired.
+
+### Three cases
+
+`GET /v1/accounts/{account_id}`, with a valid token that has `accounts:read`:
+
+| Caller | Holder row | Status |
+|---|---|---|
+| The owner | `primary`, live | `200` |
+| A stranger | none | `404` |
+| A removed joint holder | `holder`, `removed_at` set | `404` |
+
+A live joint holder gets `200`; with `accounts.user_id = sub` they would have got `404`. The query was
+run for all four callers on PostgreSQL 15 with migrations V001 and V002.
+
+### To fix on the service days
+
+- **`ValidateOwnership`** (Account overview): the answer has `is_owner`, which is misleading for an
+  `authorized_user`. Return the holder role, or "none". `shared/proto` has no Account contract yet,
+  so this is free to change.
+- **Account overview**: `account_holders.permissions` (JSONB) isn't in V002; the role replaces it.
+  `existsByAccountIdAndUserId` and `hasPermission` don't filter `removed_at`, so a removed holder still passes
+  (KAN-186).
+- **Exactly one live `primary` per account** isn't enforced yet (KAN-179).

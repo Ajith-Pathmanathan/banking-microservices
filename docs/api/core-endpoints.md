@@ -461,6 +461,7 @@ No balances in the list: they live in the Ledger, and putting them here would ma
 |---|---|---|
 | `400` | `/problems/validation-error` | Amount not a positive decimal string, too many decimals for the currency, both or neither of `to_account_id`/`beneficiary_id`, `from_account_id == to_account_id` |
 | `403` | `/problems/insufficient-authentication-level` | Token's `acr` is `aal1`; transfers need `aal2` (2FA) |
+| `403` | `/problems/insufficient-permissions` | Caller is only an `authorized_user` on `from_account_id` (`docs/security/authorization-design.md`) |
 | `404` | `/problems/resource-not-found` | `from_account_id`/`to_account_id` is not the caller's, or `beneficiary_id` is not one of the caller's beneficiaries |
 | `409` | `/problems/account-frozen` | Source or destination account is frozen |
 | `409` | `/problems/account-not-active` | Source or destination is `pending_activation` or `closed` |
@@ -505,7 +506,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 | Status | Type | When |
 |---|---|---|
 | `400` | `/problems/validation-error` | `transfer_id` is not a UUID |
-| `404` | `/problems/resource-not-found` | No such transfer, or the caller isn't its sender |
+| `404` | `/problems/resource-not-found` | No such transfer, or the caller doesn't hold its source account |
 
 ---
 
@@ -560,6 +561,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 |---|---|---|
 | `400` | `/problems/validation-error` | Bad amount format, unknown `method`, missing `beneficiary_id` |
 | `403` | `/problems/insufficient-authentication-level` | Token's `acr` is `aal1`; payments need `aal2` (2FA) |
+| `403` | `/problems/insufficient-permissions` | Caller is only an `authorized_user` on `from_account_id` (`docs/security/authorization-design.md`) |
 | `404` | `/problems/resource-not-found` | `from_account_id` or `beneficiary_id` is not the caller's |
 | `409` | `/problems/account-frozen` | Source account is frozen |
 | `409` | `/problems/account-not-active` | Source account is `pending_activation` or `closed` |
