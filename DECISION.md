@@ -477,10 +477,10 @@ ADR-012 settles who is calling. It doesn't settle what they may do, and that is 
 
 The full design is `docs/security/authorization-design.md`; it wins over every other doc. A request must pass **every** layer, and anything not listed is denied.
 
-- **Roles (RBAC)**: `customer`, `support`, `compliance`, `admin`; one role per user. `premium` and `business` are account types, not roles. `admin` manages staff only: no money movement, no customer data in daily work.
+- **Roles (RBAC)**: `customer`, `support`, `compliance`, `admin`; one role per user. `premium` and `business` are account types, not roles. `admin` manages staff only: no money movement, no customer data in daily work. A staff role takes effect only after `compliance` approves it, and IAM issues staff permissions only at `aal2`.
 - **Permissions**: `resource:action`. IAM turns the role into the token's `scope` at login and at every refresh. Services check scopes, never role names. Own data and any customer's data are different permissions (`accounts:read`, `accounts:read-any`).
 - **Object-level rule**: a customer reaches an account only through a live `account_holders` row for the token's `sub`, checked inside the query. No row is `404`. `accounts.user_id` is never used for authorization.
-- **Attribute rules (ABAC)**: a few named rules, in the service that owns the action. More than 10,000 USD, or a weekend in New York → `201` with `pending_review`, until `compliance` approves. An international payment needs KYC `standard` or higher, else `403`.
+- **Attribute rules (ABAC)**: a few named rules, in the service that owns the action. More than 10,000 USD, or a weekend in New York → `201` with `pending_review`, until `compliance` approves. On approval the user, account and holder are checked again. An international payment needs KYC `standard` or higher, else `403`.
 - **Break-glass**: an `admin` may read **one** customer's data for at most 60 minutes, after `compliance` approves. The grant and its audit event are saved in one transaction: no audit entry, no access.
 - **Closing a user**: blocked while they are `primary` on an open account or have an unfinished transfer or payment. Nothing is hard-deleted (ADR-007).
 
@@ -505,7 +505,7 @@ This amends ADR-012: a `scope` action can be more than `read` or `write` for sta
   - Rules live in several services, so each must enforce and test its own. A service that forgets the ownership check leaks data, and the gateway can't catch it
   - Transaction and Payment need the Account Service for every ownership check; when it is down they answer `503`
   - Every weekend and large transfer needs a person, so compliance must be staffed for it
-  - An `admin` who creates a fake `compliance` user could approve their own break-glass request. In v1 only the notification and the review would catch it
+  - Adding or changing a staff member always takes two people, also when it's urgent. Two dishonest people together can still misuse it; only notifications and reviews would catch that
   - The IAM, Account and gateway overviews still show old shapes until their days align them (list in `authorization-design.md`, "Docs still to align")
 
 ---

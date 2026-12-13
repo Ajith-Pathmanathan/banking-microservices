@@ -244,6 +244,8 @@ Every error response (`4xx`, `5xx`) has a Problem Details body. RFC 9457 (2023) 
 | `instance` | RFC | The request path that failed, without the query string: `/v1/transfers`. |
 | `trace_id` | extension | W3C trace ID (32 lowercase hex) of the request, the same value in Jaeger and in every log line. Support uses it to find the request. Always present. |
 | `errors` | extension | Only on `/problems/validation-error`: an array of `{ "field", "message" }`, one per invalid field. `field` is the JSON field name as the client sent it (snake_case, dotted for nesting: `balance.currency`). |
+| `required_acr` | extension | Only on `/problems/insufficient-authentication-level`: the level the endpoint needs, `"aal2"`. |
+| `blockers` | extension | Only on `/problems/user-closure-blocked`: an array of `{ "type", "id" }`, where `type` is `account`, `transfer` or `payment`. |
 
 - Extensions follow the snake_case rule like every other field, so it's `trace_id`, not `traceId`. In Spring, set them with `problem.setProperty("trace_id", …)`: the Jackson naming strategy does not rename map keys, so the key must already be snake_case.
 - A client must ignore extension fields it doesn't know. Adding a new extension is non-breaking.

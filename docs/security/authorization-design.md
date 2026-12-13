@@ -21,13 +21,13 @@ no other service ever sees a role name.
 |---|---|---|---|
 | `customer` | Everyone who registers (`POST /v1/auth/register`). The default role | Their own money: open accounts, read them, transfer, pay | Reach anything belonging to another customer, or any staff operation |
 | `support` | Customer support agents | Answer "where is my transfer?": read a customer's profile, accounts and history; sign a customer out when a phone is stolen | Move money, freeze an account, suspend a user, approve a transfer, or change a customer's contact details |
-| `compliance` | Fraud and compliance officers | Stop harm and decide on risk: freeze accounts, suspend users, approve held transfers and payments, read the audit trail | Start a transfer or payment, manage staff or roles, or change an audit event |
-| `admin` | A few platform administrators | Manage staff: create and disable staff users, assign their role | Move money, approve a transfer, read customer data in daily work, or change their **own** role |
+| `compliance` | Fraud and compliance officers | Stop harm and decide on risk: freeze accounts, suspend users, approve held transfers and payments, read the audit trail | Start a transfer or payment, create staff or choose their role (they only approve), or change an audit event |
+| `admin` | A few platform administrators | Manage staff: create and disable staff users, propose their role | Move money, approve a transfer, read customer data in daily work, or change their **own** role |
 
 **`admin` is the narrowest staff role for customer data, on purpose.** The roadmap gives admin "all
 accounts, all operations". That breaks least privilege: one phished admin could empty accounts,
-and then approve their own transfers. Here the admin decides *who is staff*, and can't use that
-to touch money. When an admin really needs customer data in an emergency, they ask for
+and then approve their own transfers. Here the admin proposes *who is staff*, a second person approves
+it, and neither of them can touch money. When an admin really needs customer data in an emergency, they ask for
 [break-glass access](#break-glass-access): temporary, approved by someone else and audited.
 
 ### Rules for staff
@@ -38,9 +38,13 @@ to touch money. When an admin really needs customer data in an emergency, they a
 2. **A staff user is never a customer.** An employee who banks here has two separate users, with
    different emails. Otherwise a support agent's own transfers would run on a staff login.
 3. **Staff always need `aal2`**, for reads too. A customer's stolen password exposes one
-   customer; a support agent's exposes all of them.
-4. **Staff roles are only assigned by an `admin`**, never through registration, and never to
-   themselves.
+   customer; a support agent's exposes all of them. IAM enforces it when it issues the token: below
+   `aal2`, a staff user's `scope` has **no staff permissions**. Staff endpoints check `acr` as well.
+4. **A staff role needs two people.** An `admin` proposes it, and `compliance` (`staff:approve`) approves it against the
+   HR ticket. Until then the user gets no staff permissions. Otherwise one phished admin could create a
+   `support` user, log in as that user and read every customer. The same goes for changing a role and for
+   resetting a colleague's 2FA. Nobody can propose or approve for themselves, and registration never gives
+   a staff role. **Disabling** a staff user needs no approval: stopping someone must be fast.
 
 ### What happened to the old role names
 
@@ -98,7 +102,8 @@ one is mapped to its endpoints. All of them mean **the caller's own data only**.
 | `payments:approve` | Approve or reject a payment held for review | `compliance` |
 | `audit:read` | Read audit events. Reading them is audited too | `compliance` |
 | `staff:read` | List staff users and their roles | `admin` |
-| `staff:manage` | Create and disable staff users, assign their role | `admin` |
+| `staff:manage` | Create and disable staff users, propose their role | `admin` |
+| `staff:approve` | Approve or reject a proposed staff role or 2FA reset, never their own | `compliance` |
 | `break-glass:request` | Ask for [break-glass access](#break-glass-access) to one customer's data | `admin` |
 | `break-glass:approve` | Approve, deny, end early or review a break-glass request, never their own | `compliance` |
 | `users:read-granted`, `accounts:read-granted`, `transactions:read-granted`, `transfers:read-granted`, `payments:read-granted` | Read the data of the **one** customer named in an active break-glass grant | No role. Only in a break-glass token |
@@ -174,11 +179,12 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **IAM** | Sign a customer out everywhere † | `sessions:revoke-any` | — | `any` | `any` | — | — |
 | **IAM** | Suspend or reinstate a customer † | `users:suspend` | — | — | `any` | — | — |
 | **IAM** | List staff users and roles † | `staff:read` | — | — | — | `staff` | — |
-| **IAM** | Create or disable staff, assign a role (never their own) † | `staff:manage` | — | — | — | `staff` | — |
+| **IAM** | Create or disable staff, propose a role (never their own) † | `staff:manage` | — | — | — | `staff` | — |
+| **IAM** | Approve a proposed staff role or 2FA reset (never their own) † | `staff:approve` | — | — | `staff` | — | — |
 | **IAM** | Request break-glass access, start it once approved † | `break-glass:request` | — | — | — | `own` | — |
 | **IAM** | Approve, deny, end early or review a break-glass request † | `break-glass:approve` | — | — | `staff` | — | — |
 | **IAM** | Read the profile of the customer in the grant † | `users:read-granted` | — | — | — | `grant` | — |
-| **IAM** | gRPC `GetUser` (KYC level, status) | none | — | — | — | — | Account, Payment |
+| **IAM** | gRPC `GetUser` (KYC level, status) | none | — | — | — | — | Account, Transaction, Payment |
 | **Account** | `POST /v1/accounts` (3) | `accounts:write` | `own` | — | — | — | — |
 | **Account** | `GET /v1/accounts` (4), `GET /v1/accounts/{account_id}` (5) | `accounts:read` | `own` | — | — | — | — |
 | **Account** | `GET /v1/accounts/{account_id}/balances` (6) | `accounts:read` | `own` | — | — | — | — |
@@ -389,8 +395,9 @@ customer is being tricked by a scammer, or the phone is in the wrong hands. A se
 - **Other currencies** have their own fixed threshold, set by compliance to be worth roughly 10,000 USD.
   There is no live conversion: the result would change with the exchange rate, and the rule would
   stop working when the rate service is down. **A currency without a threshold always needs review.**
-- The amount is compared without the fee. Splitting 15,000 into two transfers of 7,500 passes AR-1;
-  the daily limit is what bounds that, and detecting the pattern is Day 53 (KAN-69).
+- The amount is compared without the fee. Splitting 15,000 into two transfers of 7,500 passes AR-1.
+  Only the daily limit stops that, and it is high where AR-1 matters: a `premium_checking` account (50,000 a
+  day) can send five times 10,000.00 without a review. Adding up the last 24 h is Day 53 (KAN-69).
 
 **AR-2: "KYC level 2" is `standard`.** The levels of `users.kyc_level`, in order: `none` (0), `basic` (1),
 `standard` (2), `full` (3). So `standard` and `full` pass.
@@ -420,7 +427,9 @@ with `Retry-After`. Fail closed, as in the [object-level rule](#when-the-check-f
 | What does the customer see? | The transfer with `status: "pending_review"`, and the amount in `hold`, so `available` is lower. The app says "We're checking this transfer". They are **not told which rule matched**: a fraudster would learn how to avoid it |
 | Where is the money? | Still in the account, reserved by a hold. Without the hold it could be spent before the approval |
 | Two rules match? | One review, listing both rules. One decision settles it |
-| Approved | Account status and holder role are checked **again**, because days may have passed. Then `pending` → `completed`. If a check now fails → `failed` |
+| Approved | Checked **again**, because days may have passed: is the user who started it still `active` (IAM), is the account still `active`, do they still hold it? All yes → `pending` → `completed`. Any no → `failed`, hold released. Without the first check, a thief's transfer from Saturday could be approved on Monday, after the user was suspended on Sunday |
+| Two decisions at once? | The first one wins ([below](#only-one-decision-counts)) |
+| Does it count toward the daily limit? | Yes, on the day it was **created**. If it fails, the amount is given back to that day |
 | Rejected | Hold released, `failed`, `failure_reason: "review_declined"` |
 | Nobody decides within **72 h** | The same as a rejection, with `failure_reason: "review_expired"`. Silence is never approval. 72 h gives a Saturday transfer all of Monday |
 
@@ -429,6 +438,22 @@ payment network before the approval.
 
 The customer is notified of the decision. The review stores the matched rule IDs, the values they used,
 who decided, when and why, and an audit event is written.
+
+#### Only one decision counts
+
+A review can end in three ways: approved, rejected or expired. Two officers, or an officer and the expiry job,
+can act in the same second. One conditional update decides:
+
+```sql
+UPDATE transfer_reviews
+   SET status = :decision, decided_by = :sub, decided_at = now()
+ WHERE transfer_id = :transfer_id AND status = 'open';
+```
+
+One row changed → this decision counts. No row → someone else was first, and the caller gets `409`
+`/problems/invalid-state-transition`. The hold is released, or the saga continued, only **after** this
+update. Otherwise a transfer could be reported as failed and still be paid. An approval after 72 h is
+refused by the same statement (`AND created_at > now() - interval '72 hours'`), even if the job is late.
 
 **Known gap**: an employee who banks here has a separate customer user, and the system doesn't know both
 are the same person. "Never decide on your own or your family's transfer" is a staff rule in v1, checked
@@ -528,8 +553,8 @@ the saga or by a reversing journal entry, not by someone editing data.
 | # | Step | Who | What happens |
 |---|---|---|---|
 | 1 | **Request** | `admin`, logged in with `aal2` | Gives the customer ID, a reason, a ticket number and the permissions needed. All are required |
-| 2 | **Approve** or deny | `compliance`, a different person | Sees the whole request. Nobody available → no access. There is no "approve it later" |
-| 3 | **Start** | The same `admin` | Enters a fresh TOTP code. IAM creates a **new, separate session** and its token. An unused request dies 30 min after it was made |
+| 2 | **Approve** or deny | `compliance`, a different person | Sees the whole request. Only possible within 30 min of the request. Nobody available → no access |
+| 3 | **Start** | The same `admin` | Enters a fresh TOTP code. IAM creates a **new, separate session** and its token. Only possible within 30 min of the request, so an approval can't be kept for later |
 | 4 | **Use** | The same `admin` | Reads that customer's data. Every read is logged |
 | 5 | **End** | Automatic | 60 min after the start, or earlier ([below](#ending-it-early)) |
 | 6 | **Review** | `compliance`, not the approver | Within 2 business days: compares what was read with the reason. Anything unexplained becomes a security incident |
@@ -598,12 +623,16 @@ the event is lost. The outbox from Day 12 solves it, for both kinds of event:
 ```
 BEGIN
   UPDATE break_glass_grants SET status = 'active', started_at = now(), …
-   WHERE id = :grant_id AND status = 'approved' AND requested_by = :sub   -- must change 1 row
+   WHERE id = :grant_id AND status = 'approved' AND requested_by = :sub
+     AND requested_at > now() - interval '30 minutes'                     -- must change 1 row
   INSERT INTO auth_sessions (…, expires_at)  VALUES (…, now() + 60 min)
   INSERT INTO outbox_events (event_type, …)  VALUES ('break_glass.started', …)
 COMMIT                        -- any failure: nothing is saved, no session exists
 sign the token
 ```
+
+The 30 minutes are checked **in this statement**, not by a cleanup job: a late job must never mean longer
+access. The approval in step 2 is a conditional update with the same time check.
 
 If Kafka or the Audit Service is down, access still works: the entry is already safe in the outbox and is
 delivered later.
@@ -676,11 +705,11 @@ Three details make this work:
 
 ### To fix on the service days
 
-- **IAM**: a `break_glass_grants` table with `CHECK (approved_by <> requested_by)` and the reviewer; a refresh that
+- **IAM**: a `break_glass_grants` table with `CHECK (approved_by <> requested_by)` and `CHECK (reviewed_by NOT IN (requested_by, approved_by))`; a refresh that
   takes the permissions from the grant when the session has one.
-- **Known gap**: an admin can create a `compliance` user, log in as that user, and approve their own request. v1
-  relies on the notification and the review to catch it. The fix is to store who created each staff user
-  and refuse an approver created by the requester.
+- **A fake approver**: an admin can't create a `compliance` user alone to approve their own request, because the role
+  itself needs a second person ([rule 4](#rules-for-staff)). Two dishonest people together still can; the
+  notification and the review are what would catch that.
 - **Audit overview**: `audit_events` has `reviewed_at`, `reviewed_by` and `review_notes`, which need an `UPDATE`. Nobody may
   change an audit event, so a review is a **new** event (`break_glass.reviewed`) and those columns stay empty.
 - **Outside this design**: someone with direct access to a database or to Vault doesn't pass through any of
@@ -730,9 +759,10 @@ A **suspended** user can't log in, so they can't close themselves either.
 | 7 | Cancel their scheduled transfers | Transaction |
 | 8 | Send the goodbye message; store the audit event | Notification, Audit |
 
-**Steps 5–8 run from the Kafka events, so they happen a moment later.** That is safe: after step 4 the user can't log
-in or refresh, so a holder row that lives a few seconds longer helps nobody. Each step can run twice
-without harm, because Kafka may deliver an event twice.
+**Steps 5–8 run from the Kafka events, so they happen a moment later.** After step 4 the user can't log in or
+refresh, but a token they already have works for about 5 s more (up to 16 min for reads if Redis is down). That is
+acceptable: it is their own access to their own data, and Account refuses to open an account for a user who
+isn't `active`. Each step can run twice without harm, because Kafka may deliver an event twice.
 
 **Why isn't step 6 done before step 4?** If step 4 then failed, the customer would still exist but would have lost
 their joint account.
@@ -782,6 +812,8 @@ build each part, in addition to the "To fix" lists above:
     becomes `customer`, `premium` goes away, and `accounts:create` becomes `accounts:write`.
   - `user_roles` has the primary key `(user_id, role_id)`, which allows several roles per user. One role needs
     `UNIQUE (user_id)`.
+  - `user_roles` also needs a status (`proposed`, `active`) and `approved_by`, next to the existing `granted_by`, with
+    `CHECK (approved_by <> granted_by)`. A refresh or login reads only `active` roles.
   - The `CheckPermission` gRPC call goes away: services check the token's `scope`.
   - The `roles` fields in API examples and in `User` (`shared/proto/src/main/proto/iam/v1/iam.proto`) → removed,
     because no other service may see a role name.
