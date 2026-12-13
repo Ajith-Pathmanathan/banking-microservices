@@ -84,91 +84,15 @@ Claim tables, lifetimes with reasons, the refresh flow and the verifier rules ar
 
 ## Authorization (RBAC/ABAC)
 
-### Role-Based Access Control (RBAC)
+The authorization model is defined in **`docs/security/authorization-design.md`** (ADR-013); this is only a summary. A request must pass every layer, and anything not listed there is denied.
 
-```sql
--- Roles hierarchy
-INSERT INTO roles (name, description) VALUES
-    ('user', 'Standard user'),
-    ('premium', 'Premium user with higher limits'),
-    ('business', 'Business account user'),
-    ('admin', 'System administrator'),
-    ('support', 'Customer support'),
-    ('compliance', 'Compliance officer');
+- **Role → permissions (RBAC)**: `customer`, `support`, `compliance`, `admin`, one per user. IAM writes the role's permissions (`resource:action`) into the token's `scope`. Services check scopes, never role names: `@PreAuthorize("hasAuthority('SCOPE_transfers:write')")`.
+- **Object-level rule**: a customer reaches only accounts they hold (a live `account_holders` row for `sub`), checked in the query itself. Someone else's account is `404`.
+- **Attribute rules (ABAC)**: large and weekend transfers wait for approval by `compliance`; international payments need a higher KYC level.
+- **Staff**: separate permissions (such as `accounts:read-any`), `aal2` for everything, and an audit entry for every read. No staff role can move money.
+- **Break-glass**: emergency read access to one customer, for 60 minutes, approved by a second person, with a mandatory audit entry.
 
--- Permissions
-INSERT INTO permissions (name, resource, action) VALUES
-    -- Account permissions
-    ('accounts:read:own', 'accounts', 'read'),
-    ('accounts:read:any', 'accounts', 'read'),
-    ('accounts:create', 'accounts', 'create'),
-    ('accounts:close:own', 'accounts', 'close'),
-    ('accounts:close:any', 'accounts', 'close'),
-    
-    -- Transaction permissions
-    ('transactions:read:own', 'transactions', 'read'),
-    ('transactions:read:any', 'transactions', 'read'),
-    ('transactions:create', 'transactions', 'create'),
-    
-    -- Admin permissions
-    ('users:read', 'users', 'read'),
-    ('users:manage', 'users', 'manage'),
-    ('users:suspend', 'users', 'suspend');
-
--- Role-Permission mapping
-INSERT INTO role_permissions (role_id, permission_id) 
-SELECT r.id, p.id FROM roles r, permissions p
-WHERE r.name = 'user' AND p.name IN (
-    'accounts:read:own',
-    'accounts:create',
-    'transactions:read:own',
-    'transactions:create'
-);
-```
-
-### Attribute-Based Access Control (ABAC)
-
-For fine-grained control, use Spring Security's `@PreAuthorize` with SpEL:
-
-```java
-// controller/TransactionController.java
-@RestController
-@RequestMapping("/v1/transfers")
-public class TransferController {
-
-    @PostMapping
-    @PreAuthorize("hasPermission(#request, 'create')")
-    public ResponseEntity<TransferResponse> createTransfer(
-            @Valid @RequestBody TransferRequest request,
-            @AuthenticationPrincipal BankingUserDetails user) {
-        // Spring Security calls TransferPermissionEvaluator.hasPermission(...)
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(transferService.createTransfer(user.getUserId(), request));
-    }
-
-    @GetMapping("/{id}")
-    @PreAuthorize("@ownershipGuard.isOwner(#id, authentication)")
-    public ResponseEntity<TransferResponse> getTransfer(@PathVariable UUID id) {
-        return ResponseEntity.ok(transferService.getTransfer(id));
-    }
-}
-
-// security/OwnershipGuard.java
-@Component("ownershipGuard")
-@RequiredArgsConstructor
-public class OwnershipGuard {
-
-    private final TransactionRepository transactionRepository;
-
-    public boolean isOwner(UUID transactionId, Authentication auth) {
-        BankingUserDetails user = (BankingUserDetails) auth.getPrincipal();
-        return transactionRepository.findById(transactionId)
-                .map(t -> t.getUserId().equals(user.getUserId())
-                        || user.hasPermission("transactions:read:any"))
-                .orElse(false);
-    }
-}
-```
+The role → permission matrix, the order of checks and the reasons are in that doc only, so there is one source.
 
 ---
 

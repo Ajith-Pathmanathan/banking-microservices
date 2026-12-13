@@ -6,7 +6,9 @@ strongly did they log in?"; this doc answers "may they do **this**?".
 Sections: [Roles](#roles) · [Permissions](#permissions) ·
 [Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule) ·
 [Attribute rules](#attribute-rules) · [Break-glass access](#break-glass-access) ·
-[When a user is closed](#when-a-user-is-closed)
+[When a user is closed](#when-a-user-is-closed) · [Docs still to align](#docs-still-to-align)
+
+Recorded as ADR-013 in `DECISION.md`.
 
 ---
 
@@ -766,3 +768,26 @@ If **Maria** were the `primary`, step 1 would list the joint account too. She wo
 - **Staff users** have no accounts: an `admin` disabling one runs steps 4, 5 and 8 only.
 - **Erasing personal data** (GDPR) is separate: bank records must be kept for years, so a closed user is
   anonymised only after that. Advanced pass.
+
+---
+
+## Docs still to align
+
+Done on Day 13: the authorization section of `docs/security/security-overview.md` is now a summary that points
+here, and the IAM overview says that this doc wins for role and permission names. Left for the days that
+build each part, in addition to the "To fix" lists above:
+
+- **IAM days** (`docs/services/iam/overview.md`):
+  - Seed data of `roles`, `permissions` and `role_permissions` → the [Roles](#roles) and [Permissions](#permissions) tables. `user`
+    becomes `customer`, `premium` goes away, and `accounts:create` becomes `accounts:write`.
+  - `user_roles` has the primary key `(user_id, role_id)`, which allows several roles per user. One role needs
+    `UNIQUE (user_id)`.
+  - The `CheckPermission` gRPC call goes away: services check the token's `scope`.
+  - The `roles` fields in API examples and in `User` (`shared/proto/src/main/proto/iam/v1/iam.proto`) → removed,
+    because no other service may see a role name.
+- **Account days** (`docs/services/account/overview.md`): freezing an account uses
+  `hasAnyRole('COMPLIANCE', 'ADMIN', 'SUPPORT')` → `hasAuthority('SCOPE_accounts:freeze')`, which only `compliance` has.
+- **API Gateway day**: `roles` with a `ROLE_` prefix → `scope` (already listed in `jwt-design.md`).
+- **Rate limiting, Day 14** (`docs/security/security-overview.md`, "Rate Limit Tiers"): "Premium User" and "Business User"
+  can't come from a role or from the token. Decide there whether these tiers are needed at all.
+- **`learning/QUICK_REFERENCE.md`**: the JWT example still has `email` and `roles`.

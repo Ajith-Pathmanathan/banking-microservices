@@ -440,6 +440,8 @@ The full design is `docs/security/jwt-design.md`; it wins over every other doc.
 - **2FA**: `acr` = `aal1` (password) or `aal2` (password + TOTP). Transfers and payments need `aal2`, else `403 /problems/insufficient-authentication-level`. A 2FA login is `200` + `mfa_token`, then `POST /v1/auth/mfa-verifications`. A refresh keeps the session's `acr`. Binding the first second factor needs proof beyond the password (a code to the contact details verified at onboarding); changing a factor or those contact details needs `aal2`; a new factor has a 24 h cool-down for new beneficiaries.
 - **Idempotency**: `/v1/auth/mfa-verifications`, `/v1/auth/refresh`, `/v1/auth/logout` and `/v1/auth/logout-all` take no `X-Idempotency-Key`, like login (ADR-004 and ADR-011 amended; list in `docs/patterns/idempotency.md`): the first two are single-use by design, the logouts naturally idempotent.
 
+**Amended 2026-12-14 (Day 13)**: staff scopes use more actions than `read` and `write`, and break-glass tokens carry one extra claim, `break_glass` (ADR-013).
+
 ### Alternatives Considered
 
 - **HS256**: rejected. One shared secret would sit in every verifier's config, and a leak of any one service's config could mint tokens for any user.
@@ -459,6 +461,52 @@ The full design is `docs/security/jwt-design.md`; it wins over every other doc.
   - Two parallel refreshes from one client look like reuse and log the user out: clients must refresh one at a time
   - An `aal2` session stays `aal2` for up to 30 days; per-transaction step-up is advanced work
   - The gateway and IAM overviews still show old shapes until their days align them (list in `jwt-design.md`, "Docs still to align")
+
+---
+
+## ADR-013: Authorization: RBAC with Attribute Rules
+
+**Date**: 2026-12-14  
+**Status**: ✅ Accepted
+
+### Context
+
+ADR-012 settles who is calling. It doesn't settle what they may do, and that is where most serious API leaks happen: a logged-in customer changes an ID in the URL and reads someone else's account. The other classic is the insider whose access is far wider than the job needs. The old docs disagreed: the roadmap's `admin` could do everything, `security-overview.md` and the IAM overview listed different roles (`user`, `premium`, `business`), and the same permission was `accounts:read:own` in one place and `accounts:read` in another.
+
+### Decision
+
+The full design is `docs/security/authorization-design.md`; it wins over every other doc. A request must pass **every** layer, and anything not listed is denied.
+
+- **Roles (RBAC)**: `customer`, `support`, `compliance`, `admin`; one role per user. `premium` and `business` are account types, not roles. `admin` manages staff only: no money movement, no customer data in daily work.
+- **Permissions**: `resource:action`. IAM turns the role into the token's `scope` at login and at every refresh. Services check scopes, never role names. Own data and any customer's data are different permissions (`accounts:read`, `accounts:read-any`).
+- **Object-level rule**: a customer reaches an account only through a live `account_holders` row for the token's `sub`, checked inside the query. No row is `404`. `accounts.user_id` is never used for authorization.
+- **Attribute rules (ABAC)**: a few named rules, in the service that owns the action. More than 10,000 USD, or a weekend in New York → `201` with `pending_review`, until `compliance` approves. An international payment needs KYC `standard` or higher, else `403`.
+- **Break-glass**: an `admin` may read **one** customer's data for at most 60 minutes, after `compliance` approves. The grant and its audit event are saved in one transaction: no audit entry, no access.
+- **Closing a user**: blocked while they are `primary` on an open account or have an unfinished transfer or payment. Nothing is hard-deleted (ADR-007).
+
+This amends ADR-012: a `scope` action can be more than `read` or `write` for staff, and break-glass tokens carry one extra claim, `break_glass`.
+
+### Alternatives Considered
+
+- **RBAC only**: rejected. A role can't say "only your own account" or "only up to 10,000". Trying to leads to a role for every limit and product (`premium`, `business_large`, …), and the ownership check is still missing.
+- **ABAC only**: rejected. With every decision in rules, nobody can answer an auditor's simple question, "what can support do?", without evaluating all of them. A role matrix answers it in one column.
+- **A central call to IAM (`CheckPermission`) on every request**: rejected. IAM would be a dependency of every request: slower, and when IAM is down the whole bank is down. IAM also doesn't know who holds an account or what a transfer is worth, so the service must check that itself anyway. It would have one real advantage: a removed permission stops at once.
+- **A policy engine (OPA, Cedar)**: deferred, not rejected. Three rules don't justify another system to run. Compare again in the advanced pass, when there are more rules or they change often.
+
+### Consequences
+
+- **Positive**:
+  - No call to IAM to check a permission; renaming or splitting a role changes only IAM's data
+  - "What can support do?" is one column of a table
+  - Nobody can both start and approve a transfer, and one phished staff user can't empty accounts
+  - A forgotten rule closes an endpoint instead of opening it
+- **Negative**:
+  - **Scopes are fixed when the token is issued.** A removed permission keeps working until the token expires (≤ 16 min), unless the sessions are revoked (≤ 5 s). Changing a staff role therefore always revokes them
+  - Rules live in several services, so each must enforce and test its own. A service that forgets the ownership check leaks data, and the gateway can't catch it
+  - Transaction and Payment need the Account Service for every ownership check; when it is down they answer `503`
+  - Every weekend and large transfer needs a person, so compliance must be staffed for it
+  - An `admin` who creates a fake `compliance` user could approve their own break-glass request. In v1 only the notification and the review would catch it
+  - The IAM, Account and gateway overviews still show old shapes until their days align them (list in `authorization-design.md`, "Docs still to align")
 
 ---
 

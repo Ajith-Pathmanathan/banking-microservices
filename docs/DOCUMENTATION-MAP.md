@@ -52,7 +52,10 @@ banking-microservices/
 │   │   └── 📄 circuit-breaker.md                   # Prevent cascade failures
 │   │
 │   ├── 📁 security/
-│   │   └── 📄 security-overview.md                 # Auth, encryption, compliance
+│   │   ├── 📄 security-overview.md                 # Auth, encryption, compliance
+│   │   ├── 📄 jwt-design.md                        # Tokens, sessions, revocation, 2FA
+│   │   ├── 📄 authorization-design.md              # Roles, permissions, ownership, break-glass
+│   │   └── 📄 secret-rotation.md                   # Rotation intervals and steps
 │   │
 │   ├── 📁 infrastructure/
 │   │   │
@@ -127,7 +130,10 @@ banking-microservices/
 
 | Document | Path | Topics |
 |----------|------|--------|
-| Security Overview | `docs/security/security-overview.md` | JWT, RBAC, encryption, PCI-DSS |
+| Security Overview | `docs/security/security-overview.md` | Summary of auth, encryption, PCI-DSS |
+| JWT Design | `docs/security/jwt-design.md` | Tokens, refresh, revocation, 2FA (ADR-012) |
+| Authorization Design | `docs/security/authorization-design.md` | Roles, permission matrix, ownership and attribute rules, break-glass (ADR-013) |
+| Secret Rotation | `docs/security/secret-rotation.md` | Rotation intervals and steps |
 
 ### 🏭 Infrastructure
 
