@@ -219,7 +219,7 @@ Location: /v1/transfers/9b1f…             { "id": "9b1f…", "status": "pendin
 ```
 
 - The transfer **resource** exists as soon as the request is accepted: its row is written in the same transaction as the idempotency claim, it has an ID and a URL, and `GET` returns it. `201` says exactly that. `202` means "only a job was queued; there may be nothing to fetch yet", which isn't true here.
-- Progress is part of the resource (`status`: `pending` → `completed` / `failed`), read with `GET /v1/transfers/{transfer_id}` or pushed by the notification service. A saga that fails later changes the transfer's `status` to `failed`; it never turns the original `201` into an error.
+- Progress is part of the resource (`status`: `pending` → `completed` / `failed`, with `pending_review` first if a person must approve it), read with `GET /v1/transfers/{transfer_id}` or pushed by the notification service. A saga that fails later changes the transfer's `status` to `failed`; it never turns the original `201` into an error.
 - One success code per `POST` keeps clients simple, and matches the roadmap example.
 
 If a future endpoint really only queues a job with nothing to show yet (e.g. generating a statement PDF), adding `202` for that new endpoint is a non-breaking change.
@@ -244,6 +244,8 @@ Every error response (`4xx`, `5xx`) has a Problem Details body. RFC 9457 (2023) 
 | `instance` | RFC | The request path that failed, without the query string: `/v1/transfers`. |
 | `trace_id` | extension | W3C trace ID (32 lowercase hex) of the request, the same value in Jaeger and in every log line. Support uses it to find the request. Always present. |
 | `errors` | extension | Only on `/problems/validation-error`: an array of `{ "field", "message" }`, one per invalid field. `field` is the JSON field name as the client sent it (snake_case, dotted for nesting: `balance.currency`). |
+| `required_acr` | extension | Only on `/problems/insufficient-authentication-level`: the level the endpoint needs, `"aal2"`. |
+| `blockers` | extension | Only on `/problems/user-closure-blocked`: an array of `{ "type", "id" }`, where `type` is `account`, `transfer` or `payment`. |
 
 - Extensions follow the snake_case rule like every other field, so it's `trace_id`, not `traceId`. In Spring, set them with `problem.setProperty("trace_id", …)`: the Jackson naming strategy does not rename map keys, so the key must already be snake_case.
 - A client must ignore extension fields it doesn't know. Adding a new extension is non-breaking.
@@ -265,14 +267,15 @@ Every `type` used in `v1`. A service may not return a `type` that is not in this
 | `/problems/idempotency-key-missing` | `400` | Idempotency key missing or malformed | Mutation without `X-Idempotency-Key`, or the value is not a UUID |
 | `/problems/authentication-required` | `401` | Authentication required | Token missing, expired, badly signed or revoked. Sends `WWW-Authenticate: Bearer` |
 | `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong), or wrong 2FA code on `/v1/auth/mfa-verifications` |
-| `/problems/insufficient-permissions` | `403` | Insufficient permissions | Caller's role or scope doesn't allow the operation |
+| `/problems/insufficient-permissions` | `403` | Insufficient permissions | Caller's role or scope doesn't allow the operation, or their holder role on this account is too low (an `authorized_user` starting a transfer) |
 | `/problems/insufficient-authentication-level` | `403` | Stronger authentication required | Token's `acr` is below what the endpoint needs (money movement needs `aal2`). Carries `required_acr` |
-| `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product needs |
+| `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product or operation needs (an investment account, an international payment) |
 | `/problems/email-not-verified` | `403` | Email not verified | Correct password on login, but the email link was never confirmed |
 | `/problems/user-locked` | `403` | User is locked | Correct password on login, but the user is locked or suspended |
 | `/problems/resource-not-found` | `404` | Resource not found | ID doesn't exist, belongs to another user, or was soft-deleted; unknown path |
 | `/problems/version-conflict` | `409` | Resource was modified | Optimistic-lock version mismatch |
 | `/problems/invalid-state-transition` | `409` | Status change not allowed | The requested status can't be reached from the current one (closing a closed account) |
+| `/problems/user-closure-blocked` | `409` | User can't be closed yet | The user is still `primary` on an open account, or has an unfinished transfer or payment. Carries `blockers[]`: `{ "type", "id" }` (`docs/security/authorization-design.md`) |
 | `/problems/account-frozen` | `409` | Account is frozen | Money movement on a frozen account |
 | `/problems/account-not-active` | `409` | Account is not active | Money movement on a `pending_activation` or `closed` account |
 | `/problems/duplicate-resource` | `409` | Resource already exists | Same beneficiary added twice |

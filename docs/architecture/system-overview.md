@@ -146,7 +146,7 @@ Data access styles differ on purpose — see ADR-010 in `DECISION.md`.
 │  ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐│
 │  │user.created │ │account.     │ │transaction. │ │payment.     │ │notification.││
 │  │user.updated │ │  created    │ │  initiated  │ │  initiated  │ │  requested  ││
-│  │user.deleted │ │account.     │ │transaction. │ │payment.     │ │notification.││
+│  │user.closed  │ │account.     │ │transaction. │ │payment.     │ │notification.││
 │  │             │ │  updated    │ │  completed  │ │  completed  │ │  sent       ││
 │  │             │ │account.     │ │transaction. │ │payment.     │ │             ││
 │  │             │ │  closed     │ │  failed     │ │  failed     │ │             ││

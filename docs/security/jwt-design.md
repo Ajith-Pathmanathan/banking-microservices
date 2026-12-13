@@ -27,7 +27,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | Claim | Example | Meaning | Who reads it |
 |---|---|---|---|
 | `iss` | `"https://iam.banking.local"` | Issuer: who minted the token. One fixed string. | Gateway (must equal the configured issuer) |
-| `sub` | `"3f6c2a8e-9b1d-4e7a-a5c3-2d8f0b6e4a91"` | The user: `users.id` (UUID) from IAM's V001 migration. Not the `usr_…` form, not the email. | Gateway (passes it on); every service, for ownership checks (`account.user_id = sub`) and to scope idempotency keys `(user_id, key)` |
+| `sub` | `"3f6c2a8e-9b1d-4e7a-a5c3-2d8f0b6e4a91"` | The user: `users.id` (UUID) from IAM's V001 migration. Not the `usr_…` form, not the email. | Gateway (passes it on); every service, for ownership checks (a live `account_holders` row for `sub`, see `docs/security/authorization-design.md`) and to scope idempotency keys `(user_id, key)` |
 | `aud` | `"banking-api"` | Audience: who the token is for. A token minted for another audience (an admin console, a partner API) is rejected here. | Gateway (must contain `banking-api`) |
 | `client_id` | `"banking-mobile"` | Which client app got the token (`banking-mobile`, `banking-web`). Required by RFC 9068. | Audit Service, rate limiting and fraud rules per client; not used for access decisions |
 | `iat` | `1796981400` | Issued at, seconds since epoch (2026-12-11 09:30:00 UTC). | Gateway (rejects tokens from the future, beyond clock skew); audit |
@@ -35,7 +35,8 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `jti` | `"b7e4d2a1-6c3f-4a8e-9d5b-1f2e3c4a5b6d"` | Unique ID of this one token (UUID v4). | Audit Service (which token did this) |
 | `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`); gateway [deny-list](#logout-and-revocation); audit |
 | `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (see [2FA and acr](#2fa-and-acr)) |
-| `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<read\|write>`. | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
+| `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<action>` (`read`/`write` for customers; staff actions are in `docs/security/authorization-design.md`). | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
+| `break_glass` | `{"grant_id": "…", "customer_id": "…", "ticket": "INC-2041"}` | **Only in break-glass tokens**; every other token leaves it out. The one customer an admin may read in an emergency (`docs/security/authorization-design.md`, "Break-glass access"). | Services that accept a `…:read-granted` scope; audit |
 
 No `nbf`: a token is valid from the moment it is issued, so `nbf` would always equal `iat`
 and only cost bytes. The verifier still checks `nbf` if a token ever carries one.
@@ -43,7 +44,8 @@ and only cost bytes. The verifier still checks `nbf` if a token ever carries one
 #### Scopes
 
 Names follow the Day 11 resources (`docs/api/core-endpoints.md`). A normal customer gets all
-of them; staff, partner or read-only tokens later get a smaller set.
+of them. Staff tokens carry a different set, from the role → permission tables in
+`docs/security/authorization-design.md`; partner or read-only tokens later get a smaller one.
 
 | Scope | Endpoints |
 |---|---|
@@ -70,8 +72,8 @@ The test for each one: does a service need it to decide **this** request, every 
 
 | Left out | Reason |
 |---|---|
-| `roles` | Only one role exists today (`customer`), and Spring authorises on scopes. IAM turns the user's role into a scope set **when it issues the token**; services check scopes. A second list would be two sources of truth for the same decision. If staff tokens arrive, they get different scopes (and possibly a different `aud`), not a `roles` claim. |
-| `kyc_level` | Only one endpoint needs it (`POST /v1/accounts`, `403 /problems/kyc-level-too-low`), and opening an account is rare. KYC can also go **up** in the middle of a session (verification finishes), and a token claim would stay stale for up to 15 min. The Account Service asks IAM over gRPC at the moment it opens the account, so the answer is always current. |
+| `roles` | Spring authorises on scopes, not roles. IAM turns the user's role into a scope set **when it issues the token**; services check scopes. A second list would be two sources of truth for the same decision. Staff tokens get different scopes (and possibly a different `aud`), not a `roles` claim; the roles are in `docs/security/authorization-design.md`. |
+| `kyc_level` | Only two operations need it (`POST /v1/accounts` and, later, international payments; `403 /problems/kyc-level-too-low`), and both are rare. KYC can also go **up** in the middle of a session (verification finishes), and a token claim would stay stale for up to 15 min. The Account and Payment Services ask IAM over gRPC at that moment, so the answer is always current. |
 | `email`, `first_name`, `last_name`, `phone_number`, `date_of_birth` | PII. The payload ends up in gateway logs, browser storage and crash reports, readable by anyone. The client reads the profile with `GET /v1/users/me`. |
 | Account numbers / account IDs | PII-adjacent, and they change (new account opened) while the token lives. Ownership is checked against the database, not the token. |
 | `status`, `email_verified` | Checked at login and refresh: a locked or unverified user never gets a token. Locking a user mid-session is handled by [revocation](#logout-and-revocation), not by a claim. |
@@ -215,9 +217,9 @@ Not the migration (that comes on the IAM days): the tables and why. One row per 
 | `user_id` | `UUID NOT NULL` → `users(id)` | Whose session |
 | `acr` | `VARCHAR(10) NOT NULL` | `aal1` / `aal2` from the login; never changes (see [2FA and acr](#2fa-and-acr)) |
 | `created_at` | `TIMESTAMPTZ NOT NULL` | Login time |
-| `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)) |
+| `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)); `+ 60 min` for a break-glass session |
 | `revoked_at` | `TIMESTAMPTZ` | Set by logout, logout-all, password change, fraud lock, reuse detection. Not null = every token of the session is dead |
-| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse` |
+| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse`, `break_glass_revoked`, `user_closed` |
 
 `refresh_tokens`: one row per token ever issued.
 
@@ -303,7 +305,8 @@ Steps, in IAM:
 9. Insert the new row: new random token, same `session_id`, `expires_at = now() + 7 d`; set the
    old row's `replaced_by`.
 10. **Commit**, then sign the new access token (same `sid`, a fresh `jti`, the session's `acr`)
-    and return both.
+    and return both. A break-glass session takes its scopes from the grant, not from the role, and
+    `exp` is never later than the session's `expires_at`.
 
 Steps 8 and 9 are one transaction: either the old token is used **and** a new one exists, or
 neither. Two parallel refreshes with the same token queue on the session lock: the first wins,

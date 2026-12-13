@@ -253,6 +253,7 @@ CREATE INDEX idx_login_attempts_suspicious ON login_attempts(is_suspicious) WHER
 -- Data access log (for GDPR/privacy compliance)
 CREATE TABLE data_access_log (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_id VARCHAR(255) UNIQUE NOT NULL,  -- the outbox can deliver an event twice
     access_time TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     
     accessor_type VARCHAR(20) NOT NULL,
@@ -264,11 +265,13 @@ CREATE TABLE data_access_log (
     data_type VARCHAR(100) NOT NULL,
     -- user_profile, account_info, transaction_history, etc.
     data_owner_id VARCHAR(255) NOT NULL,
+    resource_id VARCHAR(255),  -- which account, transfer or payment
     data_fields TEXT[],
     
     -- Access reason
     access_reason VARCHAR(200),
     ticket_reference VARCHAR(100),
+    grant_id UUID,  -- set for break-glass reads (docs/security/authorization-design.md)
     
     -- Context
     request_id VARCHAR(255),
@@ -279,6 +282,8 @@ CREATE TABLE data_access_log (
 
 CREATE INDEX idx_data_access_owner ON data_access_log(data_owner_id, access_time DESC);
 CREATE INDEX idx_data_access_accessor ON data_access_log(accessor_id, access_time DESC);
+CREATE INDEX idx_data_access_resource ON data_access_log(resource_id, access_time DESC);
+CREATE INDEX idx_data_access_grant ON data_access_log(grant_id) WHERE grant_id IS NOT NULL;
 
 -- Suspicious patterns detected
 CREATE TABLE suspicious_activities (

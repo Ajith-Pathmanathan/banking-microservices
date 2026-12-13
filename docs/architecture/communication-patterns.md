@@ -319,13 +319,15 @@ spec:
 |---------------|--------|-----|---------|--------|-------------|---------|--------------|-------|
 | **Client** | REST | - | - | - | - | - | - | - |
 | **API Gateway** | - | gRPC | gRPC | gRPC | gRPC | gRPC | - | - |
-| **IAM** | - | - | Kafka | - | - | - | Kafka | Kafka |
+| **IAM** | Kafka | - | gRPC, Kafka | - | gRPC, Kafka | gRPC | Kafka | Kafka |
 | **Account** | - | gRPC | - | gRPC | - | - | Kafka | Kafka |
 | **Ledger** | - | - | - | - | - | - | Kafka | Kafka |
 | **Transaction** | - | gRPC | gRPC | gRPC | - | gRPC | Kafka | Kafka |
-| **Payment** | - | - | - | gRPC | - | - | Kafka | Kafka |
+| **Payment** | - | gRPC | gRPC | gRPC | - | - | Kafka | Kafka |
 | **Notification** | - | - | - | - | - | - | - | Kafka |
 | **Audit** | - | - | - | - | - | - | - | - |
+
+IAM → API Gateway: revoked sessions (`docs/security/jwt-design.md`). IAM → Account, Transaction, Payment by gRPC: only to close a user. Transaction, Payment → Account: ownership. Payment → IAM: KYC level (`docs/security/authorization-design.md`).
 
 ---
 

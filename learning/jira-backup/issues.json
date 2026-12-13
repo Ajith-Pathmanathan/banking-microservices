@@ -486,8 +486,8 @@
     "key": "KAN-28",
     "type": "Story",
     "summary": "Day 12: Authentication Design - JWT Strategy",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-12",
@@ -500,7 +500,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-12T03:58:33.670+0530",
     "description": "*Goal*: Design the token model every service trusts: an RS256-signed short-lived access JWT, a rotating refresh token, logout/revocation and 2FA step-up, written down in one doc ({{docs/security/jwt-design.md}}).\n*Why a bank cares*: Every request that moves money is authorised by this token. A token that can be forged (weak signing), lives too long, can't be revoked after a phone is stolen, or claims 2FA it never did, is a direct path to an account takeover and a regulator-reportable incident.\n*Prerequisites*: ✅ RS256 key pair generated into Vault by {{infrastructure/scripts/seed-vault.sh}} ({{secret/jwt/private-key}}, {{secret/jwt/public-key}}) · ✅ {{*.pem}}/{{*.key}} in {{.gitignore}} · ✅ key rollover with {{kid}} + JWKS in {{docs/security/secret-rotation.md}} · ✅ {{POST /v1/auth/login}} contract in {{docs/api/core-endpoints.md}} · ✅ IAM {{users}} table (V001) · ⚠️ {{docs/security/security-overview.md}} and {{docs/services/iam/overview.md}} disagree with the roadmap (refresh TTL 7 d vs 30 d, cookie vs JSON body, PII and {{usr_}} IDs in the token, {{permissions}} vs {{scope}}, {{two_factor_verified}} vs {{acr}}): T6 settles them\n*Time*: ~2h (7 sub-tasks, 120 min). Design and docs; the only \"build\" is checking the key pair. Code comes in the IAM days.\n*Advanced version*: run {{/day-task 12 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *JWT*: three base64url parts {{header.payload.signature}}. Anyone can *read* the payload (it's encoded, not encrypted); only the signature stops anyone *changing* it. So: no secrets and no PII in claims.\n* *Access token*: short-lived JWT sent as {{Authorization: Bearer}} on every call. The gateway checks it *locally* with the public key: no call to IAM per request. Price: once issued, it stays valid until {{exp}}.\n* *Refresh token*: long-lived, sent only to {{POST /v1/auth/refresh}} to get a new access token. Make it an *opaque random string* stored *hashed* in IAM's DB (not a JWT): then IAM can revoke it with one {{UPDATE}}.\n* *Rotation + reuse detection*: every refresh returns a *new* refresh token and marks the old one used. If a used one is ever presented again, someone copied it: revoke the whole session (\"token family\"). This is the OAuth 2.0 Security BCP (RFC 9700) recommendation.\n* *Registered claims* (RFC 7519): {{iss}} who issued, {{sub}} the user ID, {{aud}} who it's for, {{exp}}/{{iat}} expiry/issued-at (seconds since epoch), {{jti}} unique token ID. *{{scope}}*: space-separated permissions ({{\"accounts:read transfers:write\"}}). *{{acr}}*: how strongly the user authenticated (password only vs password + 2FA). *{{sid}}*: the login session, the handle for logout.\n* *RS256 vs HS256*: HS256 uses *one shared secret* to sign and verify, so every service that verifies could also mint tokens. RS256 signs with a *private key only IAM holds* and verifies with a *public key* anyone may have. One leaked verifier can't forge a token.\n* *{{kid}} and JWKS*: the header's {{kid}} says which key signed it; the gateway picks the public key with that {{kid}} from IAM's JWKS endpoint ({{/.well-known/jwks.json}}). That is what makes key rotation possible without logging anyone out (already designed in {{secret-rotation.md}}).\n* *Revocation*: you can't \"un-sign\" a JWT. Options: keep the access TTL short and revoke the refresh token (user is out within ≤15 min), or add a Redis deny-list of {{sid}}/{{jti}} that the gateway checks (instant, but one Redis call per request).\n\n*Research questions*\n* _Why are JWTs better than session cookies for microservices?_ A server session needs every service (or the gateway) to look the session up in a shared store on every request. A JWT carries its own verified claims, so 8 services can check it with a public key and no shared state. The cost is revocation (see above). Cookies are a *transport*; a JWT could even travel in one.\n* _HS256 vs RS256?_ HS256 = HMAC with one shared secret (sign = verify). RS256 = RSA signature: private key signs, public key verifies. With 8 verifiers, HS256 means 8 copies of a secret that can mint tokens; RS256 means one private key in IAM/Vault and a public key that's safe to publish.\n* _How do you handle key rotation?_ {{kid}} in every token header + JWKS with old and new public keys side by side: publish new → sign with new → wait one access TTL → remove old. Already written in {{docs/security/secret-rotation.md}}.\n* _What is refresh token rotation?_ Each refresh token works once; using it returns a new one. A stolen token is then usable at most once, and the second use (by the attacker or the real user) is detected and kills the session.\n\n*Resources*\n* [RFC 7519: JSON Web Token|https://www.rfc-editor.org/rfc/rfc7519] and [RFC 9068: JWT profile for OAuth 2.0 access tokens|https://www.rfc-editor.org/rfc/rfc9068] ({{typ: at+jwt}}, required claims)\n* [RFC 8725: JWT Best Current Practices|https://www.rfc-editor.org/rfc/rfc8725] (algorithm confusion, {{alg: none}})\n* [RFC 9700: OAuth 2.0 Security Best Current Practice|https://www.rfc-editor.org/rfc/rfc9700] (refresh token rotation, section 4.14)\n* [OWASP JSON Web Token Cheat Sheet for Java|https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html]\n\nh2. Part 3 — DONE WHEN\n\n* An RS256 key pair exists and the private key is *not* in git (T0)\n* Claims are documented: {{sub}}, {{iat}}, {{exp}}, {{jti}}, {{acr}}, {{scope}} (T1)\n* Access and refresh TTLs are chosen with a written justification (T2)\n* You can explain in one paragraph why not HS256 (T6)\n* Also covered (roadmap task list): refresh flow (T3), revocation strategy (T4), 2FA integration (T5)\n\nh2. Part 4 — Pitfalls\n\n* *PII in the token.* {{email}}, {{first_name}}, {{last_name}} in the payload end up in gateway logs, browser storage and crash reports, readable by anyone. Put the UUID in {{sub}}; fetch the profile with {{GET /v1/users/me}}.\n* *Algorithm confusion.* A verifier that trusts the token's own {{alg}} header accepts {{alg: none}}, or HS256 \"signed\" with the *public* key as the HMAC secret. Pin RS256 in the verifier; never read {{alg}} from the token.\n* *Refresh token stored in plain text.* A DB dump then hands out live sessions. Store a SHA-256 hash, compare hashes, like a password reset token.\n* *Rotation without reuse detection.* Issuing a new refresh token on each use but never checking if an old one comes back gives you none of the security. The reuse check is the point.\n* *A {{two_factor_verified: true}} boolean set at login and never re-checked.* Use {{acr}} and have the transfer endpoints *require* the 2FA level, so a password-only token can read but not move money.\n\nh2. Deferred to the advanced pass (after the project)\n\nSender-constrained tokens (DPoP / mTLS) · device binding and device fingerprints · OIDC provider features (ID token, discovery, PKCE for the web app) · Redis deny-list implementation + gateway cost measurement · WebAuthn/passkeys and TOTP enrolment · risk-based / adaptive authentication · step-up per transaction amount (PSD2 SCA dynamic linking) · session management UI and per-device logout · key storage in an HSM/KMS, automated rotation job · ES256 vs RS256 comparison and token size budget · JWT fuzz and alg-confusion tests · login anomaly alerts (impossible travel, credential stuffing) · regulation (PSD2 SCA, FFIEC authentication guidance, NIST SP 800-63B AAL levels)",
     "comments": []
   },
@@ -508,8 +508,8 @@
     "key": "KAN-29",
     "type": "Story",
     "summary": "Day 13: Authorization Design - RBAC vs ABAC",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-13",
@@ -519,9 +519,11 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 3"
+    ],
     "resolved": null,
-    "description": "h2. Goal\nDesign fine-grained permissions system\n\nh2. Tasks (2 hours)\n# Design role hierarchy:\n{code}\nadmin → can access all accounts, all operations\nsupport → can view accounts, cannot transfer money\ncustomer → can only access own accounts\n{code}\n# Design permission structure:\n{code}\nresource:action\naccounts:read\naccounts:create\naccounts:update\ntransfers:create\ntransfers:approve (for large amounts)\n{code}\n# Design attribute-based rules:\n#* Transfers > $10,000 require 2FA\n#* International transfers require KYC level 2\n#* Weekend transfers require risk review\n# Document cascade: \"If user deleted, what happens to their accounts?\"\n\nh2. Done when\n* A role → permission matrix covers all 8 services\n* The RBAC/ABAC decision is in {{DECISION.md}} with alternatives considered\n* The object-level rule is explicit: a user reads only their own accounts\n* The break-glass admin path is designed and requires an audit entry\n\n_Source: roadmap Day 13 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Decide who may do what in all 8 services: roles and permissions (RBAC), business rules on attributes (ABAC), the object-level rule, and an audited emergency admin path, written down in one doc ({{docs/security/authorization-design.md}}).\n*Why a bank cares*: A valid token only proves who is calling. Most serious API leaks happen one step later: a logged-in user changes an ID in the URL and reads someone else's account. The other classic is the insider: a support agent or admin whose access is far wider than the job needs.\n*Prerequisites*: ✅ token design with {{scope}}, {{acr}}, {{sub}} ({{docs/security/jwt-design.md}}, ADR-012) · ✅ 403 vs 404 rules and problem types ({{docs/api/api-standards.md}}) · ✅ endpoints and owners ({{docs/api/core-endpoints.md}}) · ✅ {{account_holders}} (Account V002) and {{users.kyc_level}} (IAM V001) · ⚠️ the old docs disagree: role names differ between the roadmap, {{security-overview.md}} and the IAM overview; permissions are {{accounts:read:own}} in one place and {{accounts:read}} in another. T1 and T7 settle it\n*Time*: ~2h (7 sub-tasks, 120 min). Design and docs only; the code comes in the IAM and service days.\n*Advanced version*: run {{/day-task 13 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Authentication vs authorization*: Day 12 answered \"who are you?\" ({{401}} if unknown). Today answers \"may you do this?\" ({{403}}, or {{404}} when the object isn't yours).\n* *RBAC*: user → role → permissions. Easy to explain and audit (\"what can support do?\"). It can't express \"only your own account\" or \"only up to 10,000\".\n* *ABAC*: the decision uses attributes of the user (KYC level), the resource (owner, status), the action (amount) and the context (time, {{acr}}). Flexible, but harder to audit, so keep the rules few and named.\n* *Hybrid*: RBAC decides which _kind_ of call is allowed; ABAC and ownership decide whether _this_ call is. Every layer must say yes.\n* *Permission vs scope*: a permission is what a role may do, stored in IAM. A scope is what one token carries. Day 12 decided that IAM turns the role into scopes when it issues the token, and that there is no {{roles}} claim. Services check scopes, never role names.\n* *Object-level authorization*: checking that the caller may touch _this_ account ID. Missing it is called BOLA (or IDOR), number 1 in the OWASP API Security Top 10 (2023).\n* *Deny by default*: no rule matches → refused. A new endpoint without a rule must be closed, not open.\n* *Separation of duties (maker-checker)*: the person who starts a risky action can't be the one who approves it.\n* *Break-glass*: emergency access that is off by default, needs a reason, expires by itself and always leaves an audit entry.\n\n*Research questions*\n* _How do banks handle privileged access?_ Nobody has standing power over customer data. Staff use separate staff identities with 2FA, request elevated access for a short time with a ticket, a second person approves, and everything done is logged and reviewed afterwards.\n* _What is least privilege?_ Each person or service gets only the access its job needs, for only as long as needed. The roadmap's \"admin → all accounts, all operations\" breaks it, so today's admin is narrower.\n* _How often should permissions be audited?_ PCI DSS v4 (requirement 7.2.4) asks for a review of user access at least every six months. Many banks review privileged access quarterly, and access is removed at once when someone changes job or leaves.\n\n*Resources*\n* [OWASP Authorization Cheat Sheet|https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html]\n* [OWASP API1:2023 Broken Object Level Authorization|https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/]\n* [NIST SP 800-162: Guide to ABAC|https://csrc.nist.gov/pubs/sp/800/162/upd2/final] (read the definition and the overview only)\n* [Spring Security: method security|https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html] (how this becomes code later)\n\nh2. Part 3 — DONE WHEN\n\n* A role → permission matrix covers all 8 services (T1, T2)\n* The RBAC/ABAC decision is in {{DECISION.md}} with alternatives considered (T7)\n* The object-level rule is explicit: a user reads only their own accounts (T3)\n* The break-glass admin path is designed and requires an audit entry (T5)\n* Also covered (roadmap task list): attribute rules (T4), what happens to accounts when a user is deleted (T6)\n\nh2. Part 4 — Pitfalls\n\n* *Stopping at the scope check.* {{accounts:read}} says the caller may read accounts, not _which_ ones. Without the ownership check, every customer can read every account.\n* *{{403}} for someone else's account.* It confirms the ID exists. Day 11 already decided: {{404}}, with the same body as an unknown ID.\n* *An all-powerful admin.* If admin can move money, one phished admin empties accounts, and admin can approve their own actions. Admin manages users and configuration; it doesn't transfer.\n* *Forgetting joint holders.* Checking only {{accounts.user_id = sub}} locks out the second holder that V002 allows.\n* *Rules on a client-supplied value.* Amount limits use the validated request, but KYC level, ownership and time must come from the server. \"Weekend\" also needs a named time zone.\n\nh2. Deferred to the advanced pass (after the project)\n\nPolicy engine comparison (OPA, Cedar) and policy-as-code · relationship-based access (Zanzibar, OpenFGA) · privileged access management tooling and session recording · maker-checker workflow implementation · access review (recertification) process and evidence · joiner-mover-leaver automation, staff SSO · service-to-service authorization with mTLS identities and per-RPC rules · permission-change propagation to live sessions · field-level masking per role · PostgreSQL row-level security as a second barrier · BOLA and matrix test suite · denied-access metrics and alerts · customer delegation (power of attorney, business users) · regulation (SOX segregation of duties, PCI DSS requirement 7, GDPR access logging and erasure vs retention)",
     "comments": []
   },
   {
@@ -539,7 +541,9 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 3"
+    ],
     "resolved": null,
     "description": "h2. Goal\nProtect services from abuse and overload\n\nh2. Tasks (2 hours)\n# Design rate limiting tiers:\n{code}\nAnonymous:  10 req/min  (login, register)\nBasic user: 100 req/min (normal operations)\nPremium:    1000 req/min\nPartner:    10000 req/min (for integrations)\n{code}\n# Choose algorithm:\n#* Token Bucket (allows bursts, recommended)\n#* Leaky Bucket (smooth traffic)\n#* Fixed Window (simple but has boundary issue)\n#* Sliding Window (accurate but complex)\n# Design rate limit headers:\n{code}\nX-RateLimit-Limit: 100\nX-RateLimit-Remaining: 47\nX-RateLimit-Reset: 1679385820\n{code}\n# Design response when limit hit:\n{code}\n429 Too Many Requests\nRetry-After: 60\n{code}\n\nh2. Done when\n* The algorithm (token bucket / sliding window) is chosen and justified\n* Per-IP, per-user and per-endpoint limits are tabulated\n* The 429 response includes {{Retry-After}}\n* Redis key design and TTLs are documented\n\n_Source: roadmap Day 14 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -559,7 +563,9 @@
     "fixVersions": [
       "v0.1 Foundation"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 3"
+    ],
     "resolved": null,
     "description": "h2. Goal\nDesign comprehensive audit trail for compliance\n\nh2. Tasks (2 hours)\n# Design audit event structure:\n{code}\n{\n  \"event_id\": \"evt_123\",\n  \"timestamp\": \"2026-03-28T10:30:00Z\",\n  \"actor\": {\n    \"type\": \"user|service|system\",\n    \"id\": \"user_123\",\n    \"ip_address\": \"192.168.1.1\",\n    \"user_agent\": \"...\"\n  },\n  \"action\": \"transfer.create\",\n  \"resource\": {\n    \"type\": \"transaction\",\n    \"id\": \"txn_456\"\n  },\n  \"result\": \"success|failure\",\n  \"metadata\": {\n    \"amount\": \"100.00\",\n    \"from_account\": \"acc_111\",\n    \"to_account\": \"acc_222\"\n  }\n}\n{code}\n# Define which events to audit (everything that mutates data)\n# Design storage strategy:\n#* Hot storage: PostgreSQL (last 90 days)\n#* Warm storage: TimescaleDB (last 2 years)\n#* Cold storage: S3 Glacier (7+ years)\n# Design tamper-proof mechanism (append-only, write-once)\n\nh2. Done when\n* The audit event schema includes actor, action, resource, before/after and {{trace_id}}\n* The list of must-audit events is agreed and written down\n* The immutability approach is chosen (DB rules / WORM)\n* Retention is documented per record type\n\n_Source: roadmap Day 15 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -579,7 +585,9 @@
     "fixVersions": [
       "v0.2 Core Services"
     ],
-    "sprints": [],
+    "sprints": [
+      "Sprint 3"
+    ],
     "resolved": null,
     "description": "h2. Goal\nImplement secure user registration with validation\n\nh2. Tasks (2 hours)\n# Set up Spring Boot project structure\n# Create {{User}} entity with fields:\n#* id, email, password_hash (NEVER store plain passwords)\n#* email_verified, phone_verified\n#* kyc_level (none, basic, verified)\n#* status (pending, active, suspended, closed)\n#* created_at, updated_at\n# Implement POST {{/v1/auth/register}} endpoint:\n#* Validate email format\n#* Check email uniqueness\n#* Hash password with bcrypt (work factor 12-14)\n#* Store user with status='pending'\n#* Generate email verification token\n#* Send verification email (stub for now)\n# Implement input validation:\n#* Email: RFC 5322 compliant\n#* Password: Minimum 12 chars, at least 1 uppercase, 1 lowercase, 1 number, 1 special char\n\nh2. Done when\n* {{POST /v1/auth/register}} returns 201 and creates a user with {{status='pending'}}\n* The stored value is a bcrypt hash at cost 12 — confirmed by reading the row\n* Registering an existing email returns the *same* response as a new one (no enumeration)\n* A weak password is rejected with 422 and an RFC 7807 body\n\n_Source: roadmap Day 16 in {{learning/ENTERPRISE_ROADMAP.md}}._",
     "comments": []
@@ -4404,8 +4412,8 @@
     "key": "KAN-239",
     "type": "Subtask",
     "summary": "T6. Explain why not HS256, record ADR-012 and align the old docs (~15 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-28",
@@ -4413,7 +4421,7 @@
     "sprints": [
       "Sprint 2"
     ],
-    "resolved": null,
+    "resolved": "2026-12-12T03:53:34.136+0530",
     "description": "*Create/modify*: {{docs/security/jwt-design.md}} — section \"Why RS256, not HS256\" · {{DECISION.md}} (ADR-012) · {{docs/security/security-overview.md}} and {{docs/services/iam/overview.md}} (JWT sections)\n\n*Requirements*\n* One paragraph (the DONE WHEN item): why not HS256 *for this system* — 8 services verify, who could mint tokens with a shared secret, what a leak of one service's config means. Mention that the public key is safe to publish via JWKS.\n* ADR-012 \"Token-based authentication\": Context, Decision (RS256 + {{kid}}, claim set, TTLs, opaque rotating refresh tokens, revocation choice, {{acr}} for 2FA), Consequences.\n* Replace the claim examples and lifetime tables in {{security-overview.md}} and the IAM overview with a short summary + link to {{jwt-design.md}}, so there is one source (same move as Day 11 T6).\n\n*Hint*\n* The {{BankingTokenClaims}} Java snippet in {{security-overview.md}} lists {{email}}, {{firstName}}, {{lastName}}: replace it with the link rather than fixing Java today. Keep request bodies ({{email}} in login/register) as they are; only the *token* must lose PII.\n\n*Verify*\n{code:bash}\ngrep -n -A15 'Access Token Claims' docs/services/iam/overview.md     # a link to jwt-design.md, no claims JSON\ngrep -rn 'two_factor_verified\\|twoFactorVerified\\|firstName' docs/security   # no output\ngrep -n 'ADR-012' DECISION.md\n{code}",
     "comments": []
   },
@@ -4509,6 +4517,257 @@
     "sprints": [],
     "resolved": null,
     "description": "*Where*: future IAM Service and API Gateway tests (Day 12 was a design day, no code yet)\n*Category*: Tests · Found in the Day 12 review ({{learning/reviews/day-12-review.md}}, \"Missing tests\")\n\nTests to write when IAM and the gateway are built. Testcontainers (PostgreSQL, Redis, Kafka), fixed {{Clock}}, no {{Thread.sleep}}.\n\n||Test class||Test case||Scenario||Why||\n|{{AccessTokenVerifierTest}}|{{verify_whenAlgNone_thenRejected}}|token with {{alg: none}}|algorithm confusion (RFC 8725)|\n|{{AccessTokenVerifierTest}}|{{verify_whenHs256SignedWithPublicKey_thenRejected}}|HS256 with the RSA public key as secret|algorithm confusion|\n|{{AccessTokenVerifierTest}}|{{verify_whenTypIsJwt_thenRejected}}|valid signature, {{typ: JWT}}|only {{at+jwt}} is an access token|\n|{{AccessTokenVerifierTest}}|{{verify_whenExpiredBeyondSkew_thenRejected}} / {{whenExpiredWithinSkew_thenAccepted}}|{{exp}} = now − 61 s / now − 59 s|60 s skew bound|\n|{{AccessTokenVerifierTest}}|{{verify_whenAudOrIssWrong_thenRejected}}|other {{aud}} / {{iss}}|token from another audience or environment|\n|{{RefreshTokenServiceIT}}|{{refresh_whenValid_thenRotatesAndKeepsSidAndAcr}}|normal refresh|rotation, {{acr}} not upgraded|\n|{{RefreshTokenServiceIT}}|{{refresh_whenUsedTokenReplayed_thenSessionRevoked}}|RT1 twice|reuse detection|\n|{{RefreshTokenServiceIT}}|{{refresh_whenTwoParallelRequests_thenOnlyOneSucceeds}}|same token, 2 threads|row-count claim|\n|{{RefreshTokenServiceIT}}|{{refresh_whenRevokeRacesRefresh_thenNoLiveTokenLeft}}|reuse revoke concurrent with a valid refresh|the race in review F1|\n|{{RefreshTokenServiceIT}}|{{refresh_whenIdleOrAbsoluteExpired_thenUnauthorized}}|7 d idle / 30 d absolute|both lifetimes|\n|{{RefreshTokenServiceIT}}|{{reuseRevoke_whenRequestFails_thenRevokeCommitted}}|revoke + 401|{{REQUIRES_NEW}} pitfall|\n|{{MfaVerificationIT}}|{{verify_whenSameTokenTwiceInParallel_thenOneLogin}}|parallel correct codes|single use|\n|{{MfaVerificationIT}}|{{verify_whenFiveWrongCodes_thenTokenDeleted}}|5 wrong codes|attempt limit|\n|{{MfaVerificationIT}}|{{verify_whenCodeReused_thenRejected}}|same TOTP code twice|TOTP replay|\n|{{TransferAcrIT}}|{{createTransfer_whenAal1_then403AndKeyNotStored}}|{{aal1}} token, then retry with {{aal2}} and same key|acr check before idempotency claim|\n|{{RevocationFilterIT}}|{{request_whenSidDenyListed_then401}}|deny-listed {{sid}}|deny-list works|\n|{{RevocationFilterIT}}|{{request_whenRedisDown_thenGetAllowedAndTransfer503}}|Redis stopped|fail open / fail closed rule|\n|{{LogoutIT}}|{{logout_whenAccessTokenExpired_thenSessionStillRevoked}}|expired access token|review F3|",
+    "comments": []
+  },
+  {
+    "key": "KAN-245",
+    "type": "Subtask",
+    "summary": "T1. Define the roles and permission names (~20 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} (new) — sections \"Roles\" and \"Permissions\"\n\n*Requirements*\n* Work on a new branch for KAN-29, created from the Day 12 branch (Day 12 isn't merged yet).\n* A roles table: name, who has it, what it is for, *what it must never do*. At least {{customer}}, {{support}}, {{compliance}} and {{admin}}. Decide what happens to {{user}}, {{premium}} and {{business}} from the old docs, and write the reason.\n* One permission format, {{resource:action}}, continuing the Day 12 scopes ({{accounts:read}}, {{transfers:write}}, …). List the extra staff permissions you need, such as freezing an account or approving a transfer.\n* State how a staff permission to read _any_ customer's account differs from a customer's {{accounts:read}}. They must not be the same string.\n* Two or three lines on the path role → permissions → {{scope}} at token issue, linking to {{jwt-design.md}}. No {{roles}} claim.\n\n*Hint*\n* Premium is a product tier with higher limits, not a set of rights. Ask of each old role: does it allow a different _kind_ of action, or just a different _number_?\n* {{jwt-design.md}} defines scopes as {{<resource>:<read|write>}}. If you add other actions, update that line too.\n\n*Verify*\n* Every scope in the Day 12 scope table appears in your permissions list with the same spelling, and every role has a \"must never\" entry.",
+    "comments": []
+  },
+  {
+    "key": "KAN-246",
+    "type": "Subtask",
+    "summary": "T2. Build the role to permission matrix for all 8 services (~20 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Role → permission matrix\"\n\n*Requirements*\n* One table: rows are operations grouped by service, columns are the roles from T1 plus a \"service only\" column for internal calls.\n* All 8 services: API Gateway, IAM, Account, Ledger, Transaction, Payment, Notification, Audit.\n* Cells say {{own}}, {{any}} or {{—}}, plus the permission name. No empty cells.\n* Cover all 10 endpoints of {{core-endpoints.md}}, plus the main staff operations: suspend a user, freeze an account, approve a transfer, read audit events.\n* State the default under the table: anything not listed is denied.\n\n*Hint*\n* Not every service has customer-facing operations. The Ledger is called only by other services, and nobody, admin included, edits journal lines or audit events.\n* The API Gateway row is about what it enforces (valid token, scope per route), not about business permissions.\n\n*Verify*\n* Each of the 8 service names appears in the matrix.\n* Read the {{support}} column top to bottom: no write on money. Read the {{admin}} column: no transfer or payment.",
+    "comments": []
+  },
+  {
+    "key": "KAN-247",
+    "type": "Subtask",
+    "summary": "T3. Write the object-level rule (~20 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Object-level rule\"\n\n*Requirements*\n* The rule in one sentence that a reviewer can check code against: a customer reads only accounts they hold.\n* Define \"hold\" with the real schema: {{accounts.user_id}}, or a live row ({{removed_at IS NULL}}) in {{account_holders}}? Pick one source of truth and explain it. Say what {{primary}}, {{holder}} and {{authorized_user}} may each do (read, move money, close).\n* A table of where the check runs: accounts and balances (Account Service), transactions and transfers (Transaction Service asks Account over gRPC {{ValidateOwnership}}), payments (Payment Service), notifications.\n* The answer when the check fails ({{404}}, per {{api-standards.md}}), and what happens when the Account Service can't be reached.\n* A short sketch (≤10 lines, SQL or pseudocode) of an ownership-filtered query.\n\n*Hint*\n* Put the user ID in the {{WHERE}} clause instead of loading the account and comparing afterwards. \"Not found\" and \"not yours\" then become the same empty result, and nobody can forget the {{if}}.\n* {{jwt-design.md}} says {{account.user_id = sub}}. If you choose {{account_holders}}, correct that line.\n\n*Verify*\n* Walk three cases through the rule and write down the status code: the owner reads, a stranger reads, a removed joint holder reads. Expect {{200}}, {{404}}, {{404}}.",
+    "comments": []
+  },
+  {
+    "key": "KAN-248",
+    "type": "Subtask",
+    "summary": "T4. Design the attribute rules for transfers and payments (~20 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Attribute rules\"\n\n*Requirements*\n* One table: rule ID, condition, attributes used and where each comes from, owning service, result when it fails (status and problem type, or a review state).\n* The three roadmap rules, adapted to what is already decided:\n** Transfers over 10,000: Day 12 already requires {{aal2}} for _every_ transfer, so 2FA alone adds nothing here. Decide what the threshold adds, for example approval by a second person with the permission from T1.\n** International transfers need KYC level 2: map \"level 2\" to a real value of {{users.kyc_level}} ({{none}}, {{basic}}, {{standard}}, {{full}}).\n** Weekend transfers need a risk review: name the time zone, and say what the customer sees while the review is pending.\n* The order of all checks for {{POST /v1/transfers}}: token → scope → {{acr}} → ownership → attribute rules → saga. Say where the idempotency claim sits.\n\n*Hint*\n* \"Refused\" and \"needs review\" are different results. A refusal is an error; a review still creates the transfer ({{201}}) with a waiting status. Clients already accept unknown {{status}} values.\n* Amounts are {{BigDecimal}} with a currency. Write what 10,000 means for an account that isn't in USD, and whether exactly 10,000.00 is over the limit.\n\n*Verify*\n* Run these through your table and write the result next to each: 10,000.00 on a Tuesday; 10,000.01 on a Tuesday; 50.00 on a Saturday; an international payment by a {{basic}} user.\n* Every problem type you use exists in the {{api-standards.md}} catalogue, or you added a row for it.",
+    "comments": []
+  },
+  {
+    "key": "KAN-249",
+    "type": "Subtask",
+    "summary": "T5. Design the break-glass admin path (~15 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Break-glass access\"\n\n*Requirements*\n* When it may be used (one or two real examples) and what it can never do, even in an emergency: edit journal lines, change or delete audit events, approve its own request.\n* The steps: request with a reason and ticket → approval by a _different_ person → temporary elevated scopes → automatic expiry → review afterwards. Choose the time limit and justify it.\n* How it ends early, using the Day 12 session revocation by {{sid}}. State whether a break-glass session can be refreshed.\n* The audit entry: list the fields, mapped to the {{audit_events}} and {{data_access_log}} columns in {{docs/services/audit/overview.md}} (who, approver, reason, ticket, customer affected, start, end).\n* The rule that makes the audit entry mandatory: if it can't be written, access is not granted.\n\n*Hint*\n* Kafka is asynchronous, so \"publish an event and hope\" doesn't meet that last rule. Think of the Day 12 outbox: the grant and its audit event are saved in the same transaction.\n* Log two kinds of events: the grant itself, and each action taken while it is active.\n\n*Verify*\n* Answer from your text alone: \"Who read customer X's account last Saturday night, why, and who allowed it?\" If a field is missing, add it.",
+    "comments": []
+  },
+  {
+    "key": "KAN-250",
+    "type": "Subtask",
+    "summary": "T6. Document what happens when a user is closed (~10 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"When a user is closed\"\n\n*Requirements*\n* Answer the roadmap question: what happens to a user's accounts when the user is deleted? Nothing is hard-deleted (ADR-007): the user becomes {{closed}} with {{deleted_at}} set.\n* A small table, one row per thing: open accounts with money, joint accounts, pending transfers, login sessions, roles, ledger and audit records. For each: what blocks the closure, what changes, what stays.\n* The order of the steps, and which service owns each one.\n\n*Hint*\n* Closing the user first leaves accounts with money and no one able to reach them. Which condition should block the request?\n* The IAM overview has {{ON DELETE CASCADE}} on {{user_roles}}. It never fires with soft delete, so roles must be handled on purpose. Note it for the IAM days.\n\n*Verify*\n* Walk through a user who has one account with 25.00 in it and one joint account. Your table gives a clear answer for both, and the other joint holder keeps access.",
+    "comments": []
+  },
+  {
+    "key": "KAN-251",
+    "type": "Subtask",
+    "summary": "T7. Record ADR-013 and align the old docs (~15 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-29",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{DECISION.md}} (ADR-013) · {{docs/security/security-overview.md}} (section \"Authorization (RBAC/ABAC)\") · {{docs/services/iam/overview.md}} (note above the roles tables) · {{docs/DOCUMENTATION-MAP.md}}\n\n*Requirements*\n* ADR-013 \"Authorization: RBAC with attribute rules\", in the same format as ADR-012: Context, Decision, Alternatives Considered, Consequences (positive and negative).\n* At least three alternatives with the reason for rejecting each: RBAC only, ABAC only, and a central call to IAM ({{CheckPermission}}) on every request.\n* Replace the role and permission SQL in {{security-overview.md}} with a short summary and a link to the new doc, so there is one source.\n* In the IAM overview, add a note that the new doc wins for role and permission names. The tables themselves are fixed on the IAM days: list that under \"Docs still to align\" in the new doc.\n\n*Hint*\n* Write the negative consequences honestly. One is already known: scopes are fixed when the token is issued, so a removed role keeps working until the token expires or the session is revoked.\n\n*Verify*\n{code:bash}\ngrep -n 'ADR-013' DECISION.md\ngrep -n 'authorization-design.md' docs/security/security-overview.md docs/services/iam/overview.md docs/DOCUMENTATION-MAP.md\ngrep -rn 'read:own\\|read:any' docs/security/security-overview.md   # no output\n{code}",
+    "comments": []
+  },
+  {
+    "key": "KAN-252",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Authorization Design - RBAC vs ABAC",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 13 (story KAN-29). Waits in the backlog until the 120 days are done; run {{/day-task 13 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Policy engine comparison (OPA, Cedar) and policy-as-code\n* Relationship-based access control (Zanzibar model, OpenFGA) for joint and business accounts\n* Privileged access management tooling and session recording for break-glass\n* Maker-checker workflow implementation for large transfers\n* Access review (recertification) process and the evidence an auditor asks for\n* Joiner-mover-leaver automation and staff single sign-on\n* Service-to-service authorization: mTLS identities and per-RPC rules\n* Propagating a role or permission change to live sessions\n* Field-level masking per role (what support sees of a customer)\n* PostgreSQL row-level security as a second barrier behind the ownership check\n* Test suite for the matrix and for broken object-level authorization\n* Metrics and alerts on denied access and break-glass use\n* Customer delegation: power of attorney, business account users\n* Regulation: SOX segregation of duties, PCI DSS requirement 7, GDPR access logging, erasure vs retention",
+    "comments": []
+  },
+  {
+    "key": "KAN-253",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Separate entry point and audience for staff APIs",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/authorization-design.md}} \"Where the check runs\" (staff use \"separate back-office endpoints\"), {{docs/security/jwt-design.md}} {{aud}} and {{roles}} rows (\"possibly a different aud\") and \"Fraud lock\" (\"gRPC, staff only\")\n*Category*: Architecture (system) / Security · Severity 🟡 · Day 13 review F10 ({{learning/reviews/day-13-review.md}})\n\nh3. What's wrong\nStaff endpoints are designed (who may call them), but not where they live. The docs say \"separate endpoints\", \"possibly a different audience\" and \"gRPC, staff only\" in three places. If staff routes end up on the public gateway with {{aud: banking-api}}, the whole internet can reach them.\n\nh3. Why it matters\nA stolen support token could then be used from anywhere. Banks put staff tools on a separate host behind a VPN or zero-trust proxy, so a stolen token alone is not enough.\n\nh3. How to fix\n# Own host and gateway route group for staff ({{/v1/staff/**}} or {{backoffice.*}}), reachable only from the bank's network.\n# Own audience ({{banking-backoffice}}); each API rejects the other's tokens.\n# Shorter session limits for staff (hours, not 30 days).\n# Write it as an ADR before the first staff endpoint is built.\n\nh3. Learn more\n* RFC 8707 / JWT audience restriction; zero-trust access (NIST SP 800-207)",
+    "comments": []
+  },
+  {
+    "key": "KAN-254",
+    "type": "Task",
+    "summary": "Day 13 (advanced): User closure as a saga with a closing state and consented primary handover",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/authorization-design.md}} \"When a user is closed\", steps 3-7\n*Category*: Architecture (system) · Severity 🟡 · Day 13 review F11 ({{learning/reviews/day-13-review.md}})\n\nh3. What's wrong\n* IAM asks Account, Transaction and Payment for blockers, while those services ask IAM for the user ({{GetUser}}): a runtime cycle.\n* Check and close are not atomic. The design detects a new account opened in between and raises an alert, but does not prevent it.\n* Handing over {{primary}} needs no consent from the new {{primary}}, who then carries the right to close the account and its obligations.\n\nh3. Why it matters\nTwo quick requests can leave a closed user as {{primary}} of an open account with money in it, and staff must repair it by hand.\n\nh3. How to fix\n# Add a user status {{closing}}: new accounts, transfers and payments are refused from that moment. Then check blockers, then {{closed}}. Cancel goes back to {{active}}.\n# Run it as a small saga with persisted state, next to the account closure saga (KAN-182).\n# {{primary}} handover = invitation + acceptance by the other holder, both at {{aal2}}.\n\nh3. Learn more\n* Check-then-act races; saga pattern ({{docs/patterns/saga-pattern.md}}); semantic locks",
+    "comments": []
+  },
+  {
+    "key": "KAN-255",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Money that arrives for a closed account",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/authorization-design.md}} \"When a user is closed\"; {{docs/api/core-endpoints.md}} endpoint 10 (\"An ACH return days later changes status\")\n*Category*: Architecture (system) / Banking correctness · Severity 🟡 · Day 13 review F12 ({{learning/reviews/day-13-review.md}})\n\nh3. What's wrong\nA payment can be returned after it was settled. If the source account, or the whole user, was closed in the meantime, the returned money has no account to go to. The same holds for incoming transfers sent to a closed account. No doc says what happens.\n\nh3. Why it matters\nA posting to a closed account is refused, the event lands in a dead-letter queue, and the ledger no longer matches the payment provider's file. The customer's money is stuck and nobody is told.\n\nh3. How to fix\n# A ledger account per currency for unclaimed funds (liability). Returns to a closed account are posted there, double entry as always.\n# Link each item to the old account and user; compliance pays it out.\n# Incoming money for a closed account: send it back to the sender's bank.\n# Include the unclaimed account in daily reconciliation; note the legal rules for unclaimed money (escheatment).\n\nh3. Learn more\n* Suspense accounts; ACH return codes (R02 account closed); Day 33 and Day 51 reconciliation",
+    "comments": []
+  },
+  {
+    "key": "KAN-256",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Event deduplication on the audit_events hypertable",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/services/audit/overview.md}}, {{audit_events}}: {{event_id VARCHAR(255) UNIQUE}} with {{create_hypertable('audit_events', 'event_time')}}\n*Category*: Architecture (system) / Database · Severity 🟡 · Day 13 review F13 ({{learning/reviews/day-13-review.md}})\n\nh3. What's wrong\nTimescaleDB requires every unique index on a hypertable to include the partitioning column. {{UNIQUE (event_id)}} does not contain {{event_time}}, so the script fails with \"cannot create a unique index without the column event_time (used in partitioning)\".\n\nh3. Why it matters\nThe quick fix, {{UNIQUE (event_id, event_time)}}, removes duplicates only if {{event_time}} is the same on every delivery. With {{DEFAULT NOW()}} a redelivered Kafka event gets a new time and is stored twice. Break-glass reviews and reports would then count one action as two.\n\nh3. How to fix\n# {{event_time}} comes from the producer's event, never from {{NOW()}}; drop the DEFAULT.\n# {{UNIQUE (event_id, event_time)}} and {{INSERT ... ON CONFLICT DO NOTHING}}.\n# Or a small plain table {{processed_events(event_id PRIMARY KEY)}} written in the same transaction.\n# Test on a real TimescaleDB image: deliver one event twice, expect one row.\n\nh3. Learn more\n* Tiger Data docs: hypertables and unique indexes; idempotent consumer pattern",
+    "comments": []
+  },
+  {
+    "key": "KAN-257",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Reason and audit-first rule for normal staff reads",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/authorization-design.md}} {{...:read-any}} permissions and matrix cell {{any}} (\"always an audit entry\")\n*Category*: Security · Severity 🔵 · Day 13 review F14 ({{learning/reviews/day-13-review.md}})\n\nh3. What's wrong\nBreak-glass reads need a reason, a ticket and one named customer. Normal {{support}} and {{compliance}} reads are logged, but need no reason, and \"no audit entry, no access\" is only written for break-glass.\n\nh3. Why it matters\nSupport has many more people than admin, and looking up a neighbour or a celebrity is the most common insider abuse. A log without a reason cannot tell work from curiosity.\n\nh3. How to fix\n# Staff reads carry a case number ({{ticket_reference}}), or a call/chat ID.\n# Use the same outbox rule as break-glass: log saved first, then data.\n# Alert on unusual reads: many customers per hour, VIP or employee accounts, no matching case.\n\nh3. Learn more\n* OWASP Logging Cheat Sheet; PCI DSS requirement 10; user behaviour analytics",
+    "comments": []
+  },
+  {
+    "key": "KAN-258",
+    "type": "Task",
+    "summary": "Day 13 (advanced): Tests for matrix, ownership, review rules, break-glass and user closure",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-13",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/authorization-design.md}} (whole design)\n*Category*: Tests · Severity 🟡 · Day 13 review \"Missing tests\" ({{learning/reviews/day-13-review.md}})\n\nTests to write when the services exist. The plan for Day 13 asked for docs only.\n\n||Test class||Case||Scenario||\n|AccountOwnershipIT|getAccount_whenStranger_then404SameBodyAsUnknownId|user A reads user B's account|\n|AccountOwnershipIT|getAccount_whenRemovedHolder_then404|removed_at set|\n|PermissionMatrixTest|everyEndpoint_matchesMatrix|parameterised: role x endpoint, default deny|\n|TransferReviewRulesTest|amount_whenExactlyThreshold_thenPending / whenOneCentOver_thenPendingReview|10000.00, 10000.0, 10000.01|\n|TransferReviewRulesTest|weekend_boundariesInNewYork|fixed Clock: Fri 23:59:59, Sat 00:00, Sun 23:59:59, Mon 00:00; summer and winter|\n|TransferReviewIT|approve_whenUserSuspended_thenFailedAndHoldReleased|suspended during the review|\n|TransferReviewIT|approveAndReject_whenConcurrent_thenOneWins|two threads, also approve vs expiry job|\n|BreakGlassIT|start_whenRequestOlderThan30Min_thenRefused|approved but late|\n|BreakGlassIT|start_whenOutboxInsertFails_thenNoSession|no audit, no access|\n|BreakGlassIT|read_whenOtherCustomer_then404AndLogged|claim names customer X|\n|StaffRoleIT|login_whenRoleNotApproved_thenNoStaffScopes|maker-checker for roles|\n|UserClosureIT|close_whenPrimaryOnOpenAccount_then409WithBlockers|25.00 case|\n|UserClosureIT|close_whenJointHolder_thenOtherHolderKeepsAccess|Maria and Tom|",
     "comments": []
   }
 ]
