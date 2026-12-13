@@ -4,7 +4,8 @@ Who may do what, in all 8 services. `docs/security/jwt-design.md` answers "who i
 strongly did they log in?"; this doc answers "may they do **this**?".
 
 Sections: [Roles](#roles) · [Permissions](#permissions) ·
-[Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule)
+[Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule) ·
+[Attribute rules](#attribute-rules)
 
 ---
 
@@ -17,7 +18,7 @@ no other service ever sees a role name.
 |---|---|---|---|
 | `customer` | Everyone who registers (`POST /v1/auth/register`). The default role | Their own money: open accounts, read them, transfer, pay | Reach anything belonging to another customer, or any staff operation |
 | `support` | Customer support agents | Answer "where is my transfer?": read a customer's profile, accounts and history; sign a customer out when a phone is stolen | Move money, freeze an account, suspend a user, approve a transfer, or change a customer's contact details |
-| `compliance` | Fraud and compliance officers | Stop harm and decide on risk: freeze accounts, suspend users, approve held transfers, read the audit trail | Start a transfer or payment, manage staff or roles, or change an audit event |
+| `compliance` | Fraud and compliance officers | Stop harm and decide on risk: freeze accounts, suspend users, approve held transfers and payments, read the audit trail | Start a transfer or payment, manage staff or roles, or change an audit event |
 | `admin` | A few platform administrators | Manage staff: create and disable staff users, assign their role | Move money, approve a transfer, read customer data in daily work, or change their **own** role |
 
 **`admin` is the narrowest staff role for customer data, on purpose.** The roadmap gives admin "all
@@ -91,6 +92,7 @@ one is mapped to its endpoints. All of them mean **the caller's own data only**.
 | `accounts:freeze` | Freeze and unfreeze an account | `compliance` |
 | `users:suspend` | Suspend and reinstate a customer (the fraud lock in `jwt-design.md`) | `compliance` |
 | `transfers:approve` | Approve or reject a transfer held for review | `compliance` |
+| `payments:approve` | Approve or reject a payment held for review | `compliance` |
 | `audit:read` | Read audit events. Reading them is audited too | `compliance` |
 | `staff:read` | List staff users and their roles | `admin` |
 | `staff:manage` | Create and disable staff users, assign their role | `admin` |
@@ -174,6 +176,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Account** | Read any customer's accounts and balances † | `accounts:read-any` | — | `any` | `any` | — | — |
 | **Account** | Freeze or unfreeze an account † | `accounts:freeze` | — | — | `any` | — | — |
 | **Account** | gRPC `ValidateOwnership` | none | — | — | — | — | Transaction, Payment |
+| **Account** | gRPC: read an account's status and currency, read a beneficiary † | none | — | — | — | — | Transaction, Payment |
 | **Ledger** | gRPC `GetBalance` | none | — | — | — | — | Account, Transaction, Payment |
 | **Ledger** | Open a ledger account | none | — | — | — | — | Account |
 | **Ledger** | Create, release or capture a hold | none | — | — | — | — | Transaction, Payment |
@@ -188,6 +191,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Payment** | `POST /v1/payments` (10) | `payments:write` | `own` | — | — | — | — |
 | **Payment** | `GET /v1/payments/{payment_id}` | `payments:read` | `own` | — | — | — | — |
 | **Payment** | Read any payment † | `payments:read-any` | — | `any` | `any` | — | — |
+| **Payment** | Approve or reject a held payment † | `payments:approve` | — | — | `any` | — | — |
 | **Notification** | Read own notifications and preferences † | `notifications:read` | `own` | — | — | — | — |
 | **Notification** | Change preferences, devices, read markers † | `notifications:write` | `own` | — | — | — | — |
 | **Notification** | Send a notification (from a Kafka event or the internal call) | none | — | — | — | — | IAM, Account, Transaction, Payment |
@@ -201,7 +205,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
   checks that this account, transfer or payment is theirs.
 - **`support`**: reads, plus one action, signing a customer out. Nothing here touches money.
 - **`compliance`**: the same reads, plus the stops (freeze, suspend) and the decision on held
-  transfers. It can't *start* a transfer, so it can never approve its own.
+  transfers and payments. It can't *start* either, so it can never approve its own.
 - **`admin`**: staff management only. No transfer, no payment, no customer data.
 - **Two rows are `—` in every column**, services included: nobody edits journal lines or audit
   events. For the Ledger the database enforces it: `LEDGER_APP` has no `UPDATE` or `DELETE` on
@@ -332,3 +336,137 @@ run for all four callers on PostgreSQL 15 with migrations V001 and V002.
   `existsByAccountIdAndUserId` and `hasPermission` don't filter `removed_at`, so a removed holder still passes
   (KAN-186).
 - **Exactly one live `primary` per account** isn't enforced yet (KAN-179).
+
+---
+
+## Attribute rules
+
+The permission and the object-level rule say "this caller may transfer from this account". Attribute
+rules look at **this** transfer: how much, where to, when. A rule that matches has one of two results:
+
+- **Refused**: an error. No transfer exists and no money is touched.
+- **Needs review**: not an error. The transfer **is created** (`201`) with status `pending_review`, and
+  waits for a person with `transfers:approve` or `payments:approve`.
+
+### The rules
+
+| ID | Condition | Attributes, and where each comes from | Owning service | When it matches |
+|---|---|---|---|---|
+| **AR-1** Large amount | `amount` is **more than** the review threshold of its currency (USD: `10000.00`) | `amount`, `currency`: the validated request, and `currency` must equal the account's. Threshold: service configuration | Transaction, Payment | **Review**: `201`, `pending_review` |
+| **AR-2** International payment | The beneficiary is at a bank abroad **and** the caller's KYC level is below `standard` | `beneficiary_type = 'international'`: the saved beneficiary (Account, gRPC). `kyc_level`: IAM, gRPC `GetUser` | Payment | **Refused**: `403` `/problems/kyc-level-too-low` |
+| **AR-3** Weekend | The request arrives on a Saturday or Sunday in `America/New_York` | Time: the service's own clock | Transaction, Payment | **Review**: `201`, `pending_review` |
+
+Amount limits (daily, monthly) and the balance check are business rules that already exist
+(`docs/api/core-endpoints.md`). They aren't repeated here, but they have a place in the
+[order of checks](#order-of-checks-for-post-v1transfers).
+
+**AR-1: a second person, not a second factor.** The roadmap says "over 10,000 requires 2FA", but
+every transfer already needs `aal2`. 2FA proves *who* is asking. It doesn't help when the real
+customer is being tricked by a scammer, or the phone is in the wrong hands. A second person can.
+
+- **Exactly `10000.00` is not over the limit.** In code: `amount.compareTo(threshold) > 0`, never
+  `equals`, because `10000.0` and `10000.00` are not `equals` in `BigDecimal`.
+- **Other currencies** have their own fixed threshold, set by compliance to be worth roughly 10,000 USD.
+  There is no live conversion: the result would change with the exchange rate, and the rule would
+  stop working when the rate service is down. **A currency without a threshold always needs review.**
+- The amount is compared without the fee. Splitting 15,000 into two transfers of 7,500 passes AR-1;
+  the daily limit is what bounds that, and detecting the pattern is Day 53 (KAN-69).
+
+**AR-2: "KYC level 2" is `standard`.** The levels of `users.kyc_level`, in order: `none` (0), `basic` (1),
+`standard` (2), `full` (3). So `standard` and `full` pass.
+
+- Compare by an explicit rank, never as strings: alphabetically, `full` comes before `none`.
+- It applies to payments only. A transfer always stays inside this bank.
+- v1 sends ACH only, which is domestic, so AR-2 can't match until an international method is added. It is
+  decided now so that the method can't be released without it.
+
+**AR-3: the weekend is the bank's weekend, not the customer's.** It runs from Saturday 00:00 up to, but
+not including, Monday 00:00 in New York. One zone for everyone, because the question is whether the
+bank's own staff are at work.
+
+- Use `ZoneId.of("America/New_York")`, not a fixed `-05:00`, which is wrong in summer.
+- Servers run in UTC, so convert first: Sunday 23:30 in New York is already Monday 04:30 UTC, and it is
+  still the weekend. A time sent by the client is never used.
+- Reviewing *every* weekend transfer, even 50.00, follows the roadmap but is a lot of manual work. A
+  minimum amount or a risk score is the likely next step (Day 53).
+
+**When an attribute can't be read** (IAM or Account doesn't answer): `503` `/problems/service-unavailable`
+with `Retry-After`. Fail closed, as in the [object-level rule](#when-the-check-fails).
+
+### While a transfer waits for review
+
+| Question | Answer |
+|---|---|
+| What does the customer see? | The transfer with `status: "pending_review"`, and the amount in `hold`, so `available` is lower. The app says "We're checking this transfer". They are **not told which rule matched**: a fraudster would learn how to avoid it |
+| Where is the money? | Still in the account, reserved by a hold. Without the hold it could be spent before the approval |
+| Two rules match? | One review, listing both rules. One decision settles it |
+| Approved | Account status and holder role are checked **again**, because days may have passed. Then `pending` → `completed`. If a check now fails → `failed` |
+| Rejected | Hold released, `failed`, `failure_reason: "review_declined"` |
+| Nobody decides within **72 h** | The same as a rejection, with `failure_reason: "review_expired"`. Silence is never approval. 72 h gives a Saturday transfer all of Monday |
+
+Payments work the same way: `pending_review` → `pending` → `submitted` → `settled`. Nothing is sent to the
+payment network before the approval.
+
+The customer is notified of the decision. The review stores the matched rule IDs, the values they used,
+who decided, when and why, and an audit event is written.
+
+**Known gap**: an employee who banks here has a separate customer user, and the system doesn't know both
+are the same person. "Never decide on your own or your family's transfer" is a staff rule in v1, checked
+afterwards in the audit trail.
+
+### Order of checks for `POST /v1/transfers`
+
+| # | Check | Where | If it fails | Stored for the idempotency key? |
+|---|---|---|---|---|
+| 1 | Token valid and not revoked | Gateway | `401` | No |
+| 2 | Scope `transfers:write` | Gateway, then Transaction again | `403` `insufficient-permissions` | No |
+| 3 | `acr` is `aal2` | Transaction | `403` `insufficient-authentication-level` | No |
+| 4 | Key present, body well-formed | Transaction | `400` | No |
+| — | **Idempotency claim** | Transaction | `409` in progress, `422` key reused, or the stored response is replayed | — |
+| 5 | Ownership of the source, then the destination or beneficiary | Transaction → Account | `404`; `403` for an `authorized_user` | Yes |
+| 6 | Accounts active, currency matches | Transaction → Account | `409` / `422` | Yes |
+| 7 | Rules that **refuse**: limits, balance (for a payment, AR-2 comes first) | Transaction → Ledger | `422` (AR-2: `403`) | Yes |
+| 8 | Rules that **review**: AR-1 and AR-3, both always evaluated | Transaction | Never an error: the status becomes `pending_review` instead of `pending` | — |
+| 9 | Save the transfer and the stored `201` in one transaction | Transaction | `500`, `503` | No (no `5xx` ever is) |
+| 10 | Saga: validate → hold → **wait here if `pending_review`** → debit → credit → release | Transaction → Ledger | `failed` + `failure_reason`; the `201` stands | — |
+
+**Why the claim sits between 4 and 5.**
+
+- *After 1–4*: those depend only on the token and the request. The client can fix them (log in with 2FA)
+  and retry with the **same** key, so nothing may be stored.
+- *Before 5–8*: those depend on data that changes. Suppose the first request succeeded, used up the daily
+  limit, and its response was lost. If the limit ran before the claim, the retry would get `422` for a
+  transfer that worked. With the claim first, it gets the stored `201`. The weekend works the same way: a
+  Saturday transfer retried on Monday is not judged again.
+
+So a `403` from AR-2 **is** stored. After raising their KYC level, the customer sends a new request with a
+new key.
+
+**Why refusals run before reviews**: nobody should spend time approving a transfer that can't happen.
+
+### Four cases
+
+Each caller has an `aal2` token, holds the account, and has enough balance and limit.
+
+| Request | AR-1 | AR-2 | AR-3 | Result |
+|---|---|---|---|---|
+| Transfer of 10,000.00 USD on a Tuesday | no, not *more than* | — | no | `201`, `pending` |
+| Transfer of 10,000.01 USD on a Tuesday | **yes** | — | no | `201`, `pending_review` |
+| Transfer of 50.00 USD on a Saturday | no | — | **yes** | `201`, `pending_review` |
+| International payment by a `basic` user, any amount or day | not reached | **yes** | not reached | `403` `/problems/kyc-level-too-low` |
+
+"Enough limit" matters in the second case. The Account overview gives a `checking` account a daily limit of
+10,000, so there the answer is `422` `/problems/limit-exceeded`. In practice AR-1 is for
+`premium_checking` and `business` accounts.
+
+### To fix on the service days
+
+- **Transaction and Payment overviews**: add `pending_review` to the status lists, and a place to store the
+  review (rules, decision, decided by, reason).
+- **Ledger holds**: `HoldExpiryJob` releases a hold at `expires_at`. A hold for a review must outlive the 72 h,
+  or the money is free again before the decision.
+- **Payment overview**: `ComplianceService` sends payments of 10,000 *or more* to review as "CTR". That is a
+  different rule: a CTR is a report to the US authorities about **cash** over 10,000, not an approval.
+  AR-1 replaces it for payments.
+- **Account overview**: its KYC order has `enhanced`; IAM's V001 calls that level `standard`. With the wrong
+  list, `indexOf("standard")` is `-1` and the user fails every KYC check.

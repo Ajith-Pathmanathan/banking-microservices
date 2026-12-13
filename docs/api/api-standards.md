@@ -219,7 +219,7 @@ Location: /v1/transfers/9b1f…             { "id": "9b1f…", "status": "pendin
 ```
 
 - The transfer **resource** exists as soon as the request is accepted: its row is written in the same transaction as the idempotency claim, it has an ID and a URL, and `GET` returns it. `201` says exactly that. `202` means "only a job was queued; there may be nothing to fetch yet", which isn't true here.
-- Progress is part of the resource (`status`: `pending` → `completed` / `failed`), read with `GET /v1/transfers/{transfer_id}` or pushed by the notification service. A saga that fails later changes the transfer's `status` to `failed`; it never turns the original `201` into an error.
+- Progress is part of the resource (`status`: `pending` → `completed` / `failed`, with `pending_review` first if a person must approve it), read with `GET /v1/transfers/{transfer_id}` or pushed by the notification service. A saga that fails later changes the transfer's `status` to `failed`; it never turns the original `201` into an error.
 - One success code per `POST` keeps clients simple, and matches the roadmap example.
 
 If a future endpoint really only queues a job with nothing to show yet (e.g. generating a statement PDF), adding `202` for that new endpoint is a non-breaking change.
@@ -267,7 +267,7 @@ Every `type` used in `v1`. A service may not return a `type` that is not in this
 | `/problems/invalid-credentials` | `401` | Invalid credentials | Wrong username or password on `/v1/auth/login` (never says which one was wrong), or wrong 2FA code on `/v1/auth/mfa-verifications` |
 | `/problems/insufficient-permissions` | `403` | Insufficient permissions | Caller's role or scope doesn't allow the operation, or their holder role on this account is too low (an `authorized_user` starting a transfer) |
 | `/problems/insufficient-authentication-level` | `403` | Stronger authentication required | Token's `acr` is below what the endpoint needs (money movement needs `aal2`). Carries `required_acr` |
-| `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product needs |
+| `/problems/kyc-level-too-low` | `403` | KYC level too low | Caller's verified KYC level is below what the product or operation needs (an investment account, an international payment) |
 | `/problems/email-not-verified` | `403` | Email not verified | Correct password on login, but the email link was never confirmed |
 | `/problems/user-locked` | `403` | User is locked | Correct password on login, but the user is locked or suspended |
 | `/problems/resource-not-found` | `404` | Resource not found | ID doesn't exist, belongs to another user, or was soft-deleted; unknown path |

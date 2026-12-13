@@ -452,7 +452,7 @@ No balances in the list: they live in the Ledger, and putting them here would ma
 ```
 
 - `201`, not `202`: the transfer resource exists as soon as the request is accepted, even though the saga is still running (`api-standards.md`, "No `202 Accepted`"). Follow progress with endpoint 9.
-- `status` values: `pending`, `completed`, `failed`. Clients must accept unknown values. A saga that fails later sets `failed` + `failure_reason`; it never turns this `201` into an error.
+- `status` values: `pending_review`, `pending`, `completed`, `failed`. Clients must accept unknown values. `pending_review` means a person must approve the transfer first (large amount or weekend); it is still a `201`, with the amount on hold (`docs/security/authorization-design.md`, "Attribute rules"). A saga that fails later sets `failed` + `failure_reason`; it never turns this `201` into an error.
 - No `balance_after`: that would need the saga to be finished, and it's Ledger data. Read endpoint 6.
 
 **Errors** (plus common + idempotent mutation)
@@ -499,7 +499,7 @@ No balances in the list: they live in the Ledger, and putting them here would ma
 }
 ```
 
-A failed transfer has `"status": "failed"` and a client-safe `failure_reason` code such as `"insufficient_funds"` or `"destination_account_closed"`: never a stack trace or the name of the saga step that failed.
+A failed transfer has `"status": "failed"` and a client-safe `failure_reason` code such as `"insufficient_funds"`, `"destination_account_closed"`, `"review_declined"` or `"review_expired"`: never a stack trace or the name of the saga step that failed.
 
 **Errors** (plus common)
 
@@ -552,7 +552,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 ```
 
 - `fee_amount` shares the payment's `currency`. The hold placed on the source account covers `amount + fee_amount`.
-- `status` values: `pending` → `submitted` → `settled`, or `returned` / `failed`. Clients must accept unknown values. An ACH return days later changes `status`; it never changes this `201`.
+- `status` values: `pending` → `submitted` → `settled`, or `returned` / `failed`. Clients must accept unknown values. A payment that needs approval starts as `pending_review`, with `expected_settlement_date: null` until it is approved (`docs/security/authorization-design.md`, "Attribute rules"). An ACH return days later changes `status`; it never changes this `201`.
 - `GET /v1/payments/{payment_id}` (read it back) follows the same pattern as endpoint 9 and isn't part of the 10.
 
 **Errors** (plus common + idempotent mutation)
@@ -562,6 +562,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 | `400` | `/problems/validation-error` | Bad amount format, unknown `method`, missing `beneficiary_id` |
 | `403` | `/problems/insufficient-authentication-level` | Token's `acr` is `aal1`; payments need `aal2` (2FA) |
 | `403` | `/problems/insufficient-permissions` | Caller is only an `authorized_user` on `from_account_id` (`docs/security/authorization-design.md`) |
+| `403` | `/problems/kyc-level-too-low` | International beneficiary and the caller's KYC level is below `standard` (can't happen while `ach` is the only method) |
 | `404` | `/problems/resource-not-found` | `from_account_id` or `beneficiary_id` is not the caller's |
 | `409` | `/problems/account-frozen` | Source account is frozen |
 | `409` | `/problems/account-not-active` | Source account is `pending_activation` or `closed` |
