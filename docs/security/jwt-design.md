@@ -219,7 +219,7 @@ Not the migration (that comes on the IAM days): the tables and why. One row per 
 | `created_at` | `TIMESTAMPTZ NOT NULL` | Login time |
 | `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)); `+ 60 min` for a break-glass session |
 | `revoked_at` | `TIMESTAMPTZ` | Set by logout, logout-all, password change, fraud lock, reuse detection. Not null = every token of the session is dead |
-| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse`, `break_glass_revoked` |
+| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse`, `break_glass_revoked`, `user_closed` |
 
 `refresh_tokens`: one row per token ever issued.
 

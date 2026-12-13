@@ -5,7 +5,8 @@ strongly did they log in?"; this doc answers "may they do **this**?".
 
 Sections: [Roles](#roles) · [Permissions](#permissions) ·
 [Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule) ·
-[Attribute rules](#attribute-rules) · [Break-glass access](#break-glass-access)
+[Attribute rules](#attribute-rules) · [Break-glass access](#break-glass-access) ·
+[When a user is closed](#when-a-user-is-closed)
 
 ---
 
@@ -166,6 +167,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **IAM** | `POST /v1/auth/logout-all` | any valid token | `own` | `own` | `own` | `own` | — |
 | **IAM** | `GET /v1/users/me` | `profile:read` | `own` | — | — | — | — |
 | **IAM** | Change own contact details † | `profile:write` | `own` | — | — | — | — |
+| **IAM** | Close their own user † ([rules](#when-a-user-is-closed)) | `profile:close` | `own` | — | — | — | — |
 | **IAM** | Read a customer's profile † | `users:read-any` | — | `any` | `any` | — | — |
 | **IAM** | Sign a customer out everywhere † | `sessions:revoke-any` | — | `any` | `any` | — | — |
 | **IAM** | Suspend or reinstate a customer † | `users:suspend` | — | — | `any` | — | — |
@@ -179,12 +181,14 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Account** | `GET /v1/accounts` (4), `GET /v1/accounts/{account_id}` (5) | `accounts:read` | `own` | — | — | — | — |
 | **Account** | `GET /v1/accounts/{account_id}/balances` (6) | `accounts:read` | `own` | — | — | — | — |
 | **Account** | Close an account † | `accounts:write` | `own` | — | — | — | — |
+| **Account** | Hand the `primary` role of a joint account to another `holder` † | `accounts:write` | `own` | — | — | — | — |
 | **Account** | List, add or remove beneficiaries † | `beneficiaries:read`, `beneficiaries:write` | `own` | — | — | — | — |
 | **Account** | Read any customer's accounts and balances † | `accounts:read-any` | — | `any` | `any` | — | — |
 | **Account** | Read accounts and balances of the customer in the grant † | `accounts:read-granted` | — | — | — | `grant` | — |
 | **Account** | Freeze or unfreeze an account † | `accounts:freeze` | — | — | `any` | — | — |
 | **Account** | gRPC `ValidateOwnership` | none | — | — | — | — | Transaction, Payment |
 | **Account** | gRPC: read an account's status and currency, read a beneficiary † | none | — | — | — | — | Transaction, Payment |
+| **Account** | gRPC: which accounts stop this user from being closed † | none | — | — | — | — | IAM |
 | **Ledger** | gRPC `GetBalance` | none | — | — | — | — | Account, Transaction, Payment |
 | **Ledger** | Open a ledger account | none | — | — | — | — | Account |
 | **Ledger** | Create, release or capture a hold | none | — | — | — | — | Transaction, Payment |
@@ -197,11 +201,13 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Transaction** | Read any transfer † | `transfers:read-any` | — | `any` | `any` | — | — |
 | **Transaction** | Read history and transfers of the customer in the grant † | `transactions:read-granted`, `transfers:read-granted` | — | — | — | `grant` | — |
 | **Transaction** | Approve or reject a held transfer † | `transfers:approve` | — | — | `any` | — | — |
+| **Transaction** | gRPC: which transfers stop this user from being closed † | none | — | — | — | — | IAM |
 | **Payment** | `POST /v1/payments` (10) | `payments:write` | `own` | — | — | — | — |
 | **Payment** | `GET /v1/payments/{payment_id}` | `payments:read` | `own` | — | — | — | — |
 | **Payment** | Read any payment † | `payments:read-any` | — | `any` | `any` | — | — |
 | **Payment** | Read payments of the customer in the grant † | `payments:read-granted` | — | — | — | `grant` | — |
 | **Payment** | Approve or reject a held payment † | `payments:approve` | — | — | `any` | — | — |
+| **Payment** | gRPC: which payments stop this user from being closed † | none | — | — | — | — | IAM |
 | **Notification** | Read own notifications and preferences † | `notifications:read` | `own` | — | — | — | — |
 | **Notification** | Change preferences, devices, read markers † | `notifications:write` | `own` | — | — | — | — |
 | **Notification** | Send a notification (from a Kafka event or the internal call) | none | — | — | — | — | IAM, Account, Transaction, Payment |
@@ -232,11 +238,12 @@ endpoints. If a route is misconfigured, the service still refuses.
 
 ### Planned permissions
 
-The matrix needs five customer permissions that no v1 endpoint uses yet: `profile:write`,
-`beneficiaries:read`, `beneficiaries:write`, `notifications:read` and `notifications:write`. They are
+The matrix needs six customer permissions that no v1 endpoint uses yet: `profile:write`,
+`profile:close`, `beneficiaries:read`, `beneficiaries:write`, `notifications:read` and `notifications:write`. They are
 **not issued in tokens yet**. Each joins the customer table above and the scope table in
 `jwt-design.md` when its endpoint is designed, so tokens don't grow for nothing. Changing contact
-details and adding a beneficiary will also need `aal2`: both change where money can go.
+details and adding a beneficiary will also need `aal2`: both change where money can go. So will closing
+the user, because it can't be undone.
 
 ---
 
@@ -676,3 +683,86 @@ Three details make this work:
   change an audit event, so a review is a **new** event (`break_glass.reviewed`) and those columns stay empty.
 - **Outside this design**: someone with direct access to a database or to Vault doesn't pass through any of
   these checks. Controlling that (privileged access management) is in the advanced pass.
+
+---
+
+## When a user is closed
+
+*"If a user is deleted, what happens to their accounts?"* **Nothing is deleted, and the accounts come first.**
+
+> **A user can be closed only when they are not `primary` on any account that is still open, and none
+> of their transfers or payments is unfinished.**
+
+Closing the user first would leave accounts with money that nobody can reach. Closing means
+`users.status = 'closed'` and `deleted_at` set (ADR-007). It is final: someone who comes back registers as a
+new user.
+
+### What happens to each thing
+
+| Thing | Blocks the closure? | What changes | What stays |
+|---|---|---|---|
+| **Their own accounts** | **Yes**, until each one is `closed`. An account can't be closed while it holds money, so the balance must be 0 in all four components | Nothing: they are already closed | The account rows, with the `primary` holder row as proof of who owned them |
+| **Joint account, user is `holder` or `authorized_user`** | No | Their `account_holders` row gets `removed_at` and `removed_by` | The account, its money, and everyone else's access |
+| **Joint account, user is `primary`** | **Yes**, until they hand the `primary` role to another `holder`, or close the account | After the handover they are a `holder`: the row above applies | The account, with a new `primary` |
+| **A frozen account** | **Yes**, if they are `primary`. It can't be closed until the freeze is lifted, so nobody escapes an investigation by leaving | — | The freeze |
+| **Transfers and payments they started** | **Yes**, while `pending_review`, `pending` or `submitted` | Scheduled transfers are cancelled, because nobody would be left to stop them | All finished ones |
+| **Login sessions** | No | All revoked, `revoke_reason = user_closed`. Tokens stop within about 5 s | The session rows, as evidence |
+| **Roles** | No | The `user_roles` row is deleted **by our code** | The audit event names the role that was removed |
+| **Ledger and audit records** | No | **Nothing, ever** | Everything. They contain the user's ID, which still points to a row in `users` |
+
+If something blocks, the answer is `409` `/problems/user-closure-blocked`, listing every blocker, so the customer can fix
+them all at once. Nothing has changed at that point.
+
+A **suspended** user can't log in, so they can't close themselves either.
+
+### The steps, in order
+
+| # | Step | Owner |
+|---|---|---|
+| 1 | The customer empties and closes their accounts, and hands over any joint account where they are `primary` | Account (balance from Ledger) |
+| 2 | The customer asks to close their user, with an `aal2` token | IAM |
+| 3 | Ask Account, Transaction and Payment for blockers. Any blocker → `409`. Any of them doesn't answer → `503`, and nothing is closed | IAM |
+| 4 | In **one transaction**: set `closed` and `deleted_at`, revoke all sessions, delete the role, write `user.closed` and `session.revoked` to the outbox | IAM |
+| 5 | Deny-list the sessions | Gateway |
+| 6 | Set `removed_at` on their rows in accounts that are still open | Account |
+| 7 | Cancel their scheduled transfers | Transaction |
+| 8 | Send the goodbye message; store the audit event | Notification, Audit |
+
+**Steps 5–8 run from the Kafka events, so they happen a moment later.** That is safe: after step 4 the user can't log
+in or refresh, so a holder row that lives a few seconds longer helps nobody. Each step can run twice
+without harm, because Kafka may deliver an event twice.
+
+**Why isn't step 6 done before step 4?** If step 4 then failed, the customer would still exist but would have lost
+their joint account.
+
+**One small gap**: between steps 3 and 4 the customer could open a new account on another device. So in step 6 the
+Account Service checks again. If it finds an open account where this user is `primary`, it keeps the row and
+raises an alert, and staff contact the customer. The money is never lost, only unreachable for a while.
+
+### Example: one account with 25.00, and one joint account
+
+Maria has a checking account with 25.00, and is a `holder` on a joint account where Tom is `primary`.
+
+| # | What happens | Result |
+|---|---|---|
+| 1 | Maria asks to close her user | `409`: the checking account is still open. Nothing changed. The joint account isn't listed |
+| 2 | She transfers the 25.00 to the joint account. Once it is `completed`, she closes the checking account | `active` → `closing` → `closed` |
+| 3 | She asks again | Her user is `closed` and her sessions end |
+| 4 | Account handles `user.closed` | Her row on the joint account gets `removed_at` |
+| 5 | Tom opens the joint account | `200`, as before. The 25.00 is there, and so is the history |
+
+If **Maria** were the `primary`, step 1 would list the joint account too. She would first hand the role to Tom.
+
+### To fix on the IAM and Account days
+
+- **`ON DELETE CASCADE` on `user_roles`** (IAM overview) never fires, because the user row is updated, not deleted. Without
+  explicit code a closed user keeps their role. The same goes for every other `CASCADE` on `users`. Use
+  `ON DELETE RESTRICT`, so that a real `DELETE` by mistake fails instead of wiping data.
+- **A closed user's email stays taken.** `uq_users_email` (V001) covers closed users too, so nobody can register
+  with it again. Add `WHERE deleted_at IS NULL` to the index in a new migration.
+- **`closed` without `deleted_at`** is possible today. Add `CHECK ((status = 'closed') = (deleted_at IS NOT NULL))`.
+- **Handing over `primary`**: change the old `primary` to `holder` first, then the new one, in one transaction.
+  `uk_account_holders_primary` (V002) refuses the opposite order.
+- **Staff users** have no accounts: an `admin` disabling one runs steps 4, 5 and 8 only.
+- **Erasing personal data** (GDPR) is separate: bank records must be kept for years, so a closed user is
+  anonymised only after that. Advanced pass.

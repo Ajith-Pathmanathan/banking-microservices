@@ -795,7 +795,7 @@ message GetUserAccountsResponse {
 | user.kyc_completed | banking.user.events | KYC verification done |
 | user.suspended | banking.user.events | Account suspended |
 | user.reactivated | banking.user.events | Account reactivated |
-| user.deleted | banking.user.events | Account deleted |
+| user.closed | banking.user.events | User closed (soft delete; `docs/security/authorization-design.md`) |
 | user.password_changed | banking.user.events | Password updated |
 | user.2fa_enabled | banking.user.events | 2FA turned on |
 | user.login_success | banking.user.events | Successful login |

@@ -273,6 +273,7 @@ Every `type` used in `v1`. A service may not return a `type` that is not in this
 | `/problems/resource-not-found` | `404` | Resource not found | ID doesn't exist, belongs to another user, or was soft-deleted; unknown path |
 | `/problems/version-conflict` | `409` | Resource was modified | Optimistic-lock version mismatch |
 | `/problems/invalid-state-transition` | `409` | Status change not allowed | The requested status can't be reached from the current one (closing a closed account) |
+| `/problems/user-closure-blocked` | `409` | User can't be closed yet | The user is still `primary` on an open account, or has an unfinished transfer or payment. Carries `blockers[]`: `{ "type", "id" }` (`docs/security/authorization-design.md`) |
 | `/problems/account-frozen` | `409` | Account is frozen | Money movement on a frozen account |
 | `/problems/account-not-active` | `409` | Account is not active | Money movement on a `pending_activation` or `closed` account |
 | `/problems/duplicate-resource` | `409` | Resource already exists | Same beneficiary added twice |
