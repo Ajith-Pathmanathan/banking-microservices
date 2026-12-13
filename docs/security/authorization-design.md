@@ -5,7 +5,7 @@ strongly did they log in?"; this doc answers "may they do **this**?".
 
 Sections: [Roles](#roles) · [Permissions](#permissions) ·
 [Role → permission matrix](#role--permission-matrix) · [Object-level rule](#object-level-rule) ·
-[Attribute rules](#attribute-rules)
+[Attribute rules](#attribute-rules) · [Break-glass access](#break-glass-access)
 
 ---
 
@@ -25,7 +25,7 @@ no other service ever sees a role name.
 accounts, all operations". That breaks least privilege: one phished admin could empty accounts,
 and then approve their own transfers. Here the admin decides *who is staff*, and can't use that
 to touch money. When an admin really needs customer data in an emergency, they ask for
-break-glass access: temporary, approved by someone else and audited.
+[break-glass access](#break-glass-access): temporary, approved by someone else and audited.
 
 ### Rules for staff
 
@@ -96,6 +96,9 @@ one is mapped to its endpoints. All of them mean **the caller's own data only**.
 | `audit:read` | Read audit events. Reading them is audited too | `compliance` |
 | `staff:read` | List staff users and their roles | `admin` |
 | `staff:manage` | Create and disable staff users, assign their role | `admin` |
+| `break-glass:request` | Ask for [break-glass access](#break-glass-access) to one customer's data | `admin` |
+| `break-glass:approve` | Approve, deny, end early or review a break-glass request, never their own | `compliance` |
+| `users:read-granted`, `accounts:read-granted`, `transactions:read-granted`, `transfers:read-granted`, `payments:read-granted` | Read the data of the **one** customer named in an active break-glass grant | No role. Only in a break-glass token |
 
 No staff role has `transfers:write`, `payments:write` or `accounts:write`: staff never act with a
 customer's money, not even "to help".
@@ -145,6 +148,7 @@ How to read a cell:
 | `own` | Allowed on the caller's own data only. The service checks ownership on top of the permission |
 | `any` | Allowed on any customer's data. No ownership check, always an audit entry |
 | `staff` | Allowed on staff users, not on customers |
+| `grant` | Denied, except for the one customer in an active [break-glass grant](#break-glass-access). Always an audit entry |
 | `public` | No token needed |
 | `—` | Denied |
 | A service name, in "Service only" | Only that service may call it (gRPC or Kafka). No human role can |
@@ -155,7 +159,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | Service | Operation | Permission | `customer` | `support` | `compliance` | `admin` | Service only |
 |---|---|---|---|---|---|---|---|
 | **API Gateway** | Pass a request to a public route (`/v1/auth/**` except logout-all) | none | `public` | `public` | `public` | `public` | — |
-| **API Gateway** | Pass a request to any other route: valid token **and** the route's permission | the route's | `own` | `any` | `any` | `staff` | — |
+| **API Gateway** | Pass a request to any other route: valid token **and** the route's permission | the route's | `own` | `any` | `any` | `staff`, `grant` | — |
 | **API Gateway** | Read metrics (not routed from outside) | none | — | — | — | — | Prometheus |
 | **IAM** | `POST /v1/auth/register` (1); always creates a `customer` | none | `public` | — | — | — | — |
 | **IAM** | `POST /v1/auth/login` (2), `mfa-verifications` (2a), `refresh`, `logout` | none | `public` | `public` | `public` | `public` | — |
@@ -167,6 +171,9 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **IAM** | Suspend or reinstate a customer † | `users:suspend` | — | — | `any` | — | — |
 | **IAM** | List staff users and roles † | `staff:read` | — | — | — | `staff` | — |
 | **IAM** | Create or disable staff, assign a role (never their own) † | `staff:manage` | — | — | — | `staff` | — |
+| **IAM** | Request break-glass access, start it once approved † | `break-glass:request` | — | — | — | `own` | — |
+| **IAM** | Approve, deny, end early or review a break-glass request † | `break-glass:approve` | — | — | `staff` | — | — |
+| **IAM** | Read the profile of the customer in the grant † | `users:read-granted` | — | — | — | `grant` | — |
 | **IAM** | gRPC `GetUser` (KYC level, status) | none | — | — | — | — | Account, Payment |
 | **Account** | `POST /v1/accounts` (3) | `accounts:write` | `own` | — | — | — | — |
 | **Account** | `GET /v1/accounts` (4), `GET /v1/accounts/{account_id}` (5) | `accounts:read` | `own` | — | — | — | — |
@@ -174,6 +181,7 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Account** | Close an account † | `accounts:write` | `own` | — | — | — | — |
 | **Account** | List, add or remove beneficiaries † | `beneficiaries:read`, `beneficiaries:write` | `own` | — | — | — | — |
 | **Account** | Read any customer's accounts and balances † | `accounts:read-any` | — | `any` | `any` | — | — |
+| **Account** | Read accounts and balances of the customer in the grant † | `accounts:read-granted` | — | — | — | `grant` | — |
 | **Account** | Freeze or unfreeze an account † | `accounts:freeze` | — | — | `any` | — | — |
 | **Account** | gRPC `ValidateOwnership` | none | — | — | — | — | Transaction, Payment |
 | **Account** | gRPC: read an account's status and currency, read a beneficiary † | none | — | — | — | — | Transaction, Payment |
@@ -187,10 +195,12 @@ planned: their contract isn't designed yet, but who may use them is decided here
 | **Transaction** | `GET /v1/transfers/{transfer_id}` (9) | `transfers:read` | `own` | — | — | — | — |
 | **Transaction** | Read any account's history † | `transactions:read-any` | — | `any` | `any` | — | — |
 | **Transaction** | Read any transfer † | `transfers:read-any` | — | `any` | `any` | — | — |
+| **Transaction** | Read history and transfers of the customer in the grant † | `transactions:read-granted`, `transfers:read-granted` | — | — | — | `grant` | — |
 | **Transaction** | Approve or reject a held transfer † | `transfers:approve` | — | — | `any` | — | — |
 | **Payment** | `POST /v1/payments` (10) | `payments:write` | `own` | — | — | — | — |
 | **Payment** | `GET /v1/payments/{payment_id}` | `payments:read` | `own` | — | — | — | — |
 | **Payment** | Read any payment † | `payments:read-any` | — | `any` | `any` | — | — |
+| **Payment** | Read payments of the customer in the grant † | `payments:read-granted` | — | — | — | `grant` | — |
 | **Payment** | Approve or reject a held payment † | `payments:approve` | — | — | `any` | — | — |
 | **Notification** | Read own notifications and preferences † | `notifications:read` | `own` | — | — | — | — |
 | **Notification** | Change preferences, devices, read markers † | `notifications:write` | `own` | — | — | — | — |
@@ -206,7 +216,8 @@ planned: their contract isn't designed yet, but who may use them is decided here
 - **`support`**: reads, plus one action, signing a customer out. Nothing here touches money.
 - **`compliance`**: the same reads, plus the stops (freeze, suspend) and the decision on held
   transfers and payments. It can't *start* either, so it can never approve its own.
-- **`admin`**: staff management only. No transfer, no payment, no customer data.
+- **`admin`**: staff management only. No transfer, no payment, and no customer data except through a
+  break-glass `grant`.
 - **Two rows are `—` in every column**, services included: nobody edits journal lines or audit
   events. For the Ledger the database enforces it: `LEDGER_APP` has no `UPDATE` or `DELETE` on
   journal tables (migration V004). The schema owner `LEDGER` still could; a trigger that stops
@@ -470,3 +481,198 @@ Each caller has an `aal2` token, holds the account, and has enough balance and l
   AR-1 replaces it for payments.
 - **Account overview**: its KYC order has `enhanced`; IAM's V001 calls that level `standard`. With the wrong
   list, `indexOf("standard")` is `-1` and the user fails every KYC check.
+
+---
+
+## Break-glass access
+
+Like the glass over a fire alarm: anyone can see it was used, and afterwards someone asks why. An
+`admin` normally can't read customer data. In an emergency they can, for **one customer**, for **at most
+60 minutes**, after **someone else** approves, and never without an audit entry.
+
+### When it may be used
+
+Only when a customer is affected **now**, and the people who normally have access can't solve it. Two examples:
+
+- **A transfer is stuck.** On Saturday night a saga failed halfway: the money left one account and didn't
+  arrive in the other. An engineer must read that customer's transfer and balances to find out why.
+- **The app shows wrong data.** A customer reports someone else's transactions in their history. An
+  engineer must compare what is stored with what the app shows.
+
+Not for: routine support questions (that is `support`), curiosity, testing, or saving time.
+
+### What it can never do
+
+| Never, even in an emergency | What stops it |
+|---|---|
+| Edit or delete a journal line | No permission for it exists. The Ledger's database user has no `UPDATE` or `DELETE` there |
+| Change or delete an audit event | No permission for it exists |
+| Approve its own request | `break-glass:approve` belongs to `compliance` only, and a user has one role. The database also checks `approved_by <> requested_by` |
+| Move money, approve a transfer, freeze an account, manage staff | A break-glass token has **only** the approved `…:read-granted` permissions, not even the admin's normal ones |
+
+**It only reads.** If an account must be frozen at night, the on-call compliance officer does it with their
+own permission. That person is needed anyway, to approve the request. A stuck transfer is repaired by
+the saga or by a reversing journal entry, not by someone editing data.
+
+### The steps
+
+| # | Step | Who | What happens |
+|---|---|---|---|
+| 1 | **Request** | `admin`, logged in with `aal2` | Gives the customer ID, a reason, a ticket number and the permissions needed. All are required |
+| 2 | **Approve** or deny | `compliance`, a different person | Sees the whole request. Nobody available → no access. There is no "approve it later" |
+| 3 | **Start** | The same `admin` | Enters a fresh TOTP code. IAM creates a **new, separate session** and its token. An unused request dies 30 min after it was made |
+| 4 | **Use** | The same `admin` | Reads that customer's data. Every read is logged |
+| 5 | **End** | Automatic | 60 min after the start, or earlier ([below](#ending-it-early)) |
+| 6 | **Review** | `compliance`, not the approver | Within 2 business days: compares what was read with the reason. Anything unexplained becomes a security incident |
+
+When a grant starts, all of `compliance` is notified at once, so a misuse doesn't stay hidden until the review.
+
+**Why 60 minutes?** Finding the cause of a stuck transfer takes longer than one 15-minute token. But
+the limit must be short enough that a forgotten session is closed the same evening. It can't be
+extended: whoever needs more time makes a new request, and the approver decides again.
+
+### The token
+
+The break-glass token is a normal access token with two differences:
+
+- `scope` has only the approved permissions, e.g. `accounts:read-granted transfers:read-granted`.
+- One extra claim says what it is for:
+
+```json
+"break_glass": {
+  "grant_id": "0c8f2b6e-4a1d-4f73-9b5e-7d2a6c1e8f90",
+  "customer_id": "3f6c2a8e-9b1d-4e7a-a5c3-2d8f0b6e4a91",
+  "ticket": "INC-2041"
+}
+```
+
+A service that sees a `read-granted` permission runs the [object-level rule](#object-level-rule) with
+`break_glass.customer_id` in the place of `sub`. Any other customer's data is `404`, and the attempt is logged.
+
+**Why not reuse `accounts:read-any`?** A service that forgot to look at the claim would then open every
+customer's account. With its own name, a service that doesn't know `accounts:read-granted` simply refuses.
+
+**Can the session be refreshed? Yes, but not past the 60 minutes.** Its `auth_sessions.expires_at` is the start
++ 60 min instead of + 30 days, and no refresh changes it.
+
+- Each access token expires after 15 min or at the end of the session, **whichever is first**. One
+  60-minute token would be simpler, but it would outlive its entry in the gateway's deny-list (960 s):
+  a revoked token would work again.
+- A refresh copies the permissions **from the grant**, not from the admin's role.
+
+With the 60 s of clock skew, access can last 61 minutes.
+
+### Ending it early
+
+The session is ended by revoking its `sid`, exactly as in
+[Logout and revocation](jwt-design.md#logout-and-revocation):
+
+- the admin is finished and logs out of the break-glass session;
+- a `compliance` officer ends it (`revoke_reason = break_glass_revoked`);
+- the admin's staff user is disabled or changes role: all their sessions are revoked, this one too.
+
+The token stops working within about 5 s. If Redis is down, reads fail open there, so it could work until
+it expires: at most 16 min. The admin's normal session is a different `sid` and continues.
+
+### No audit entry, no access
+
+> **If the audit entry can't be written, access is not given.**
+
+"Grant access, then send an event to Kafka" breaks this rule: when Kafka is down, the access exists and
+the event is lost. The outbox from Day 12 solves it, for both kinds of event:
+
+| Event | Written by | Rule |
+|---|---|---|
+| **The grant**: requested, approved or denied, started, ended, reviewed | IAM | Saved in IAM's outbox in the **same transaction** as the change itself. The token is signed only after the commit |
+| **Each read** while it is active | The service that was asked (IAM, Account, Transaction, Payment) | Saved in that service's outbox **before** the data is returned. If it can't be saved → `503` `/problems/service-unavailable`, and no data |
+
+```
+BEGIN
+  UPDATE break_glass_grants SET status = 'active', started_at = now(), …
+   WHERE id = :grant_id AND status = 'approved' AND requested_by = :sub   -- must change 1 row
+  INSERT INTO auth_sessions (…, expires_at)  VALUES (…, now() + 60 min)
+  INSERT INTO outbox_events (event_type, …)  VALUES ('break_glass.started', …)
+COMMIT                        -- any failure: nothing is saved, no session exists
+sign the token
+```
+
+If Kafka or the Audit Service is down, access still works: the entry is already safe in the outbox and is
+delivered later.
+
+### What the audit entry contains
+
+**The grant** → `audit_events`, one row per event, all with the same `resource_id`:
+
+| What | Column |
+|---|---|
+| What happened | `event_type`: `break_glass.requested`, `.approved`, `.denied`, `.started`, `.ended`, `.reviewed`; `event_category = 'security'` |
+| Which grant | `resource_type = 'break_glass_grant'`, `resource_id` = grant ID |
+| Who did this step | `actor_id`, `actor_type`, `actor_ip`. For `.started`: the admin |
+| Who approved | `metadata.approver_id`, repeated in `.started` so that one row answers the question |
+| Why | `description` = the reason as written in the request |
+| Ticket | `metadata.ticket` |
+| Customer affected | `resource_owner_id` |
+| What was allowed | `metadata.scopes` |
+| Start | `event_time` of `.started` |
+| End | Planned: `metadata.expires_at`. Real: `event_time` of `.ended`, with `metadata.end_reason` (`expired`, `logout`, `revoked`) |
+| Session | `session_id` = the break-glass `sid` |
+| Severity | `.started` has `flagged = TRUE`, `flagged_reason = 'break_glass'`, `requires_review = TRUE` |
+
+**Each read** → `data_access_log`, one row per request:
+
+| What | Column |
+|---|---|
+| When | `access_time` |
+| Who | `accessor_id`, `accessor_type = 'admin'`, `accessor_role = 'admin'`, `ip_address` |
+| Whose data | `data_owner_id` = the customer in the grant |
+| What | `data_type` (`account_info`, …), `data_fields`, and **`resource_id`** (which account or transfer) |
+| Why | `access_reason = 'break_glass'`, `ticket_reference`. The full reason is in the grant |
+| Which grant | **`grant_id`**: leads to the approver and the reason |
+
+`resource_id`, `grant_id` and `event_id` were missing in the Audit overview and are added there. `event_id` is
+unique: an outbox can deliver an event twice, and one read must not be counted as two.
+
+- Both times are set by the service **when it happened**, not when the event arrived at Audit.
+- IDs only, no names or balances: an audit log full of personal data would be a second place to leak from.
+- `.ended` for an expired grant is written by a small job. If the job is late, access has stopped anyway,
+  because the session and the token expire by themselves.
+
+### The test question
+
+*"Who read customer X's account last Saturday night, why, and who allowed it?"*
+
+```sql
+SELECT d.access_time, d.accessor_id AS who, d.data_type, d.resource_id,
+       COALESCE(g.description, d.access_reason) AS why, d.ticket_reference,
+       g.metadata->>'approver_id' AS allowed_by
+FROM data_access_log d
+LEFT JOIN audit_events g ON g.resource_id = d.grant_id::text
+                        AND g.event_type = 'break_glass.started'
+WHERE d.data_owner_id = :customer_x
+  AND d.access_time >= '2026-12-12 18:00 America/New_York'
+  AND d.access_time <  '2026-12-13 06:00 America/New_York'
+ORDER BY d.access_time;
+```
+
+| access_time | who | data_type | resource_id | why | ticket | allowed_by |
+|---|---|---|---|---|---|---|
+| 2026-12-13 04:10 UTC | admin A | `account_info` | account 7c9e… | Transfer 9b1f… stuck after debit, customer has no money | INC-2041 | compliance officer C |
+
+Three details make this work:
+
+- 23:10 on Saturday in New York is already **Sunday** in UTC. Searching "Saturday" in UTC misses it.
+- The `LEFT JOIN` also shows normal `support` reads, which have no grant. An inner join would hide them.
+- For a joint account, search by `resource_id` too: the read is logged under the customer in the grant,
+  not under the other holder.
+
+### To fix on the service days
+
+- **IAM**: a `break_glass_grants` table with `CHECK (approved_by <> requested_by)` and the reviewer; a refresh that
+  takes the permissions from the grant when the session has one.
+- **Known gap**: an admin can create a `compliance` user, log in as that user, and approve their own request. v1
+  relies on the notification and the review to catch it. The fix is to store who created each staff user
+  and refuse an approver created by the requester.
+- **Audit overview**: `audit_events` has `reviewed_at`, `reviewed_by` and `review_notes`, which need an `UPDATE`. Nobody may
+  change an audit event, so a review is a **new** event (`break_glass.reviewed`) and those columns stay empty.
+- **Outside this design**: someone with direct access to a database or to Vault doesn't pass through any of
+  these checks. Controlling that (privileged access management) is in the advanced pass.

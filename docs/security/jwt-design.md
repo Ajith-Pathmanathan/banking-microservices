@@ -36,6 +36,7 @@ profile for OAuth 2.0 access tokens (RFC 9068). Anyone holding it can **read** t
 | `sid` | `"5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21"` | The login session this token belongs to: every access token minted from one login, and every refresh of it, shares one `sid`. | IAM (logout and reuse detection revoke by `sid`); gateway [deny-list](#logout-and-revocation); audit |
 | `acr` | `"aal2"` | How strongly the user authenticated: `aal1` = password only, `aal2` = password + second factor (NIST SP 800-63B levels). | Transaction and Payment services: money-moving endpoints require `aal2` (see [2FA and acr](#2fa-and-acr)) |
 | `scope` | `"accounts:read transfers:write …"` | What the token allows: **one space-separated string**, `<resource>:<action>` (`read`/`write` for customers; staff actions are in `docs/security/authorization-design.md`). | Gateway and services, as Spring authorities `SCOPE_accounts:read` etc. |
+| `break_glass` | `{"grant_id": "…", "customer_id": "…", "ticket": "INC-2041"}` | **Only in break-glass tokens**; every other token leaves it out. The one customer an admin may read in an emergency (`docs/security/authorization-design.md`, "Break-glass access"). | Services that accept a `…:read-granted` scope; audit |
 
 No `nbf`: a token is valid from the moment it is issued, so `nbf` would always equal `iat`
 and only cost bytes. The verifier still checks `nbf` if a token ever carries one.
@@ -216,9 +217,9 @@ Not the migration (that comes on the IAM days): the tables and why. One row per 
 | `user_id` | `UUID NOT NULL` → `users(id)` | Whose session |
 | `acr` | `VARCHAR(10) NOT NULL` | `aal1` / `aal2` from the login; never changes (see [2FA and acr](#2fa-and-acr)) |
 | `created_at` | `TIMESTAMPTZ NOT NULL` | Login time |
-| `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)) |
+| `expires_at` | `TIMESTAMPTZ NOT NULL` | Absolute expiry: `created_at + 30 d` (see [Lifetimes](#lifetimes)); `+ 60 min` for a break-glass session |
 | `revoked_at` | `TIMESTAMPTZ` | Set by logout, logout-all, password change, fraud lock, reuse detection. Not null = every token of the session is dead |
-| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse` |
+| `revoke_reason` | `VARCHAR(30)` | `logout`, `logout_all`, `password_change`, `fraud_lock`, `refresh_token_reuse`, `break_glass_revoked` |
 
 `refresh_tokens`: one row per token ever issued.
 
@@ -304,7 +305,8 @@ Steps, in IAM:
 9. Insert the new row: new random token, same `session_id`, `expires_at = now() + 7 d`; set the
    old row's `replaced_by`.
 10. **Commit**, then sign the new access token (same `sid`, a fresh `jti`, the session's `acr`)
-    and return both.
+    and return both. A break-glass session takes its scopes from the grant, not from the role, and
+    `exp` is never later than the session's `expires_at`.
 
 Steps 8 and 9 are one transaction: either the old token is used **and** a new one exists, or
 neither. Two parallel refreshes with the same token queue on the session lock: the first wins,
