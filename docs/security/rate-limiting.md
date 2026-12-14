@@ -5,7 +5,7 @@ calling?" and `docs/security/authorization-design.md` "may they do this?"; this 
 **this often**?".
 
 Sections: [Layers](#layers) · [Algorithm](#algorithm) · [Limits](#limits) · [The 429 response](#the-429-response) ·
-[Redis keys](#redis-keys) · [When Redis is down](#when-redis-is-down)
+[Redis keys](#redis-keys) · [When Redis is down](#when-redis-is-down) · [Docs still to align](#docs-still-to-align)
 
 ---
 
@@ -153,7 +153,11 @@ The gateway can't count these, because the key is inside the request body.
    customer's email could sign them out with five wrong passwords. A **suspended** user
    (`status = 'suspended'`) is different: staff decided that, and it ends every session.
 4. **The counter goes up in one statement** (`SET failed_login_attempts = failed_login_attempts + 1`). Read, add
-   and save would let parallel guesses all read the same number and never reach 5.
+   and save would let parallel guesses all read the same number and never reach 5. Guesses already running when
+   the lock starts still finish.
+5. **The count is committed although the login fails.** Throwing the `401` from a `@Transactional` method rolls the
+   count back, and then nobody is ever locked. Same trap and same fix as
+   [Revoke, then fail](jwt-design.md#revoke-then-fail).
 
 **Why 15 minutes, not longer:** the lock can be used against the customer, because an attacker can trigger it
 on purpose. 15 minutes already makes guessing useless and costs the real owner less.
@@ -181,7 +185,7 @@ it must not look like a `429`.
 |---|---|---|
 | **500 students behind one campus IP log in at 09:00** | 10 get in at once, then 10 a minute. The last one waits about **49 minutes** | **No, a known weakness.** It is rare, because a session lasts 7 days without use and refreshes fall under `ip-auth`. Tripling the limit would still mean about 16 minutes, and triple every attacker's speed. The real fix is a CAPTCHA instead of a refusal, or a higher limit for known networks (advanced pass) |
 | **One IP tries 1,000 emails, one password each** | 10 at once, then 10 a minute: about **99 minutes**. Each user gets one wrong password, so nobody is locked | **Partly.** It is slowed to about 14,400 tries a day, not stopped. Noticing "one IP, many emails" is detection (advanced pass). 2FA protects the money, because a transfer needs `aal2` |
-| **1,000 IPs try one email** | Each IP sends one request, so the gateway sees nothing unusual. IAM locks the user after 5 wrong passwords; the other 995 tries are never checked | **Yes** for the password: about 4 guesses an hour after that. The cost: the real owner can't start a *new* login meanwhile. Open sessions keep working |
+| **1,000 IPs try one email** | Each IP sends one request, so the gateway sees nothing unusual. IAM locks the user after 5 wrong passwords; the tries after that are never checked | **Yes** for the password: about 4 guesses an hour after that. The cost: the real owner can't start a *new* login meanwhile. Open sessions keep working |
 
 The last two show why both layers exist: the IP limit misses the third case and the lock misses the second.
 
@@ -309,6 +313,21 @@ TTL = 2 × burstCapacity ÷ replenishRate     (seconds, set again on every reque
 **Why a bucket may expire:** a missing bucket counts as full. Even an empty one is full again after half its TTL, so
 when the key disappears nobody gains a request. Without a TTL, every IP that ever called us would stay in memory.
 
+### Tried out
+
+Spring's own script (4.2.x) in Redis 7.4.12, with the `ip-login` settings (rate 1, cost 6, capacity 60), on 2026-12-15:
+
+| Call | Allowed | Tokens left |
+|---|---|---|
+| 1 | yes | 54 |
+| 2–9 | yes | 48 … 7 |
+| 10 | yes | 1 |
+| 11 | **no** | 1 |
+| One more, 6 s later | yes | 1 |
+
+The TTL was 120 s, as calculated. Call 10 left 1 token and not 0, because a second passed during the test and one
+token came back. A refused call costs nothing: the bucket still had 1 token after call 11.
+
 ### Why one script, not `GET` then `SET`
 
 Two gateway instances could both `GET` "6 tokens left", both accept a login that costs 6, and both `SET` 0. Two
@@ -359,3 +378,29 @@ The gateway then can't count requests and can't see revoked sessions.
   timeout of the Redis client is **60 seconds**, so a hanging Redis would hang every request. Set
   `spring.data.redis.timeout` to 100 ms; after that it counts as down.
 - **IAM's Redis is a separate one.** If that is down, logins with 2FA fail, because the `mfa_token` is stored there.
+
+---
+
+## Docs still to align
+
+Done on Day 14: the limits in `docs/security/security-overview.md` and `docs/api/core-endpoints.md` follow this doc, and
+so do the lock rules in `core-endpoints.md`, `docs/api/api-standards.md`, `docs/security/jwt-design.md` and the IAM
+overview. Left for the days that build each part:
+
+- **API Gateway day** (`docs/services/api-gateway/overview.md`):
+  - Spring Cloud Gateway 4.1 → 4.2 or later.
+  - IP limits → an own `WebFilter` before Spring Security. User limits → an own gateway filter. Both call
+    `RedisRateLimiter` with the limit's name. The `RequestRateLimiter` blocks and their numbers go away.
+  - The filters add the `429` body, `Retry-After` and our three headers, and switch Spring's headers off.
+  - `X-Request-ID` and the CORS headers are set before the IP limit, so a `429` has them too. `Retry-After` and
+    `X-RateLimit-*` go into `Access-Control-Expose-Headers`.
+  - Client IP from `maxTrustedIndex`, with the number of proxies as configuration.
+  - `spring.data.redis.timeout: 100ms`, and open or closed per group when Redis is down, with a metric and an alert.
+- **Same day, infrastructure**:
+  - `docs/infrastructure/docker/docker-setup.md`: one Redis with `allkeys-lru` for all services → an own Redis with
+    `noeviction` for the gateway. IAM's `mfa_token`s must not be evicted either.
+  - The gateway's Kubernetes `Service`: `LoadBalancer` → `ClusterIP`.
+  - `docs/infrastructure/kubernetes/kubernetes-deployment.md`: remove the ingress annotations `rate-limit` and
+    `rate-limit-window`. ingress-nginx has no annotations with these names, and 100 per minute per IP would
+    contradict `ip-all`.
+- **IAM days** (`docs/services/iam/overview.md`): 3 emails per hour to one address, and the email to a locked user.
