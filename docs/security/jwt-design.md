@@ -76,7 +76,7 @@ The test for each one: does a service need it to decide **this** request, every 
 | `kyc_level` | Only two operations need it (`POST /v1/accounts` and, later, international payments; `403 /problems/kyc-level-too-low`), and both are rare. KYC can also go **up** in the middle of a session (verification finishes), and a token claim would stay stale for up to 15 min. The Account and Payment Services ask IAM over gRPC at that moment, so the answer is always current. |
 | `email`, `first_name`, `last_name`, `phone_number`, `date_of_birth` | PII. The payload ends up in gateway logs, browser storage and crash reports, readable by anyone. The client reads the profile with `GET /v1/users/me`. |
 | Account numbers / account IDs | PII-adjacent, and they change (new account opened) while the token lives. Ownership is checked against the database, not the token. |
-| `status`, `email_verified` | Checked at login and refresh: a locked or unverified user never gets a token. Locking a user mid-session is handled by [revocation](#logout-and-revocation), not by a claim. |
+| `status`, `email_verified` | Checked at login and refresh: a suspended or unverified user never gets a token. Suspending a user mid-session is handled by [revocation](#logout-and-revocation), not by a claim. |
 | A 2FA boolean (`2fa_verified`) | Replaced by `acr`, a standard claim with levels instead of a yes/no (see [2FA and acr](#2fa-and-acr)). |
 | `auth_time` | Not needed for the basic step-up rule (`acr` alone). To add if step-up ever needs "2FA in the last N minutes" (see [2FA and acr](#2fa-and-acr)). |
 | `nbf` | Always equal to `iat` here (see above). |
@@ -281,7 +281,7 @@ Request:
 ```
 
 Errors: `400` `/problems/validation-error` (field missing or not 43 base64url characters).
-Every other failure (unknown, expired, used, revoked, user locked) is the same `401`
+Every other failure (unknown, expired, used, revoked, user suspended) is the same `401`
 `/problems/authentication-required` with `WWW-Authenticate: Bearer`: the client can't tell
 which, so an attacker learns nothing from probing. IAM logs the real reason.
 
@@ -295,9 +295,11 @@ Steps, in IAM:
 4. Session `revoked_at IS NOT NULL` or `expires_at <= now()` (30-day absolute) → `401`.
 5. Token `used_at IS NOT NULL` → **reuse detected**: go to [Reuse detection](#reuse-detection).
 6. Token `expires_at <= now()` (7-day idle) → `401`.
-7. Load the user: `status = 'active'` and not locked, else revoke the session and `401` (a
+7. Load the user: `status = 'active'`, else revoke the session and `401` (a
    suspended user's session ends at the next refresh, ≤ 15 min; see
-   [Revoke, then fail](#revoke-then-fail)).
+   [Revoke, then fail](#revoke-then-fail)). `locked_until` is **not** checked: the lock after failed
+   logins blocks new logins only. Otherwise anyone who knows a customer's email could sign them out
+   with five wrong passwords (`docs/security/rate-limiting.md`).
 8. **Claim the token:**
    `UPDATE refresh_tokens SET used_at = now() WHERE id = :id AND used_at IS NULL`.
    Row count must be **1**. With the session lock held it always is; the check stays as a
@@ -604,7 +606,8 @@ login again).
   1, so two parallel submissions can't both log in.
 - **Limited attempts:** each wrong code increments `attempts` and the user's
   `failed_login_attempts` (the same lock as wrong passwords). After 5 wrong codes the
-  `mfa_token` is deleted and the user starts again from the password.
+  `mfa_token` is deleted and the user is locked for 15 min. Only a completed login (code included)
+  resets the counter, not the correct password alone (`docs/security/rate-limiting.md`).
 
 ### Refresh keeps the login's `acr`
 

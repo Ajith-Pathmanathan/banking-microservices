@@ -370,6 +370,10 @@ public class SecurityHeadersFilter implements GlobalFilter, Ordered {
 
 ## Rate Limiting
 
+> **`docs/security/rate-limiting.md` wins.** The numbers, the code below and the `RequestRateLimiter` blocks in the routes are
+> outdated and change on the gateway day (list in that doc, "Docs still to align"). Spring's numbers are per **second**: 20
+> on `/v1/auth/**` would allow 1,200 login tries a minute from one IP.
+
 Spring Cloud Gateway's built-in `RequestRateLimiterGatewayFilterFactory` uses a **token bucket** algorithm backed by Redis. Limits are resolved per authenticated user (JWT `sub` claim) or per IP for unauthenticated endpoints.
 
 ```java

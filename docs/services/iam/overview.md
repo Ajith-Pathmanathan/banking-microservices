@@ -324,7 +324,7 @@ Authenticate user and issue tokens.
 |--------|------|-------------|
 | 401 | INVALID_CREDENTIALS | Wrong email or password |
 | 401 | EMAIL_NOT_VERIFIED | Must verify email first |
-| 403 | ACCOUNT_LOCKED | Too many failed attempts |
+| 401 | INVALID_CREDENTIALS | Locked after too many failed attempts: same answer as a wrong password (`docs/security/rate-limiting.md`) |
 | 403 | ACCOUNT_SUSPENDED | Account is suspended |
 
 ---
@@ -1219,12 +1219,16 @@ public class AuthService {
         return UserResponse.from(savedUser);
     }
 
+    // Without noRollbackFor the exception would undo the failed-login count, and nobody would ever be locked.
+    @Transactional(noRollbackFor = InvalidCredentialsException.class)
     public AuthResponse login(LoginRequest request) {
         User user = userRepository.findByEmail(request.getEmail().toLowerCase())
             .orElseThrow(InvalidCredentialsException::new);
 
         if (user.isLocked()) {
-            throw new AccountLockedException(user.getLockedUntil());
+            // Same answer and same duration as a wrong password; the result is ignored on purpose.
+            passwordEncoder.matches(request.getPassword(), user.getPasswordHash());
+            throw new InvalidCredentialsException();
         }
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
@@ -1264,12 +1268,9 @@ public class AuthService {
     }
 
     private void handleFailedLogin(User user) {
-        user.setFailedLoginAttempts(user.getFailedLoginAttempts() + 1);
-        if (user.getFailedLoginAttempts() >= 5) {
-            user.setLockedUntil(Instant.now().plus(Duration.ofMinutes(30)));
-            log.warn("Account locked due to failed attempts: {}", user.getId());
-        }
-        userRepository.save(user);
+        // One UPDATE: failed_login_attempts = failed_login_attempts + 1, and from 5 on
+        // locked_until = now() + 15 min. Read-add-save would lose parallel attempts.
+        userRepository.recordFailedLogin(user.getId());
         eventProducer.publishLoginFailed(user);
     }
 }

@@ -367,80 +367,17 @@ String orderBy = switch (sort) { case "date" -> "created_at"; case "amount" -> "
 
 ## Rate Limiting
 
-### Implementation
+The full design is **`docs/security/rate-limiting.md`**; it wins over every other doc. In short:
 
-Sliding window rate limiter using Redis sorted sets:
+- **Algorithm**: token bucket, counted in the gateway's own Redis.
+- **Per IP**, before authentication: login 10/min, register 5/min, other `/v1/auth/**` 60/min, everything 3,000/min.
+- **Per user**, after authentication: 100/min, and 10/min for creating transfers and payments. The same for every
+  user; there are no Premium, Business or Partner tiers.
+- **Failed logins**: 5 wrong passwords or codes in a row lock the user for 15 min. IAM counts this in its database.
+- **Over a limit**: `429` `/problems/rate-limit-exceeded` with `Retry-After`.
+- **Redis down**: reads and logins pass, transfers and payments get `503`.
 
-```java
-// filter/RateLimitFilter.java
-@Component
-@Order(2)
-@RequiredArgsConstructor
-@Slf4j
-public class RateLimitFilter extends OncePerRequestFilter {
-
-    private final StringRedisTemplate redisTemplate;
-    private final RateLimitConfig config;
-
-    @Override
-    protected void doFilterInternal(HttpServletRequest request,
-                                    HttpServletResponse response,
-                                    FilterChain chain) throws ServletException, IOException {
-
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String key;
-        int limit;
-
-        if (auth != null && auth.isAuthenticated() &&
-                auth.getPrincipal() instanceof BankingUserDetails user) {
-            key = "ratelimit:user:" + user.getUserId();
-            limit = config.getUserRequestsPerMinute();
-        } else {
-            key = "ratelimit:ip:" + request.getRemoteAddr();
-            limit = config.getIpRequestsPerMinute();
-        }
-
-        if (!allow(key, limit, Duration.ofMinutes(1))) {
-            response.setHeader("Retry-After", "60");
-            response.sendError(HttpStatus.TOO_MANY_REQUESTS.value(),
-                    "Too many requests — rate limit exceeded");
-            return;
-        }
-
-        chain.doFilter(request, response);
-    }
-
-    private boolean allow(String key, int limit, Duration window) {
-        long now = Instant.now().toEpochMilli();
-        long windowStart = now - window.toMillis();
-
-        // Sliding window using sorted set: score = timestamp, member = unique request ID
-        redisTemplate.execute(new SessionCallback<>() {
-            @Override
-            public Object execute(RedisOperations ops) {
-                ops.multi();
-                ops.opsForZSet().removeRangeByScore(key, 0, windowStart);
-                ops.opsForZSet().add(key, UUID.randomUUID().toString(), now);
-                ops.expire(key, window);
-                return ops.exec();
-            }
-        });
-
-        Long count = redisTemplate.opsForZSet().count(key, windowStart, now);
-        return count == null || count <= limit;
-    }
-}
-```
-
-### Rate Limit Tiers
-
-| User Type | Requests/min | Transfers/day | Login Attempts |
-|-----------|--------------|---------------|----------------|
-| Unauthenticated | 20 | N/A | 5/15min |
-| Standard User | 100 | 10 | 5/15min |
-| Premium User | 500 | 50 | 5/15min |
-| Business User | 1000 | 200 | 10/15min |
-| API Partner | 5000 | 1000 | 20/15min |
+Transfers per day are a business limit (`422` `/problems/limit-exceeded`), not a rate limit.
 
 ---
 

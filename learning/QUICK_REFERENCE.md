@@ -246,17 +246,21 @@ Example: 100 tokens, refill 10/sec
 - Sustained rate: 10 req/sec
 ```
 
-**Implementation (Redis)**:
+**Implementation (Redis)**, as one atomic Lua script:
 
 ```
-key = "rate_limit:user_123"
-current = redis.get(key)
-if current >= limit:
-    return 429
-else:
-    redis.incr(key)
-    redis.expire(key, 60)  // Window of 60 seconds
+tokens, last = GET bucket            // missing bucket = full
+tokens = min(capacity, tokens + (now - last) * rate)
+allowed = tokens >= cost
+if allowed: tokens = tokens - cost
+SET bucket = tokens, now  (TTL = 2 * capacity / rate)
+if not allowed: return 429 + Retry-After
 ```
+
+Limits of this project: `docs/security/rate-limiting.md`.
+
+**Common mistake** (a plain counter): `INCR key` + `EXPIRE key 60` on **every** request. Each call restarts the
+60 seconds, so a client that never pauses is never counted from zero again and stays blocked.
 
 ---
 
@@ -785,7 +789,7 @@ kafka-console-producer --bootstrap-server localhost:9092 \
 redis-cli
 
 # Get key
-GET rate_limit:user_123
+GET request_rate_limiter.{user-default.<sub>}.tokens
 
 # Set key with expiry
 SETEX session:abc 3600 "session_data"
