@@ -508,8 +508,8 @@
     "key": "KAN-29",
     "type": "Story",
     "summary": "Day 13: Authorization Design - RBAC vs ABAC",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-13",
@@ -522,7 +522,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:52:01.269+0530",
     "description": "*Goal*: Decide who may do what in all 8 services: roles and permissions (RBAC), business rules on attributes (ABAC), the object-level rule, and an audited emergency admin path, written down in one doc ({{docs/security/authorization-design.md}}).\n*Why a bank cares*: A valid token only proves who is calling. Most serious API leaks happen one step later: a logged-in user changes an ID in the URL and reads someone else's account. The other classic is the insider: a support agent or admin whose access is far wider than the job needs.\n*Prerequisites*: ✅ token design with {{scope}}, {{acr}}, {{sub}} ({{docs/security/jwt-design.md}}, ADR-012) · ✅ 403 vs 404 rules and problem types ({{docs/api/api-standards.md}}) · ✅ endpoints and owners ({{docs/api/core-endpoints.md}}) · ✅ {{account_holders}} (Account V002) and {{users.kyc_level}} (IAM V001) · ⚠️ the old docs disagree: role names differ between the roadmap, {{security-overview.md}} and the IAM overview; permissions are {{accounts:read:own}} in one place and {{accounts:read}} in another. T1 and T7 settle it\n*Time*: ~2h (7 sub-tasks, 120 min). Design and docs only; the code comes in the IAM and service days.\n*Advanced version*: run {{/day-task 13 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Authentication vs authorization*: Day 12 answered \"who are you?\" ({{401}} if unknown). Today answers \"may you do this?\" ({{403}}, or {{404}} when the object isn't yours).\n* *RBAC*: user → role → permissions. Easy to explain and audit (\"what can support do?\"). It can't express \"only your own account\" or \"only up to 10,000\".\n* *ABAC*: the decision uses attributes of the user (KYC level), the resource (owner, status), the action (amount) and the context (time, {{acr}}). Flexible, but harder to audit, so keep the rules few and named.\n* *Hybrid*: RBAC decides which _kind_ of call is allowed; ABAC and ownership decide whether _this_ call is. Every layer must say yes.\n* *Permission vs scope*: a permission is what a role may do, stored in IAM. A scope is what one token carries. Day 12 decided that IAM turns the role into scopes when it issues the token, and that there is no {{roles}} claim. Services check scopes, never role names.\n* *Object-level authorization*: checking that the caller may touch _this_ account ID. Missing it is called BOLA (or IDOR), number 1 in the OWASP API Security Top 10 (2023).\n* *Deny by default*: no rule matches → refused. A new endpoint without a rule must be closed, not open.\n* *Separation of duties (maker-checker)*: the person who starts a risky action can't be the one who approves it.\n* *Break-glass*: emergency access that is off by default, needs a reason, expires by itself and always leaves an audit entry.\n\n*Research questions*\n* _How do banks handle privileged access?_ Nobody has standing power over customer data. Staff use separate staff identities with 2FA, request elevated access for a short time with a ticket, a second person approves, and everything done is logged and reviewed afterwards.\n* _What is least privilege?_ Each person or service gets only the access its job needs, for only as long as needed. The roadmap's \"admin → all accounts, all operations\" breaks it, so today's admin is narrower.\n* _How often should permissions be audited?_ PCI DSS v4 (requirement 7.2.4) asks for a review of user access at least every six months. Many banks review privileged access quarterly, and access is removed at once when someone changes job or leaves.\n\n*Resources*\n* [OWASP Authorization Cheat Sheet|https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html]\n* [OWASP API1:2023 Broken Object Level Authorization|https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/]\n* [NIST SP 800-162: Guide to ABAC|https://csrc.nist.gov/pubs/sp/800/162/upd2/final] (read the definition and the overview only)\n* [Spring Security: method security|https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html] (how this becomes code later)\n\nh2. Part 3 — DONE WHEN\n\n* A role → permission matrix covers all 8 services (T1, T2)\n* The RBAC/ABAC decision is in {{DECISION.md}} with alternatives considered (T7)\n* The object-level rule is explicit: a user reads only their own accounts (T3)\n* The break-glass admin path is designed and requires an audit entry (T5)\n* Also covered (roadmap task list): attribute rules (T4), what happens to accounts when a user is deleted (T6)\n\nh2. Part 4 — Pitfalls\n\n* *Stopping at the scope check.* {{accounts:read}} says the caller may read accounts, not _which_ ones. Without the ownership check, every customer can read every account.\n* *{{403}} for someone else's account.* It confirms the ID exists. Day 11 already decided: {{404}}, with the same body as an unknown ID.\n* *An all-powerful admin.* If admin can move money, one phished admin empties accounts, and admin can approve their own actions. Admin manages users and configuration; it doesn't transfer.\n* *Forgetting joint holders.* Checking only {{accounts.user_id = sub}} locks out the second holder that V002 allows.\n* *Rules on a client-supplied value.* Amount limits use the validated request, but KYC level, ownership and time must come from the server. \"Weekend\" also needs a named time zone.\n\nh2. Deferred to the advanced pass (after the project)\n\nPolicy engine comparison (OPA, Cedar) and policy-as-code · relationship-based access (Zanzibar, OpenFGA) · privileged access management tooling and session recording · maker-checker workflow implementation · access review (recertification) process and evidence · joiner-mover-leaver automation, staff SSO · service-to-service authorization with mTLS identities and per-RPC rules · permission-change propagation to live sessions · field-level masking per role · PostgreSQL row-level security as a second barrier · BOLA and matrix test suite · denied-access metrics and alerts · customer delegation (power of attorney, business users) · regulation (SOX segregation of duties, PCI DSS requirement 7, GDPR access logging and erasure vs retention)",
     "comments": []
   },
@@ -530,8 +530,8 @@
     "key": "KAN-30",
     "type": "Story",
     "summary": "Day 14: Rate Limiting & DDoS Protection",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-14",
@@ -545,7 +545,7 @@
       "Sprint 3"
     ],
     "resolved": null,
-    "description": "h2. Goal\nProtect services from abuse and overload\n\nh2. Tasks (2 hours)\n# Design rate limiting tiers:\n{code}\nAnonymous:  10 req/min  (login, register)\nBasic user: 100 req/min (normal operations)\nPremium:    1000 req/min\nPartner:    10000 req/min (for integrations)\n{code}\n# Choose algorithm:\n#* Token Bucket (allows bursts, recommended)\n#* Leaky Bucket (smooth traffic)\n#* Fixed Window (simple but has boundary issue)\n#* Sliding Window (accurate but complex)\n# Design rate limit headers:\n{code}\nX-RateLimit-Limit: 100\nX-RateLimit-Remaining: 47\nX-RateLimit-Reset: 1679385820\n{code}\n# Design response when limit hit:\n{code}\n429 Too Many Requests\nRetry-After: 60\n{code}\n\nh2. Done when\n* The algorithm (token bucket / sliding window) is chosen and justified\n* Per-IP, per-user and per-endpoint limits are tabulated\n* The 429 response includes {{Retry-After}}\n* Redis key design and TTLs are documented\n\n_Source: roadmap Day 14 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Decide who may call what, how often, and what happens over the limit: one algorithm, one table of limits, one {{429}} response and one Redis key design, written down in one doc ({{docs/security/rate-limiting.md}}).\n*Why a bank cares*: Login endpoints are attacked all day with stolen password lists, and one badly written client that retries in a loop can do as much damage as an attacker. Limits keep the bank up for everyone else and make guessing passwords slow.\n*Prerequisites*: ✅ {{429}} status and {{/problems/rate-limit-exceeded}} ({{docs/api/api-standards.md}}) · ✅ endpoints and their tiers ({{docs/api/core-endpoints.md}}) · ✅ {{sub}}, {{sid}} and the Redis deny-list ({{docs/security/jwt-design.md}}) · ✅ roles ({{docs/security/authorization-design.md}}) · ⚠️ the Day 13 branch is not in {{develop}} yet: merge it first, or start today's branch from it · ⚠️ the old docs disagree: the gateway overview uses a token bucket with 20 req/s on login, {{security-overview.md}} uses a sliding window with 20 req/min, the roadmap says 10 req/min. T1, T2 and T6 settle it\n*Time*: ~2h (6 sub-tasks, 120 min). Design and docs, plus one small Redis exercise. The gateway code comes later.\n*Advanced version*: run {{/day-task 14 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Rate limit*: the most requests one caller may make in a period. Over it, the server answers {{429}} and does no work.\n* *Three layers*: the edge (Cloudflare, AWS Shield) absorbs floods of traffic. The gateway limits each caller. The service limits single operations, because only it knows the business meaning (\"5 wrong passwords for this user\").\n* *Token bucket*: a bucket holds up to _capacity_ tokens and refills at a fixed _rate_. Each request takes tokens; not enough → {{429}}. A short burst is fine, the long-run average is capped.\n* *Fixed window*: count per calendar minute. Simple, but 100 requests at 10:00:59 and 100 more at 10:01:00 both pass: twice the limit in two seconds.\n* *Sliding window*: count over the last 60 seconds. Accurate, but the simple version stores one entry per request. *Leaky bucket*: requests leave at a constant rate, so bursts are smoothed or dropped.\n* *The key decides who shares a limit.* By IP: works before login, but a whole office or mobile network can share one IP (NAT), and a botnet has thousands. By user ({{sub}}): fair, but only known after the token is verified. Use both.\n* *Rate limit vs business limit*: \"100 requests a minute\" protects the system ({{429}}). \"10 transfers a day\" is a bank rule ({{422}} {{/problems/limit-exceeded}}), owned by the Transaction Service.\n* *Fail open or closed*: when Redis is down, either let requests through (available, unprotected) or refuse them (protected, unavailable). Choose per endpoint, on purpose.\n\n*Research questions*\n* _Throttling vs rate limiting?_ The words are often mixed. Usually rate limiting _rejects_ what is over the limit ({{429}}), while throttling _slows it down_ (queues or delays it).\n* _How do distributed rate limiters work?_ All gateway instances share one counter, here in Redis. Read, decide and write must be one atomic step, so it runs as a Lua script inside Redis. With separate commands, two instances can both take the last token.\n* _By IP vs by user?_ IP before authentication (login, register, bad tokens), user after it. The IP must come from a proxy you trust: a client can write anything into {{X-Forwarded-For}}.\n* _What is the thundering herd problem?_ Many clients wait for the same moment and then all call at once, for example everyone told \"retry in 60 s\". Clients should add a random delay (jitter) to the wait.\n\n*Resources*\n* [Spring Cloud Gateway: RequestRateLimiter|https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/requestratelimiter-factory.html] (the filter this project will use; read the Redis section)\n* [Stripe: Scaling your API with rate limiters|https://stripe.com/blog/rate-limiters] (the design Spring's limiter is based on)\n* [Redis: token bucket rate limiter|https://redis.io/docs/latest/develop/use-cases/rate-limiter/]\n* [OWASP API4:2023 Unrestricted Resource Consumption|https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/]\n\nh2. Part 3 — DONE WHEN\n\n* The algorithm (token bucket / sliding window) is chosen and justified (T1)\n* Per-IP, per-user and per-endpoint limits are tabulated (T2)\n* The {{429}} response includes {{Retry-After}} (T3)\n* Redis key design and TTLs are documented (T4, tried out in T5)\n\nh2. Part 4 — Pitfalls\n\n* *Reading Spring's {{replenishRate}} as per minute.* It is tokens per *second*. The current login setting of 20 allows 1,200 password guesses a minute from one IP.\n* *One limiter before authentication, keyed by user.* At that point there is no user yet, so everyone falls back to the IP key. IP limiting runs before authentication, user limiting after it.\n* *Expecting {{Retry-After}} from Spring.* The built-in filter sends {{429}} with an empty body and no {{Retry-After}}. Our standard needs both, so the gateway needs a small addition.\n* *Thinking the IP limit stops password guessing.* A botnet tries one password per IP. The per-user lock in IAM ({{failed_login_attempts}}) is the second barrier.\n* *Letting Redis evict security keys.* {{docker-setup.md}} uses {{allkeys-lru}}: when memory is full, Redis may drop {{revoked:sid:...}}, and a logged-out token works again.\n\nh2. Deferred to the advanced pass (after the project)\n\nWAF and DDoS provider setup (Cloudflare, AWS Shield) · partner tier with API keys and contracts · CAPTCHA and progressive delays · credential-stuffing detection across many IPs · concurrency limits and load shedding by priority · cost-based limits · adaptive limits · local fallback limiter when Redis is down · Redis high availability, Cluster and multi-region limits · rate limits between internal services · load tests of the limits · metrics, alerts and a runbook for an attack · standard {{RateLimit}} headers once the IETF draft is an RFC · ADR for the rate-limiting decision",
     "comments": []
   },
   {
@@ -4523,8 +4523,8 @@
     "key": "KAN-245",
     "type": "Subtask",
     "summary": "T1. Define the roles and permission names (~20 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4532,7 +4532,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:51.846+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} (new) — sections \"Roles\" and \"Permissions\"\n\n*Requirements*\n* Work on a new branch for KAN-29, created from the Day 12 branch (Day 12 isn't merged yet).\n* A roles table: name, who has it, what it is for, *what it must never do*. At least {{customer}}, {{support}}, {{compliance}} and {{admin}}. Decide what happens to {{user}}, {{premium}} and {{business}} from the old docs, and write the reason.\n* One permission format, {{resource:action}}, continuing the Day 12 scopes ({{accounts:read}}, {{transfers:write}}, …). List the extra staff permissions you need, such as freezing an account or approving a transfer.\n* State how a staff permission to read _any_ customer's account differs from a customer's {{accounts:read}}. They must not be the same string.\n* Two or three lines on the path role → permissions → {{scope}} at token issue, linking to {{jwt-design.md}}. No {{roles}} claim.\n\n*Hint*\n* Premium is a product tier with higher limits, not a set of rights. Ask of each old role: does it allow a different _kind_ of action, or just a different _number_?\n* {{jwt-design.md}} defines scopes as {{<resource>:<read|write>}}. If you add other actions, update that line too.\n\n*Verify*\n* Every scope in the Day 12 scope table appears in your permissions list with the same spelling, and every role has a \"must never\" entry.",
     "comments": []
   },
@@ -4540,8 +4540,8 @@
     "key": "KAN-246",
     "type": "Subtask",
     "summary": "T2. Build the role to permission matrix for all 8 services (~20 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4549,7 +4549,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:53.558+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Role → permission matrix\"\n\n*Requirements*\n* One table: rows are operations grouped by service, columns are the roles from T1 plus a \"service only\" column for internal calls.\n* All 8 services: API Gateway, IAM, Account, Ledger, Transaction, Payment, Notification, Audit.\n* Cells say {{own}}, {{any}} or {{—}}, plus the permission name. No empty cells.\n* Cover all 10 endpoints of {{core-endpoints.md}}, plus the main staff operations: suspend a user, freeze an account, approve a transfer, read audit events.\n* State the default under the table: anything not listed is denied.\n\n*Hint*\n* Not every service has customer-facing operations. The Ledger is called only by other services, and nobody, admin included, edits journal lines or audit events.\n* The API Gateway row is about what it enforces (valid token, scope per route), not about business permissions.\n\n*Verify*\n* Each of the 8 service names appears in the matrix.\n* Read the {{support}} column top to bottom: no write on money. Read the {{admin}} column: no transfer or payment.",
     "comments": []
   },
@@ -4557,8 +4557,8 @@
     "key": "KAN-247",
     "type": "Subtask",
     "summary": "T3. Write the object-level rule (~20 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4566,7 +4566,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:54.793+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Object-level rule\"\n\n*Requirements*\n* The rule in one sentence that a reviewer can check code against: a customer reads only accounts they hold.\n* Define \"hold\" with the real schema: {{accounts.user_id}}, or a live row ({{removed_at IS NULL}}) in {{account_holders}}? Pick one source of truth and explain it. Say what {{primary}}, {{holder}} and {{authorized_user}} may each do (read, move money, close).\n* A table of where the check runs: accounts and balances (Account Service), transactions and transfers (Transaction Service asks Account over gRPC {{ValidateOwnership}}), payments (Payment Service), notifications.\n* The answer when the check fails ({{404}}, per {{api-standards.md}}), and what happens when the Account Service can't be reached.\n* A short sketch (≤10 lines, SQL or pseudocode) of an ownership-filtered query.\n\n*Hint*\n* Put the user ID in the {{WHERE}} clause instead of loading the account and comparing afterwards. \"Not found\" and \"not yours\" then become the same empty result, and nobody can forget the {{if}}.\n* {{jwt-design.md}} says {{account.user_id = sub}}. If you choose {{account_holders}}, correct that line.\n\n*Verify*\n* Walk three cases through the rule and write down the status code: the owner reads, a stranger reads, a removed joint holder reads. Expect {{200}}, {{404}}, {{404}}.",
     "comments": []
   },
@@ -4574,8 +4574,8 @@
     "key": "KAN-248",
     "type": "Subtask",
     "summary": "T4. Design the attribute rules for transfers and payments (~20 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4583,7 +4583,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:56.046+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Attribute rules\"\n\n*Requirements*\n* One table: rule ID, condition, attributes used and where each comes from, owning service, result when it fails (status and problem type, or a review state).\n* The three roadmap rules, adapted to what is already decided:\n** Transfers over 10,000: Day 12 already requires {{aal2}} for _every_ transfer, so 2FA alone adds nothing here. Decide what the threshold adds, for example approval by a second person with the permission from T1.\n** International transfers need KYC level 2: map \"level 2\" to a real value of {{users.kyc_level}} ({{none}}, {{basic}}, {{standard}}, {{full}}).\n** Weekend transfers need a risk review: name the time zone, and say what the customer sees while the review is pending.\n* The order of all checks for {{POST /v1/transfers}}: token → scope → {{acr}} → ownership → attribute rules → saga. Say where the idempotency claim sits.\n\n*Hint*\n* \"Refused\" and \"needs review\" are different results. A refusal is an error; a review still creates the transfer ({{201}}) with a waiting status. Clients already accept unknown {{status}} values.\n* Amounts are {{BigDecimal}} with a currency. Write what 10,000 means for an account that isn't in USD, and whether exactly 10,000.00 is over the limit.\n\n*Verify*\n* Run these through your table and write the result next to each: 10,000.00 on a Tuesday; 10,000.01 on a Tuesday; 50.00 on a Saturday; an international payment by a {{basic}} user.\n* Every problem type you use exists in the {{api-standards.md}} catalogue, or you added a row for it.",
     "comments": []
   },
@@ -4591,8 +4591,8 @@
     "key": "KAN-249",
     "type": "Subtask",
     "summary": "T5. Design the break-glass admin path (~15 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4600,7 +4600,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:57.356+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"Break-glass access\"\n\n*Requirements*\n* When it may be used (one or two real examples) and what it can never do, even in an emergency: edit journal lines, change or delete audit events, approve its own request.\n* The steps: request with a reason and ticket → approval by a _different_ person → temporary elevated scopes → automatic expiry → review afterwards. Choose the time limit and justify it.\n* How it ends early, using the Day 12 session revocation by {{sid}}. State whether a break-glass session can be refreshed.\n* The audit entry: list the fields, mapped to the {{audit_events}} and {{data_access_log}} columns in {{docs/services/audit/overview.md}} (who, approver, reason, ticket, customer affected, start, end).\n* The rule that makes the audit entry mandatory: if it can't be written, access is not granted.\n\n*Hint*\n* Kafka is asynchronous, so \"publish an event and hope\" doesn't meet that last rule. Think of the Day 12 outbox: the grant and its audit event are saved in the same transaction.\n* Log two kinds of events: the grant itself, and each action taken while it is active.\n\n*Verify*\n* Answer from your text alone: \"Who read customer X's account last Saturday night, why, and who allowed it?\" If a field is missing, add it.",
     "comments": []
   },
@@ -4608,8 +4608,8 @@
     "key": "KAN-250",
     "type": "Subtask",
     "summary": "T6. Document what happens when a user is closed (~10 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4617,7 +4617,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:58.759+0530",
     "description": "*Create/modify*: {{docs/security/authorization-design.md}} — section \"When a user is closed\"\n\n*Requirements*\n* Answer the roadmap question: what happens to a user's accounts when the user is deleted? Nothing is hard-deleted (ADR-007): the user becomes {{closed}} with {{deleted_at}} set.\n* A small table, one row per thing: open accounts with money, joint accounts, pending transfers, login sessions, roles, ledger and audit records. For each: what blocks the closure, what changes, what stays.\n* The order of the steps, and which service owns each one.\n\n*Hint*\n* Closing the user first leaves accounts with money and no one able to reach them. Which condition should block the request?\n* The IAM overview has {{ON DELETE CASCADE}} on {{user_roles}}. It never fires with soft delete, so roles must be handled on purpose. Note it for the IAM days.\n\n*Verify*\n* Walk through a user who has one account with 25.00 in it and one joint account. Your table gives a clear answer for both, and the other joint holder keeps access.",
     "comments": []
   },
@@ -4625,8 +4625,8 @@
     "key": "KAN-251",
     "type": "Subtask",
     "summary": "T7. Record ADR-013 and align the old docs (~15 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-29",
@@ -4634,7 +4634,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T03:51:59.936+0530",
     "description": "*Create/modify*: {{DECISION.md}} (ADR-013) · {{docs/security/security-overview.md}} (section \"Authorization (RBAC/ABAC)\") · {{docs/services/iam/overview.md}} (note above the roles tables) · {{docs/DOCUMENTATION-MAP.md}}\n\n*Requirements*\n* ADR-013 \"Authorization: RBAC with attribute rules\", in the same format as ADR-012: Context, Decision, Alternatives Considered, Consequences (positive and negative).\n* At least three alternatives with the reason for rejecting each: RBAC only, ABAC only, and a central call to IAM ({{CheckPermission}}) on every request.\n* Replace the role and permission SQL in {{security-overview.md}} with a short summary and a link to the new doc, so there is one source.\n* In the IAM overview, add a note that the new doc wins for role and permission names. The tables themselves are fixed on the IAM days: list that under \"Docs still to align\" in the new doc.\n\n*Hint*\n* Write the negative consequences honestly. One is already known: scopes are fixed when the token is issued, so a removed role keeps working until the token expires or the session is revoked.\n\n*Verify*\n{code:bash}\ngrep -n 'ADR-013' DECISION.md\ngrep -n 'authorization-design.md' docs/security/security-overview.md docs/services/iam/overview.md docs/DOCUMENTATION-MAP.md\ngrep -rn 'read:own\\|read:any' docs/security/security-overview.md   # no output\n{code}",
     "comments": []
   },
@@ -4768,6 +4768,126 @@
     "sprints": [],
     "resolved": null,
     "description": "*Where*: {{docs/security/authorization-design.md}} (whole design)\n*Category*: Tests · Severity 🟡 · Day 13 review \"Missing tests\" ({{learning/reviews/day-13-review.md}})\n\nTests to write when the services exist. The plan for Day 13 asked for docs only.\n\n||Test class||Case||Scenario||\n|AccountOwnershipIT|getAccount_whenStranger_then404SameBodyAsUnknownId|user A reads user B's account|\n|AccountOwnershipIT|getAccount_whenRemovedHolder_then404|removed_at set|\n|PermissionMatrixTest|everyEndpoint_matchesMatrix|parameterised: role x endpoint, default deny|\n|TransferReviewRulesTest|amount_whenExactlyThreshold_thenPending / whenOneCentOver_thenPendingReview|10000.00, 10000.0, 10000.01|\n|TransferReviewRulesTest|weekend_boundariesInNewYork|fixed Clock: Fri 23:59:59, Sat 00:00, Sun 23:59:59, Mon 00:00; summer and winter|\n|TransferReviewIT|approve_whenUserSuspended_thenFailedAndHoldReleased|suspended during the review|\n|TransferReviewIT|approveAndReject_whenConcurrent_thenOneWins|two threads, also approve vs expiry job|\n|BreakGlassIT|start_whenRequestOlderThan30Min_thenRefused|approved but late|\n|BreakGlassIT|start_whenOutboxInsertFails_thenNoSession|no audit, no access|\n|BreakGlassIT|read_whenOtherCustomer_then404AndLogged|claim names customer X|\n|StaffRoleIT|login_whenRoleNotApproved_thenNoStaffScopes|maker-checker for roles|\n|UserClosureIT|close_whenPrimaryOnOpenAccount_then409WithBlockers|25.00 case|\n|UserClosureIT|close_whenJointHolder_thenOtherHolderKeepsAccess|Maria and Tom|",
+    "comments": []
+  },
+  {
+    "key": "KAN-259",
+    "type": "Subtask",
+    "summary": "T1. Choose the layers and the algorithm (~20 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-14T19:06:16.464+0530",
+    "description": "*Create/modify*: {{docs/security/rate-limiting.md}} (new) — sections \"Layers\" and \"Algorithm\"\n\n*Requirements*\n* A table of the three layers (edge, gateway, service): what each stops, what it can't see, and whether v1 builds it. The edge layer is documented only.\n* The order inside the gateway: IP limit → authentication and deny-list → user limit → route. One sentence on why there are two limits.\n* A comparison of the four algorithms: allows bursts?, memory per caller, main weakness.\n* The choice for v1 with 2–3 reasons, and what it costs you.\n\n*Hint*\n* The gateway overview already uses Spring's {{RequestRateLimiter}}, which is a token bucket. That is a good reason, but not the only one: think of a mobile app that loads five screens' data when it opens.\n* The weakness of a token bucket: in one minute a caller can use the full bucket _plus_ what refills in that minute. Write that number down for one of your limits.\n\n*Verify*\n* Read the section and answer without looking: why not fixed window? Why can't the first limiter use {{sub}}?\n* {{grep -n \"^## \" docs/security/rate-limiting.md}} shows both sections.",
+    "comments": []
+  },
+  {
+    "key": "KAN-260",
+    "type": "Subtask",
+    "summary": "T2. Build the table of limits (~30 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — section \"Limits\"\n\n*Requirements*\n* One table with a row per limit: name, key (IP, user, or other), endpoints, requests per minute, burst, who enforces it (gateway or service).\n* It covers at least:\n** per IP: {{/v1/auth/login}}, {{/v1/auth/register}}, the other {{/v1/auth/**}} endpoints, and a wide limit over everything\n** per user: the default tier, and the financial tier ({{/v1/transfers}}, {{/v1/payments}})\n** per target user: failed logins, enforced by IAM with {{failed_login_attempts}} and {{locked_until}}; state the number and the lock time\n* Every gateway limit also as Spring settings: {{replenishRate}}, {{requestedTokens}}, {{burstCapacity}}.\n* Decide the tiers Day 13 left open: are Premium, Business and Partner needed in v1? Write the decision and the reason.\n* One line that moves \"transfers per day\" out of rate limiting: it is a business limit ({{422}}).\n\n*Hint*\n* Spring counts per second. For slower limits a request costs several tokens: requests per minute = {{replenishRate}} × 60 ÷ {{requestedTokens}}, and burst in requests = {{burstCapacity}} ÷ {{requestedTokens}}. So 1 / 6 / 60 means 10 per minute with a burst of 10.\n* Day 13 decided that {{premium}} and {{business}} are account types, not roles, and that they are not in the token. The gateway has no way to see them.\n* Too strict also hurts: an attacker can lock a real customer out by failing their login on purpose. A short lock limits the damage.\n\n*Verify*\n* Recalculate every gateway row with the formula; the per-minute numbers match.\n* Work through three cases and write the result: 500 students behind one campus IP log in at 09:00; one IP tries 1,000 emails with one password each; 1,000 IPs try one email.",
+    "comments": []
+  },
+  {
+    "key": "KAN-261",
+    "type": "Subtask",
+    "summary": "T3. Design the 429 response and headers (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — section \"The 429 response\"; {{docs/api/api-standards.md}} — \"Headers\" table and the {{429}} example\n\n*Requirements*\n* A full example response: {{429}}, {{Retry-After}} in seconds, and the Problem Details body with {{/problems/rate-limit-exceeded}} (it exists already; reuse it).\n* Three headers with exact meaning: {{X-RateLimit-Limit}}, {{X-RateLimit-Remaining}}, {{X-RateLimit-Reset}}. Say whether they are sent on every response or only on {{429}}, and the unit of {{Reset}}.\n* How {{Retry-After}} is calculated from the bucket.\n* Client rules: wait at least {{Retry-After}}, add random jitter, give up after a few tries, and retry a mutation with the *same* {{X-Idempotency-Key}}.\n* One line on what the body never says: which key was used, or that an email exists.\n\n*Hint*\n* {{Retry-After}} = missing tokens ÷ {{replenishRate}}, rounded up, at least 1.\n* Spring sends its own headers ({{X-RateLimit-Remaining}}, {{-Replenish-Rate}}, {{-Burst-Capacity}}, {{-Requested-Tokens}}) and counts {{Remaining}} in *tokens*, not requests. Note what the gateway day must change.\n* {{X-RateLimit-*}} is a convention, not a standard. The IETF {{RateLimit}} header is still a draft (revision 12, November 2026).\n\n*Verify*\n* Calculate {{Retry-After}} for 1 / 6 / 60 with 2 tokens left. The answer is 4.\n* The example in {{api-standards.md}} and the one in your doc have the same fields.",
+    "comments": []
+  },
+  {
+    "key": "KAN-262",
+    "type": "Subtask",
+    "summary": "T4. Design the Redis keys, TTLs and failure behaviour (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — sections \"Redis keys\" and \"When Redis is down\"\n\n*Requirements*\n* A table of keys: pattern, example, value, TTL, who writes it. Include the IP keys, the user keys and the existing {{revoked:sid:<sid>}}, because they share the gateway's Redis.\n* The TTL rule with the reason: why a bucket key may expire at all without giving anybody extra requests.\n* Why the check is one Lua script and not {{GET}} followed by {{SET}}.\n* Where the client IP comes from, and which proxy is trusted to set {{X-Forwarded-For}}.\n* The Redis memory policy: {{allkeys-lru}} or {{noeviction}}, and what each does to the deny-list.\n* When Redis is down, per group (login, reads, money movement): open or closed, with the reason.\n\n*Hint*\n* Spring's script uses two keys per caller, {{...tokens}} and {{...timestamp}}, with TTL = 2 × {{burstCapacity}} ÷ {{replenishRate}} seconds. A bucket nobody touched for that long is full again, so deleting it changes nothing.\n* The {{ {...} }} part of a Redis key is a hash tag: it keeps both keys on the same node in a Redis Cluster.\n* Spring Cloud Gateway 4.2 and later put the route ID in the key; 4.1 does not, so there one user shares one bucket across all routes. Decide which behaviour you want.\n* {{jwt-design.md}} (\"If Redis is down\") already decides for the deny-list: reads open, money movement closed. Don't contradict it. For login, remember what still protects you: the lock is in PostgreSQL.\n\n*Verify*\n* Calculate the TTL for 1 / 6 / 60. The answer is 120 seconds.\n* No key contains an email address or a token.",
+    "comments": []
+  },
+  {
+    "key": "KAN-263",
+    "type": "Subtask",
+    "summary": "T5. Try the token bucket in a real Redis (~15 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — a short \"Tried out\" note with your result. Nothing else is kept.\n\n*Requirements*\n* Start a throwaway Redis, bound to localhost:\n{code:bash}\ndocker run --rm -d --name rl-lab -p 127.0.0.1:6380:6379 redis:7.4.12-alpine\n{code}\n* Get Spring's own script, {{request_rate_limiter.lua}}, from the [spring-cloud-gateway repository|https://github.com/spring-cloud/spring-cloud-gateway/blob/4.2.x/spring-cloud-gateway-server/src/main/resources/META-INF/scripts/request_rate_limiter.lua]. Read it (about 30 lines), save it outside the repo as {{/tmp/bucket.lua}}, and copy it in with {{docker cp /tmp/bucket.lua rl-lab:/tmp/}}.\n* Call it 11 times in a row with the login limit (rate 1, capacity 60, cost 6):\n{code:bash}\nfor i in $(seq 1 11); do\n  docker exec rl-lab redis-cli --eval /tmp/bucket.lua \\\n    'lab.{ip}.tokens' 'lab.{ip}.timestamp' , 1 60 $(date +%s) 6\ndone\ndocker exec rl-lab redis-cli TTL 'lab.{ip}.tokens'\n{code}\n* Write down what you saw, then run {{docker stop rl-lab}}.\n\n*Hint*\n* The script returns two numbers: allowed (1 or 0) and tokens left.\n* The comma in the command separates keys from arguments and needs a space on both sides.\n* This is a lab only. Redis joins {{infrastructure/docker/compose.yml}} when the gateway is built.\n\n*Verify*\n* Calls 1–10 return 1 and call 11 returns 0. Wait 6 seconds and one more call returns 1.\n* The TTL is close to 120, the number from T4.",
+    "comments": []
+  },
+  {
+    "key": "KAN-264",
+    "type": "Subtask",
+    "summary": "T6. Align the old docs (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-30",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/security-overview.md}}, {{docs/api/core-endpoints.md}}, {{docs/services/api-gateway/overview.md}}, {{docs/security/authorization-design.md}}, {{learning/QUICK_REFERENCE.md}}, {{docs/DOCUMENTATION-MAP.md}}, {{docs/implementation/step-by-step-guide.md}}\n\n*Requirements*\n* {{security-overview.md}}, \"Rate Limiting\": replace the sliding-window code and the tier table with a short summary that links to the new doc.\n* {{core-endpoints.md}}, \"Rate-limit tiers\": the numbers from T2, with a link.\n* {{api-gateway/overview.md}}: a note at \"Rate Limiting\" that the new doc wins.\n* {{authorization-design.md}}, \"Docs still to align\": mark the Day 14 line as settled.\n* {{QUICK_REFERENCE.md}}: the Redis example is titled token bucket but is a counter. Fix the label or the example.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* {{docs/implementation/step-by-step-guide.md}}: the global filter {{rateLimiter()}} with the comment \"before auth\" doesn't run before authentication. Correct it.\n* In the new doc, a \"To fix on the gateway day\" list: route limits in the YAML, the IP limit as its own {{WebFilter}} before Spring Security (a gateway filter always runs after it), the user limit as {{RequestRateLimiter}} on the routes, {{X-Request-ID}} set before both so a {{429}} carries it, {{Retry-After}} and the body on {{429}}, header names, the Redis memory policy in {{docker-setup.md}}.\n\n*Hint*\n* Change only what contradicts today's decisions. The gateway YAML itself is rewritten on the gateway day; today it only needs the note and the list.\n* Look at the {{QUICK_REFERENCE.md}} example once more: {{expire}} runs on every request. What happens to a client that never stops calling?\n\n*Verify*\n* {{grep -rnE \"20/s|5/15min|Premium User\" docs/}} finds no limit that contradicts the new doc.\n* Every DONE WHEN point on the story has a section you can point to.",
+    "comments": []
+  },
+  {
+    "key": "KAN-265",
+    "type": "Task",
+    "summary": "Day 14 (advanced): Rate Limiting & DDoS Protection",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-14",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 14 (story KAN-30). Waits in the backlog until the 120 days are done; run {{/day-task 14 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Edge protection: WAF and DDoS provider setup (Cloudflare, AWS Shield), hiding the origin\n* Partner tier with API keys, contracts and quotas\n* CAPTCHA and progressive delays before a lock (basics on Day 72)\n* Credential-stuffing detection across many IPs and many emails\n* Concurrency limits and load shedding by priority (payments before reports)\n* Cost-based limits: expensive endpoints take more tokens\n* Adaptive limits that follow the health of the services\n* Local fallback limiter in each gateway instance when Redis is down\n* Redis high availability, Redis Cluster and limits across regions\n* Rate limits and bulkheads between internal services\n* Load tests that prove the limits, and failure tests with Redis stopped\n* Metrics, alerts and a runbook for an attack in progress\n* Standard RateLimit headers once the IETF draft becomes an RFC\n* ADR for the rate-limiting decision",
     "comments": []
   }
 ]
