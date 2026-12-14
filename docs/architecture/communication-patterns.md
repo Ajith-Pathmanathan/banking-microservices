@@ -341,6 +341,7 @@ IAM → API Gateway: revoked sessions (`docs/security/jwt-design.md`). IAM → A
 | Service → Database | 3s | No retry* | 99.99% |
 | Service → Kafka | 5s | 5 retries | 99.99% |
 | Service → Redis | 1s | 3 retries | 99.99% |
+| API Gateway → Redis | 100 ms | No retry (`docs/security/rate-limiting.md`) | 99.99% |
 
 *Database operations should be retried at application level with proper transaction handling
 

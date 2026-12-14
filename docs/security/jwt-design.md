@@ -443,14 +443,15 @@ Propagation is the outbox poll + Kafka + one Redis write: about a second, writte
 "≤ 5 s" to leave room for a slow consumer.
 
 **If Redis is down:** the gateway can't tell whether a session is revoked.
-- **Everything else fails open** (reads, and `POST /v1/accounts`, which moves no money): the
-  request is let through, and an alert fires. The worst case is the old bound from option (a),
-  16 min of read access, while turning a Redis outage into "nobody can see their balance" would
+- **Reads fail open**, and so do `POST /v1/accounts`, which moves no money, and actions that stop harm
+  (freeze, suspend, sign out): the request is let through, and an alert fires.
+  The worst case is the old bound from option (a), 16 min of read access, while turning a Redis outage into "nobody can see their balance" would
   make the cache a single point of failure for the whole bank. (Spring Cloud Gateway's Redis
   rate limiter fails open in the same situation.)
-- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`) fail closed:** `503`
+- **Money-moving calls (`POST /v1/transfers`, `POST /v1/payments`) and every other change fail closed:** `503`
   `/problems/service-unavailable` with `Retry-After`. A revoked token must never move money;
-  customers can retry in a minute.
+  customers can retry in a minute. The full table, and why a *full* Redis counts as down too:
+  `docs/security/rate-limiting.md`, "When Redis is down".
 
 ### The three cases
 

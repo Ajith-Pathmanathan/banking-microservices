@@ -101,7 +101,7 @@ Over any of these → `429` `/problems/rate-limit-exceeded`.
 |---|---|---|---|---|---|---|
 | `ip-login` | IP | `POST /v1/auth/login` | 10 | 10 | 20 | A person needs one or two tries. Every try costs us a BCrypt hash |
 | `ip-register` | IP | `POST /v1/auth/register`, and later every public endpoint that sends an email (resend verification, forgot password) | 5 | 5 | 10 | Nobody registers often, and each call can send an email to a stranger |
-| `ip-auth` | IP | Every other `/v1/auth/**`: `mfa-verifications`, `refresh`, `logout`, `logout-all` | 60 | 60 | 120 | Apps behind one IP refresh every 15 min: 500 of them make about 33 calls a minute |
+| `ip-auth` | IP | Every other `/v1/auth/**`: `mfa-verifications`, `refresh`, `logout`, `logout-all` | 600 | 120 | 720 | A mobile network puts thousands of phones behind one IP, and each app refreshes every 15 min: this is enough for about 9,000. A refresh token can't be guessed, and 2FA codes have their own limit of 5, so this limit only stops floods |
 | `ip-all` | IP | Everything, the three above included | 3,000 | 600 | 3,600 | Wide on purpose: an office or mobile network shares one IP. It only stops floods |
 | `user-default` | `sub` | Every authenticated endpoint not in `user-financial` | 100 | 30 | 130 | Opening the app takes about 5–10 calls. Scraping takes thousands |
 | `user-financial` | `sub` | `POST /v1/transfers`, `POST /v1/payments`, counted together | 10 | 5 | 15 | Nobody types more than a few transfers a minute |
@@ -126,7 +126,7 @@ burst in requests   = burstCapacity ÷ requestedTokens
 |---|---|---|---|
 | `ip-login` | 1 | 6 | 60 |
 | `ip-register` | 1 | 12 | 60 |
-| `ip-auth` | 1 | 1 | 60 |
+| `ip-auth` | 10 | 1 | 120 |
 | `ip-all` | 50 | 1 | 600 |
 | `user-default` | 5 | 3 | 90 |
 | `user-financial` | 1 | 6 | 30 |
@@ -138,14 +138,15 @@ The gateway can't count these, because the key is inside the request body.
 | Limit | Key | Rule | Enforced by | Over the limit |
 |---|---|---|---|---|
 | Failed logins | The user being logged in to | 5 wrong passwords or 2FA codes in a row → locked for **15 minutes** | IAM, `users.failed_login_attempts` and `users.locked_until` | `401` `/problems/invalid-credentials`, as for a wrong password |
-| Emails to one address | The address | 3 per hour, all kinds together | IAM | The normal response, but no email is sent. An error would reveal that the address exists |
+| Emails to one address | The address **and the kind** of email | 3 per hour for each kind (verification, password reset). The "you are locked" email: once a day | IAM | The normal response, but no email is sent. An error would reveal that the address exists |
 
 **Rules of the lock:**
 
 1. **While a user is locked, IAM checks neither password nor code.** It answers `401` whatever was sent, and
-   tells the real owner by email. If the right password gave `403` "locked" and a wrong one `401`, an
+   publishes `user.locked`, from which Notification emails the real owner and Audit keeps a record. If the right password gave `403` "locked" and a wrong one `401`, an
    attacker could keep guessing during the lock and would see when they hit the right one. The response
-   must also take as long as a normal one, so IAM still computes a hash and ignores the result.
+   must also take as long as a normal one, for a locked user **and for an unknown email**: IAM checks the password
+   against a fixed dummy hash and ignores the result. Otherwise a fast answer means "not a customer".
 2. **Only a completed login resets the counter**, 2FA included. If the password alone did, someone who knows it
    could reset the counter before every few codes. When the lock ends the counter stays, so the next wrong
    password locks again at once: about 4 guesses an hour. A password reset clears both.
@@ -158,9 +159,15 @@ The gateway can't count these, because the key is inside the request body.
 5. **The count is committed although the login fails.** Throwing the `401` from a `@Transactional` method rolls the
    count back, and then nobody is ever locked. Same trap and same fix as
    [Revoke, then fail](jwt-design.md#revoke-then-fail).
+6. **Emails are counted per kind.** An attacker can lock a user 4 times an hour. With one shared limit, those lock emails
+   would use it up, and the owner's password-reset email, the way out of the lock, would silently never arrive.
 
 **Why 15 minutes, not longer:** the lock can be used against the customer, because an attacker can trigger it
-on purpose. 15 minutes already makes guessing useless and costs the real owner less.
+on purpose. 15 minutes already slows guessing to 4 tries an hour.
+
+**What it still costs:** after the first lock, one wrong password every 15 minutes keeps a customer out. At 10 tries a
+minute, one IP can do that to about **150 customers**. Their open sessions keep working, and a password reset ends the
+lock, but the attacker can start again. v1 accepts this. The real fix lets known devices log in anyway (KAN-266).
 
 ### No Premium, Business or Partner tier in v1
 
@@ -183,9 +190,9 @@ it must not look like a `429`.
 
 | Case | What happens | Good enough? |
 |---|---|---|
-| **500 students behind one campus IP log in at 09:00** | 10 get in at once, then 10 a minute. The last one waits about **49 minutes** | **No, a known weakness.** It is rare, because a session lasts 7 days without use and refreshes fall under `ip-auth`. Tripling the limit would still mean about 16 minutes, and triple every attacker's speed. The real fix is a CAPTCHA instead of a refusal, or a higher limit for known networks (advanced pass) |
+| **500 students behind one campus IP log in at 09:00** | 10 get in at once, then 10 a minute. The last one waits about **49 minutes** | **No, a known weakness**, and the same for customers of one mobile network. It is rare, because a session lasts 7 days without use and refreshes fall under `ip-auth`. Tripling the limit would still mean about 16 minutes, and triple every attacker's speed. The real fix is a CAPTCHA instead of a refusal, or a higher limit for known networks (advanced pass) |
 | **One IP tries 1,000 emails, one password each** | 10 at once, then 10 a minute: about **99 minutes**. Each user gets one wrong password, so nobody is locked | **Partly.** It is slowed to about 14,400 tries a day, not stopped. Noticing "one IP, many emails" is detection (advanced pass). 2FA protects the money, because a transfer needs `aal2` |
-| **1,000 IPs try one email** | Each IP sends one request, so the gateway sees nothing unusual. IAM locks the user after 5 wrong passwords; the tries after that are never checked | **Yes** for the password: about 4 guesses an hour after that. The cost: the real owner can't start a *new* login meanwhile. Open sessions keep working |
+| **1,000 IPs try one email** | Each IP sends one request, so the gateway sees nothing unusual. IAM locks the user after 5 wrong passwords; the tries after that are never checked | **Yes** for the password: about 4 guesses an hour after that. The cost: the real owner can't start a *new* login for as long as the attack lasts, except after a password reset. Open sessions keep working |
 
 The last two show why both layers exist: the IP limit misses the third case and the lock misses the second.
 
@@ -305,7 +312,7 @@ TTL = 2 × burstCapacity ÷ replenishRate     (seconds, set again on every reque
 |---|---|---|
 | `ip-login` | 60 s | 120 s |
 | `ip-register` | 60 s | 120 s |
-| `ip-auth` | 60 s | 120 s |
+| `ip-auth` | 12 s | 24 s |
 | `ip-all` | 12 s | 24 s |
 | `user-default` | 18 s | 36 s |
 | `user-financial` | 30 s | 60 s |
@@ -336,9 +343,8 @@ its write. The script also uses the clock of Redis, so gateway instances with di
 
 ### Where the client IP comes from
 
-In Kubernetes every connection to the gateway comes from the ingress. Using the connection's address
-(`getRemoteAddress()`) would put **all customers into one bucket**. The real IP is in `X-Forwarded-For`, but a client
-can write anything into that header too.
+In Kubernetes every connection to the gateway comes from the ingress. Using the connection's address would put **all
+customers into one bucket**. The real IP is in `X-Forwarded-For`, but a client can write anything into that header too.
 
 1. **Trust exactly the proxies we run.** Each proxy appends the address it saw at the *end*, so with one proxy the last
    entry is the true one: `XForwardedRemoteAddressResolver.maxTrustedIndex(1)`. Never `trustAll()`: it takes the
@@ -347,6 +353,10 @@ can write anything into that header too.
    entry too. The gateway's `Service` becomes `ClusterIP`; today's `LoadBalancer` is a way around.
 3. **The number of proxies is configuration.** Local development has none, so it uses the connection's address.
    Adding an edge provider later makes it 2. A wrong number means either one shared bucket or a fake IP.
+4. **Switch Spring Boot's own handling off: `server.forward-headers-strategy: none`.** If it isn't set, Spring Boot turns it on
+   by itself on Kubernetes, and `getRemoteAddress()` then returns the *first* entry of the header: the one a client can
+   write. On a laptop it stays off, so a local test would never show the difference.
+5. **The IP is resolved once**, in the IP limit's filter. Limits, logs and audit all use that result.
 
 ### Memory: `noeviction`
 
@@ -356,22 +366,38 @@ can write anything into that header too.
 | **`noeviction`** ✅ | Refuses writes; reads still work | Existing entries stay. New ones fail loudly, so the consumer retries and an alert fires |
 
 `allkeys-lru` is right for a cache, where a lost key only costs a slower read. A lost key here is a security hole.
-The policy applies to a whole Redis instance, which is why the gateway can't share one with caches. The cost:
-when memory is full, the rate limiter can't write either and behaves as if Redis were down. So alert at 75% of
+The policy applies to a whole Redis instance, which is why the gateway can't share one with caches.
+
+**A full Redis is more dangerous than a stopped one.** Tried with Redis 7.4.12 and a full memory:
+
+| Call | Result |
+|---|---|
+| Write a new `revoked:sid:…` | Error (`OOM command not allowed`) |
+| Look that entry up | "Not revoked", **without an error** |
+| Rate limiter script | Error, which Spring turns into "allowed" |
+
+The lookup alone would let a logged-out session move money. So for money movement the **limiter's** error counts too
+([When Redis is down](#when-redis-is-down)). It writes on every request, so it notices a full memory. Also alert at 75% of
 `maxmemory`, well before that. Keep `appendonly yes`: a restart must not forget the revoked sessions.
 
 ---
 
 ## When Redis is down
 
-The gateway then can't count requests and can't see revoked sessions.
+The gateway then can't count requests and can't see revoked sessions. "Down" means **any** Redis error or timeout, in the
+deny-list lookup **or** in the rate limiter.
 
 | Group | Decision | Why |
 |---|---|---|
 | **Login, register and the other `/v1/auth/**`** | **Open** | Refusing would mean nobody can log in. The important barrier still stands: the lock after 5 wrong passwords is in **PostgreSQL**. We lose the slowdown per IP, so one IP can try many emails at full speed meanwhile |
 | **Reads, and `POST /v1/accounts`** | **Open** | Decided in [`jwt-design.md`](jwt-design.md#v1-strategy-for-issued-access-tokens-deny-list-by-sid): a Redis outage must not hide everyone's balance. Worst case: a revoked session reads for up to 16 min |
-| **`POST /v1/transfers`, `POST /v1/payments`** | **Closed**: `503` `/problems/service-unavailable` with `Retry-After: 10` | Also decided there. A revoked token must never move money. The client retries with the same `X-Idempotency-Key` |
+| **Actions that stop harm**: freeze an account, suspend a user, sign a customer out, disable a staff user | **Open** | Refusing them would help the attacker. They can all be undone |
+| **Every other change**: `POST /v1/transfers`, `POST /v1/payments`, approving a held one, unfreezing, staff roles, beneficiaries, contact details | **Closed**: `503` `/problems/service-unavailable` with `Retry-After: 10` | A revoked token must never move money, or prepare to: an approval or a new beneficiary is a step towards it. The client retries with the same `X-Idempotency-Key` |
 
+- **Closed is the default for a change.** A new endpoint that isn't listed here is closed, like everything else that isn't
+  listed (ADR-013). Stopping and releasing need separate endpoints (freeze / unfreeze), because the gateway doesn't read bodies.
+- **Spring hides the error.** When Redis fails, `RedisRateLimiter` returns "allowed" with `-1` tokens left. Our filter reads
+  `-1` as "not counted" and then applies this table.
 - **Open is not silent.** Every request let through without a check is counted in a metric, and an alert fires at once.
 - **`503`, not `429`**, for the closed group: the customer did nothing wrong.
 - **Slow is worse than down.** Spring's limiter lets requests through only when Redis returns an *error*. The default
@@ -394,8 +420,10 @@ overview. Left for the days that build each part:
   - The filters add the `429` body, `Retry-After` and our three headers, and switch Spring's headers off.
   - `X-Request-ID` and the CORS headers are set before the IP limit, so a `429` has them too. `Retry-After` and
     `X-RateLimit-*` go into `Access-Control-Expose-Headers`.
-  - Client IP from `maxTrustedIndex`, with the number of proxies as configuration.
-  - `spring.data.redis.timeout: 100ms`, and open or closed per group when Redis is down, with a metric and an alert.
+  - Client IP from `maxTrustedIndex`, with the number of proxies as configuration, and
+    `server.forward-headers-strategy: none`.
+  - `spring.data.redis.timeout: 100ms`, and open or closed per group when Redis is down (`-1` tokens
+    included), with a metric and an alert.
 - **Same day, infrastructure**:
   - `docs/infrastructure/docker/docker-setup.md`: one Redis with `allkeys-lru` for all services → an own Redis with
     `noeviction` for the gateway. IAM's `mfa_token`s must not be evicted either.
@@ -403,4 +431,4 @@ overview. Left for the days that build each part:
   - `docs/infrastructure/kubernetes/kubernetes-deployment.md`: remove the ingress annotations `rate-limit` and
     `rate-limit-window`. ingress-nginx has no annotations with these names, and 100 per minute per IP would
     contradict `ip-all`.
-- **IAM days** (`docs/services/iam/overview.md`): 3 emails per hour to one address, and the email to a locked user.
+- **IAM days** (`docs/services/iam/overview.md`): the email limits per kind, and the `user.locked` event.

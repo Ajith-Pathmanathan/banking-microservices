@@ -804,6 +804,7 @@ message GetUserAccountsResponse {
 | user.2fa_enabled | banking.user.events | 2FA turned on |
 | user.login_success | banking.user.events | Successful login |
 | user.login_failed | banking.user.events | Failed login attempt |
+| user.locked | banking.user.events | Locked for 15 min after 5 failed attempts in a row (`docs/security/rate-limiting.md`) |
 
 ---
 
@@ -1223,11 +1224,12 @@ public class AuthService {
     @Transactional(noRollbackFor = InvalidCredentialsException.class)
     public AuthResponse login(LoginRequest request) {
         User user = userRepository.findByEmail(request.getEmail().toLowerCase())
-            .orElseThrow(InvalidCredentialsException::new);
+            .orElse(null);
 
-        if (user.isLocked()) {
-            // Same answer and same duration as a wrong password; the result is ignored on purpose.
-            passwordEncoder.matches(request.getPassword(), user.getPasswordHash());
+        if (user == null || user.isLocked()) {
+            // Same answer and about the same duration as a wrong password; the result is ignored on purpose.
+            // dummyHash: a random password encoded once at startup with the same PasswordEncoder.
+            passwordEncoder.matches(request.getPassword(), dummyHash);
             throw new InvalidCredentialsException();
         }
 
@@ -1270,8 +1272,11 @@ public class AuthService {
     private void handleFailedLogin(User user) {
         // One UPDATE: failed_login_attempts = failed_login_attempts + 1, and from 5 on
         // locked_until = now() + 15 min. Read-add-save would lose parallel attempts.
-        userRepository.recordFailedLogin(user.getId());
+        boolean nowLocked = userRepository.recordFailedLogin(user.getId());
         eventProducer.publishLoginFailed(user);
+        if (nowLocked) {
+            eventProducer.publishUserLocked(user);   // Notification emails the owner, at most once a day
+        }
     }
 }
 ```

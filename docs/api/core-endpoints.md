@@ -26,7 +26,7 @@ From `docs/security/rate-limiting.md`, which has the exact rules. Over the limit
 
 | Tier | Counted by | Limit (burst) | Used for |
 |---|---|---|---|
-| public | IP | `login` 10/min (10) · `register` 5/min (5) · other `/v1/auth/**` 60/min (60) | `/v1/auth/**` |
+| public | IP | `login` 10/min (10) · `register` 5/min (5) · other `/v1/auth/**` 600/min (120) | `/v1/auth/**` |
 | default | User | 100/min (30) | Every authenticated endpoint not in the next row |
 | financial | User | 10/min (5), both endpoints together | `POST /v1/transfers`, `POST /v1/payments` |
 

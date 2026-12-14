@@ -370,7 +370,7 @@ String orderBy = switch (sort) { case "date" -> "created_at"; case "amount" -> "
 The full design is **`docs/security/rate-limiting.md`**; it wins over every other doc. In short:
 
 - **Algorithm**: token bucket, counted in the gateway's own Redis.
-- **Per IP**, before authentication: login 10/min, register 5/min, other `/v1/auth/**` 60/min, everything 3,000/min.
+- **Per IP**, before authentication: login 10/min, register 5/min, other `/v1/auth/**` 600/min, everything 3,000/min.
 - **Per user**, after authentication: 100/min, and 10/min for creating transfers and payments. The same for every
   user; there are no Premium, Business or Partner tiers.
 - **Failed logins**: 5 wrong passwords or codes in a row lock the user for 15 min. IAM counts this in its database.
