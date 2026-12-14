@@ -4842,8 +4842,8 @@
     "key": "KAN-263",
     "type": "Subtask",
     "summary": "T5. Try the token bucket in a real Redis (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-30",
@@ -4851,7 +4851,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-15T01:52:44.708+0530",
     "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — a short \"Tried out\" note with your result. Nothing else is kept.\n\n*Requirements*\n* Start a throwaway Redis, bound to localhost:\n{code:bash}\ndocker run --rm -d --name rl-lab -p 127.0.0.1:6380:6379 redis:7.4.12-alpine\n{code}\n* Get Spring's own script, {{request_rate_limiter.lua}}, from the [spring-cloud-gateway repository|https://github.com/spring-cloud/spring-cloud-gateway/blob/4.2.x/spring-cloud-gateway-server/src/main/resources/META-INF/scripts/request_rate_limiter.lua]. Read it (about 30 lines), save it outside the repo as {{/tmp/bucket.lua}}, and copy it in with {{docker cp /tmp/bucket.lua rl-lab:/tmp/}}.\n* Call it 11 times in a row with the login limit (rate 1, capacity 60, cost 6):\n{code:bash}\nfor i in $(seq 1 11); do\n  docker exec rl-lab redis-cli --eval /tmp/bucket.lua \\\n    'lab.{ip}.tokens' 'lab.{ip}.timestamp' , 1 60 $(date +%s) 6\ndone\ndocker exec rl-lab redis-cli TTL 'lab.{ip}.tokens'\n{code}\n* Write down what you saw, then run {{docker stop rl-lab}}.\n\n*Hint*\n* The script returns two numbers: allowed (1 or 0) and tokens left.\n* The comma in the command separates keys from arguments and needs a space on both sides.\n* This is a lab only. Redis joins {{infrastructure/docker/compose.yml}} when the gateway is built.\n\n*Verify*\n* Calls 1–10 return 1 and call 11 returns 0. Wait 6 seconds and one more call returns 1.\n* The TTL is close to 120, the number from T4.",
     "comments": []
   },
@@ -4859,8 +4859,8 @@
     "key": "KAN-264",
     "type": "Subtask",
     "summary": "T6. Align the old docs (~30 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-30",
@@ -4868,7 +4868,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-15T01:53:03.304+0530",
     "description": "*Create/modify*: {{docs/security/security-overview.md}}, {{docs/api/core-endpoints.md}}, {{docs/services/api-gateway/overview.md}}, {{docs/security/authorization-design.md}}, {{learning/QUICK_REFERENCE.md}}, {{docs/DOCUMENTATION-MAP.md}}, {{docs/api/api-standards.md}}, {{docs/security/jwt-design.md}}, {{docs/services/iam/overview.md}}, {{docs/implementation/step-by-step-guide.md}}\n\n*Requirements*\n* {{security-overview.md}}, \"Rate Limiting\": replace the sliding-window code and the tier table with a short summary that links to the new doc.\n* {{core-endpoints.md}}, \"Rate-limit tiers\": the numbers from T2, with a link.\n* {{api-gateway/overview.md}}: a note at \"Rate Limiting\" that the new doc wins.\n* {{authorization-design.md}}, \"Docs still to align\": mark the Day 14 line as settled.\n* {{QUICK_REFERENCE.md}}: the Redis example is titled token bucket but is a counter. Fix the label or the example.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* {{docs/implementation/step-by-step-guide.md}}: the global filter {{rateLimiter()}} with the comment \"before auth\" doesn't run before authentication. Correct it.\n* Lock rules from T2 (read them first; they change earlier decisions):\n** {{core-endpoints.md}} (login and 2a) and {{api-standards.md}}: {{403}} {{/problems/user-locked}} is for suspended users only. A user locked by failed attempts gets {{401}} {{/problems/invalid-credentials}}.\n** {{jwt-design.md}}, refresh step 7 and the 2FA attempt rules: {{locked_until}} blocks login, not refresh. Suspended still revokes the session.\n** {{iam/overview.md}}: lock time 30 min → 15 min, no password check while locked, counter raised in one statement.\n* {{core-endpoints.md}}: {{GET /v1/transfers/{transfer_id}}} moves from the financial to the default limit.\n* In the new doc, a \"To fix on the gateway day\" list: route limits in the YAML, the IP limit as its own {{WebFilter}} before Spring Security (a gateway filter always runs after it), the user limit as our own filter that calls {{RedisRateLimiter}} with the limit's name (Spring's {{RequestRateLimiter}} would give one bucket per route), Spring Cloud Gateway 4.2 or later, Redis timeout 100 ms, client IP from {{maxTrustedIndex}}, {{X-Request-ID}} set before both so a {{429}} carries it, {{Retry-After}} and the body on {{429}}, header names, CORS headers on the {{429}} (exposed, and set before the IP limit), a separate gateway Redis with {{noeviction}} in {{docker-setup.md}} (today all services share one with {{allkeys-lru}}).\n* Also on that list, for {{kubernetes-deployment.md}} and the gateway overview: gateway {{Service}} from {{LoadBalancer}} to {{ClusterIP}}; remove the two ingress {{rate-limit}} annotations (ingress-nginx has no annotations with these names, and 100 per minute per IP would contradict {{ip-all}}).\n\n*Hint*\n* Change only what contradicts today's decisions. The gateway YAML itself is rewritten on the gateway day; today it only needs the note and the list.\n* Look at the {{QUICK_REFERENCE.md}} example once more: {{expire}} runs on every request. What happens to a client that never stops calling?\n\n*Verify*\n* {{grep -rnE \"20/s|5/15min|Premium User\" docs/}} finds no limit that contradicts the new doc.\n* Every DONE WHEN point on the story has a section you can point to.",
     "comments": []
   },
