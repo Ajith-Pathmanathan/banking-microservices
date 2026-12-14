@@ -820,6 +820,6 @@ build each part, in addition to the "To fix" lists above:
 - **Account days** (`docs/services/account/overview.md`): freezing an account uses
   `hasAnyRole('COMPLIANCE', 'ADMIN', 'SUPPORT')` → `hasAuthority('SCOPE_accounts:freeze')`, which only `compliance` has.
 - **API Gateway day**: `roles` with a `ROLE_` prefix → `scope` (already listed in `jwt-design.md`).
-- **Rate limiting, Day 14** (`docs/security/security-overview.md`, "Rate Limit Tiers"): "Premium User" and "Business User"
-  can't come from a role or from the token. Decide there whether these tiers are needed at all.
+- **Rate limiting**: settled on Day 14. There are no Premium, Business or Partner tiers; every user has the same limits
+  (`docs/security/rate-limiting.md`).
 - **`learning/QUICK_REFERENCE.md`**: the JWT example still has `email` and `roles`.

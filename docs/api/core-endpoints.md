@@ -13,7 +13,7 @@ The 10 client-facing endpoints (plus 2a, the second step of a 2FA login) that th
 | 6 | `GET /v1/accounts/{account_id}/balances` | Account (data from Ledger via gRPC) | default |
 | 7 | `GET /v1/accounts/{account_id}/transactions` | Transaction | default |
 | 8 | `POST /v1/transfers` | Transaction | financial |
-| 9 | `GET /v1/transfers/{transfer_id}` | Transaction | financial |
+| 9 | `GET /v1/transfers/{transfer_id}` | Transaction | default |
 | 10 | `POST /v1/payments` | Payment | financial |
 
 ---
@@ -22,15 +22,15 @@ The 10 client-facing endpoints (plus 2a, the second step of a 2FA login) that th
 
 ### Rate-limit tiers
 
-From `docs/services/api-gateway/overview.md` (Redis token bucket: refill rate per second / burst capacity). Over the limit → `429` `/problems/rate-limit-exceeded` with `Retry-After`.
+From `docs/security/rate-limiting.md`, which has the exact rules. Over the limit → `429` `/problems/rate-limit-exceeded` with `Retry-After`.
 
-| Tier | Rate / burst | Used for |
-|---|---|---|
-| public | 20/s, burst 40 | Unauthenticated `/v1/auth/**` |
-| default | 100/s, burst 200 | Accounts, users, beneficiaries, reads |
-| financial | 30/s, burst 60 | `/v1/transfers/**`, `/v1/transactions/**`, `/v1/payments/**` |
+| Tier | Counted by | Limit (burst) | Used for |
+|---|---|---|---|
+| public | IP | `login` 10/min (10) · `register` 5/min (5) · other `/v1/auth/**` 600/min (120) | `/v1/auth/**` |
+| default | User | 100/min (30) | Every authenticated endpoint not in the next row |
+| financial | User | 10/min (5), both endpoints together | `POST /v1/transfers`, `POST /v1/payments` |
 
-The tier follows the gateway route, so `GET /v1/transfers/{transfer_id}` is in the financial tier even though it's a read.
+One wide limit per IP (3,000/min) applies to every request on top. Only the `POST`s are financial: `GET /v1/transfers/{transfer_id}` moves no money and is polled while a transfer is pending, so it is in the default tier.
 
 ### Headers
 
@@ -163,11 +163,13 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 | Status | Type | When |
 |---|---|---|
 | `400` | `/problems/validation-error` | Missing `email` or `password` |
-| `401` | `/problems/invalid-credentials` | Unknown email **or** wrong password (one answer for both). Sends `WWW-Authenticate: Bearer` |
+| `401` | `/problems/invalid-credentials` | Unknown email, wrong password, **or** the user is locked after too many failed attempts (one answer for all three). Sends `WWW-Authenticate: Bearer` |
 | `403` | `/problems/email-not-verified` | Correct password, but the email link was never confirmed |
-| `403` | `/problems/user-locked` | Correct password, but the user is locked (too many failed attempts, or suspended) |
+| `403` | `/problems/user-locked` | Correct password, but the user is suspended |
 
 The two `403`s are only returned **after** the password matched, so they reveal nothing to someone who doesn't know it. The same holds for the `mfa_required` body.
+
+A lock after failed attempts is **not** a `403`: while it lasts, the password isn't checked at all. Otherwise an attacker could keep guessing and see from the `403` when they hit the right one (`docs/security/rate-limiting.md`, "In the services").
 
 ---
 
@@ -195,9 +197,9 @@ The two `403`s are only returned **after** the password matched, so they reveal 
 | Status | Type | When |
 |---|---|---|
 | `400` | `/problems/validation-error` | Missing `mfa_token`, or `code` is not 6 digits |
-| `401` | `/problems/invalid-credentials` | Wrong or already-used code. After 5 wrong codes the `mfa_token` is deleted. Sends `WWW-Authenticate: Bearer` |
+| `401` | `/problems/invalid-credentials` | Wrong or already-used code, or the user is locked (passwords and codes count together). After 5 wrong codes the `mfa_token` is deleted. Sends `WWW-Authenticate: Bearer` |
 | `401` | `/problems/authentication-required` | `mfa_token` unknown, expired or already used: start again at login. Sends `WWW-Authenticate: Bearer` |
-| `403` | `/problems/user-locked` | Too many failed attempts (passwords and codes count together) |
+| `403` | `/problems/user-locked` | Correct code, but the user was suspended after the password step |
 
 ---
 
@@ -473,7 +475,7 @@ No balances in the list: they live in the Ledger, and putting them here would ma
 
 ## 9. `GET /v1/transfers/{transfer_id}`
 
-**Owner**: Transaction Service · **Tier**: financial
+**Owner**: Transaction Service · **Tier**: default
 
 **Purpose**: Read a transfer and its current status (how clients follow a `pending` transfer).
 

@@ -701,12 +701,15 @@ public GlobalFilter requestId() { ... }        // first: every log line needs it
 
 @Bean
 @Order(0)
-public GlobalFilter rateLimiter() { ... }      // before auth: cheap rejection first
+public GlobalFilter userRateLimiter() { ... }  // per user: gateway filters always run AFTER authentication
 
 @Bean
 @Order(1)
 public GlobalFilter securityHeaders() { ... }
 ```
+
+The limit **per IP** must run *before* authentication, and no gateway filter can: Spring Security is a `WebFilter`, and those
+all run first. Build it as an own `WebFilter` ordered before Spring Security (`docs/security/rate-limiting.md`, "Layers").
 
 `application.yml`:
 

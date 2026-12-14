@@ -55,6 +55,7 @@ banking-microservices/
 │   │   ├── 📄 security-overview.md                 # Auth, encryption, compliance
 │   │   ├── 📄 jwt-design.md                        # Tokens, sessions, revocation, 2FA
 │   │   ├── 📄 authorization-design.md              # Roles, permissions, ownership, break-glass
+│   │   ├── 📄 rate-limiting.md                     # Limits, login lock, 429, Redis keys
 │   │   └── 📄 secret-rotation.md                   # Rotation intervals and steps
 │   │
 │   ├── 📁 infrastructure/
@@ -133,6 +134,7 @@ banking-microservices/
 | Security Overview | `docs/security/security-overview.md` | Summary of auth, encryption, PCI-DSS |
 | JWT Design | `docs/security/jwt-design.md` | Tokens, refresh, revocation, 2FA (ADR-012) |
 | Authorization Design | `docs/security/authorization-design.md` | Roles, permission matrix, ownership and attribute rules, break-glass (ADR-013) |
+| Rate Limiting | `docs/security/rate-limiting.md` | Token bucket, limits per IP and user, login lock, 429 response, Redis keys |
 | Secret Rotation | `docs/security/secret-rotation.md` | Rotation intervals and steps |
 
 ### 🏭 Infrastructure

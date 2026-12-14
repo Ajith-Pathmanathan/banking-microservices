@@ -324,7 +324,7 @@ Authenticate user and issue tokens.
 |--------|------|-------------|
 | 401 | INVALID_CREDENTIALS | Wrong email or password |
 | 401 | EMAIL_NOT_VERIFIED | Must verify email first |
-| 403 | ACCOUNT_LOCKED | Too many failed attempts |
+| 401 | INVALID_CREDENTIALS | Locked after too many failed attempts: same answer as a wrong password (`docs/security/rate-limiting.md`) |
 | 403 | ACCOUNT_SUSPENDED | Account is suspended |
 
 ---
@@ -804,6 +804,7 @@ message GetUserAccountsResponse {
 | user.2fa_enabled | banking.user.events | 2FA turned on |
 | user.login_success | banking.user.events | Successful login |
 | user.login_failed | banking.user.events | Failed login attempt |
+| user.locked | banking.user.events | Locked for 15 min after 5 failed attempts in a row (`docs/security/rate-limiting.md`) |
 
 ---
 
@@ -1219,12 +1220,17 @@ public class AuthService {
         return UserResponse.from(savedUser);
     }
 
+    // Without noRollbackFor the exception would undo the failed-login count, and nobody would ever be locked.
+    @Transactional(noRollbackFor = InvalidCredentialsException.class)
     public AuthResponse login(LoginRequest request) {
         User user = userRepository.findByEmail(request.getEmail().toLowerCase())
-            .orElseThrow(InvalidCredentialsException::new);
+            .orElse(null);
 
-        if (user.isLocked()) {
-            throw new AccountLockedException(user.getLockedUntil());
+        if (user == null || user.isLocked()) {
+            // Same answer and about the same duration as a wrong password; the result is ignored on purpose.
+            // dummyHash: a random password encoded once at startup with the same PasswordEncoder.
+            passwordEncoder.matches(request.getPassword(), dummyHash);
+            throw new InvalidCredentialsException();
         }
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
@@ -1264,13 +1270,13 @@ public class AuthService {
     }
 
     private void handleFailedLogin(User user) {
-        user.setFailedLoginAttempts(user.getFailedLoginAttempts() + 1);
-        if (user.getFailedLoginAttempts() >= 5) {
-            user.setLockedUntil(Instant.now().plus(Duration.ofMinutes(30)));
-            log.warn("Account locked due to failed attempts: {}", user.getId());
-        }
-        userRepository.save(user);
+        // One UPDATE: failed_login_attempts = failed_login_attempts + 1, and from 5 on
+        // locked_until = now() + 15 min. Read-add-save would lose parallel attempts.
+        boolean nowLocked = userRepository.recordFailedLogin(user.getId());
         eventProducer.publishLoginFailed(user);
+        if (nowLocked) {
+            eventProducer.publishUserLocked(user);   // Notification emails the owner, at most once a day
+        }
     }
 }
 ```
