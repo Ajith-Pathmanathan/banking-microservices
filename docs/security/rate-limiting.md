@@ -4,7 +4,7 @@ How often a caller may call, and what happens above that. `docs/security/jwt-des
 calling?" and `docs/security/authorization-design.md` "may they do this?"; this doc answers "may they do it
 **this often**?".
 
-Sections: [Layers](#layers) · [Algorithm](#algorithm) · [Limits](#limits)
+Sections: [Layers](#layers) · [Algorithm](#algorithm) · [Limits](#limits) · [The 429 response](#the-429-response)
 
 ---
 
@@ -183,3 +183,84 @@ it must not look like a `429`.
 | **1,000 IPs try one email** | Each IP sends one request, so the gateway sees nothing unusual. IAM locks the user after 5 wrong passwords; the other 995 tries are never checked | **Yes** for the password: about 4 guesses an hour after that. The cost: the real owner can't start a *new* login meanwhile. Open sessions keep working |
 
 The last two show why both layers exist: the IP limit misses the third case and the lock misses the second.
+
+---
+
+## The 429 response
+
+Example: the 11th quick login from one IP, with 2 tokens left in the `ip-login` bucket.
+
+```
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/problem+json
+Retry-After: 4
+X-RateLimit-Limit: 10
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 58
+```
+
+```json
+{
+  "type": "/problems/rate-limit-exceeded",
+  "title": "Too many requests",
+  "status": 429,
+  "detail": "Rate limit exceeded. Retry after 4 seconds.",
+  "instance": "/v1/auth/login",
+  "trace_id": "e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9"
+}
+```
+
+**The body never says which key was counted** (IP or user), the name of the limit, or whether an email
+exists. The gateway logs the limit's name under the `trace_id`, so support can still find the reason.
+
+### Headers
+
+All numbers are whole **requests** or **seconds**, never tokens.
+
+| Header | Meaning | How it is calculated |
+|---|---|---|
+| `Retry-After` | Seconds until **one** request will be accepted | `(requestedTokens − tokens left) ÷ replenishRate`, rounded up, at least 1 |
+| `X-RateLimit-Limit` | The most requests that can be sent at once: the **burst** | `burstCapacity ÷ requestedTokens` |
+| `X-RateLimit-Remaining` | How many can be sent right now | `tokens left ÷ requestedTokens`, rounded **down** |
+| `X-RateLimit-Reset` | Seconds until the bucket is **full** again | `(burstCapacity − tokens left) ÷ replenishRate`, rounded up |
+
+In the example: `(6 − 2) ÷ 1 = 4`, `60 ÷ 6 = 10`, `2 ÷ 6 = 0`, `(60 − 2) ÷ 1 = 58`.
+
+- **`Limit` is the burst, not the number per minute.** `Remaining` counts down from the bucket size. With
+  "100 per minute" in `Limit`, a user who has sent nothing would see 30 of 100 left.
+- **`Reset` is a number of seconds, not a date.** The roadmap shows a Unix timestamp, as GitHub uses. That
+  goes wrong when the phone's clock is wrong, and `Retry-After` is already in seconds.
+- **`Retry-After` is not `Reset`.** After 4 seconds one login works; after 58 seconds all 10 do.
+
+| Response | `Retry-After` | `X-RateLimit-*` |
+|---|---|---|
+| Any `429` | Always | Yes, for the limit that refused the request |
+| Other authenticated responses | No (`503` has its own) | Yes, for the user limit, so a client can slow down in time |
+| Other responses on public routes | No | No |
+| Redis is down, nothing was counted | No (`503` has its own) | No. A made-up number is worse than none |
+
+The `X-RateLimit-*` names are a convention, not a standard. The IETF is writing one (`RateLimit` and
+`RateLimit-Policy`), still a draft in November 2026. Clients must therefore depend only on `429` and `Retry-After`.
+
+### What a client must do
+
+1. **Wait at least `Retry-After` seconds, plus a random extra** of up to the same length (jitter). Without it, every
+   client that was refused together comes back together.
+2. **Give up after 3 retries** and tell the user. If a retry gets another `429`, use the longer of the new
+   `Retry-After` and double the last wait.
+3. **Retry a mutation with the same `X-Idempotency-Key`.** A `429` is sent before the key is claimed, so nothing ran
+   and nothing was stored. The same key also keeps it safe if an *earlier* try did get through.
+4. **Never retry a login automatically.** Show the wait and let the person press the button again. An app that repeats a
+   wrong password locks its own user out.
+
+### What Spring doesn't do for us
+
+The built-in `RequestRateLimiter` returns `429` with an **empty body and no `Retry-After`**. The gateway day must add:
+
+- The Problem Details body and `Retry-After`, the same for the IP limit and the user limit.
+- The three headers above in place of Spring's four (`X-RateLimit-Remaining`, `-Replenish-Rate`, `-Burst-Capacity`,
+  `-Requested-Tokens`). Spring's `Remaining` has the same name but counts **tokens**: it would say 2 in the
+  example, where no request is left. The others show our settings to everyone.
+- **CORS for browsers.** JavaScript can read these headers only if they are listed in `Access-Control-Expose-Headers`. The
+  `429` of the IP limit also needs the CORS headers themselves, and it is sent before the gateway's `globalcors`
+  runs. Without them the web app sees a network error instead of a `429`.
