@@ -4791,8 +4791,8 @@
     "key": "KAN-260",
     "type": "Subtask",
     "summary": "T2. Build the table of limits (~30 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-30",
@@ -4800,7 +4800,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-14T21:51:59.952+0530",
     "description": "*Create/modify*: {{docs/security/rate-limiting.md}} — section \"Limits\"\n\n*Requirements*\n* One table with a row per limit: name, key (IP, user, or other), endpoints, requests per minute, burst, who enforces it (gateway or service).\n* It covers at least:\n** per IP: {{/v1/auth/login}}, {{/v1/auth/register}}, the other {{/v1/auth/**}} endpoints, and a wide limit over everything\n** per user: the default tier, and the financial tier ({{/v1/transfers}}, {{/v1/payments}})\n** per target user: failed logins, enforced by IAM with {{failed_login_attempts}} and {{locked_until}}; state the number and the lock time\n* Every gateway limit also as Spring settings: {{replenishRate}}, {{requestedTokens}}, {{burstCapacity}}.\n* Decide the tiers Day 13 left open: are Premium, Business and Partner needed in v1? Write the decision and the reason.\n* One line that moves \"transfers per day\" out of rate limiting: it is a business limit ({{422}}).\n\n*Hint*\n* Spring counts per second. For slower limits a request costs several tokens: requests per minute = {{replenishRate}} × 60 ÷ {{requestedTokens}}, and burst in requests = {{burstCapacity}} ÷ {{requestedTokens}}. So 1 / 6 / 60 means 10 per minute with a burst of 10.\n* Day 13 decided that {{premium}} and {{business}} are account types, not roles, and that they are not in the token. The gateway has no way to see them.\n* Too strict also hurts: an attacker can lock a real customer out by failing their login on purpose. A short lock limits the damage.\n\n*Verify*\n* Recalculate every gateway row with the formula; the per-minute numbers match.\n* Work through three cases and write the result: 500 students behind one campus IP log in at 09:00; one IP tries 1,000 emails with one password each; 1,000 IPs try one email.",
     "comments": []
   },
@@ -4858,7 +4858,7 @@
   {
     "key": "KAN-264",
     "type": "Subtask",
-    "summary": "T6. Align the old docs (~20 min)",
+    "summary": "T6. Align the old docs (~30 min)",
     "status": "To Do",
     "statusCategory": "new",
     "priority": "Medium",
@@ -4869,7 +4869,7 @@
       "Sprint 3"
     ],
     "resolved": null,
-    "description": "*Create/modify*: {{docs/security/security-overview.md}}, {{docs/api/core-endpoints.md}}, {{docs/services/api-gateway/overview.md}}, {{docs/security/authorization-design.md}}, {{learning/QUICK_REFERENCE.md}}, {{docs/DOCUMENTATION-MAP.md}}, {{docs/implementation/step-by-step-guide.md}}\n\n*Requirements*\n* {{security-overview.md}}, \"Rate Limiting\": replace the sliding-window code and the tier table with a short summary that links to the new doc.\n* {{core-endpoints.md}}, \"Rate-limit tiers\": the numbers from T2, with a link.\n* {{api-gateway/overview.md}}: a note at \"Rate Limiting\" that the new doc wins.\n* {{authorization-design.md}}, \"Docs still to align\": mark the Day 14 line as settled.\n* {{QUICK_REFERENCE.md}}: the Redis example is titled token bucket but is a counter. Fix the label or the example.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* {{docs/implementation/step-by-step-guide.md}}: the global filter {{rateLimiter()}} with the comment \"before auth\" doesn't run before authentication. Correct it.\n* In the new doc, a \"To fix on the gateway day\" list: route limits in the YAML, the IP limit as its own {{WebFilter}} before Spring Security (a gateway filter always runs after it), the user limit as {{RequestRateLimiter}} on the routes, {{X-Request-ID}} set before both so a {{429}} carries it, {{Retry-After}} and the body on {{429}}, header names, the Redis memory policy in {{docker-setup.md}}.\n\n*Hint*\n* Change only what contradicts today's decisions. The gateway YAML itself is rewritten on the gateway day; today it only needs the note and the list.\n* Look at the {{QUICK_REFERENCE.md}} example once more: {{expire}} runs on every request. What happens to a client that never stops calling?\n\n*Verify*\n* {{grep -rnE \"20/s|5/15min|Premium User\" docs/}} finds no limit that contradicts the new doc.\n* Every DONE WHEN point on the story has a section you can point to.",
+    "description": "*Create/modify*: {{docs/security/security-overview.md}}, {{docs/api/core-endpoints.md}}, {{docs/services/api-gateway/overview.md}}, {{docs/security/authorization-design.md}}, {{learning/QUICK_REFERENCE.md}}, {{docs/DOCUMENTATION-MAP.md}}, {{docs/api/api-standards.md}}, {{docs/security/jwt-design.md}}, {{docs/services/iam/overview.md}}, {{docs/implementation/step-by-step-guide.md}}\n\n*Requirements*\n* {{security-overview.md}}, \"Rate Limiting\": replace the sliding-window code and the tier table with a short summary that links to the new doc.\n* {{core-endpoints.md}}, \"Rate-limit tiers\": the numbers from T2, with a link.\n* {{api-gateway/overview.md}}: a note at \"Rate Limiting\" that the new doc wins.\n* {{authorization-design.md}}, \"Docs still to align\": mark the Day 14 line as settled.\n* {{QUICK_REFERENCE.md}}: the Redis example is titled token bucket but is a counter. Fix the label or the example.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* {{docs/implementation/step-by-step-guide.md}}: the global filter {{rateLimiter()}} with the comment \"before auth\" doesn't run before authentication. Correct it.\n* Lock rules from T2 (read them first; they change earlier decisions):\n** {{core-endpoints.md}} (login and 2a) and {{api-standards.md}}: {{403}} {{/problems/user-locked}} is for suspended users only. A user locked by failed attempts gets {{401}} {{/problems/invalid-credentials}}.\n** {{jwt-design.md}}, refresh step 7 and the 2FA attempt rules: {{locked_until}} blocks login, not refresh. Suspended still revokes the session.\n** {{iam/overview.md}}: lock time 30 min → 15 min, no password check while locked, counter raised in one statement.\n* {{core-endpoints.md}}: {{GET /v1/transfers/{transfer_id}}} moves from the financial to the default limit.\n* In the new doc, a \"To fix on the gateway day\" list: route limits in the YAML, the IP limit as its own {{WebFilter}} before Spring Security (a gateway filter always runs after it), the user limit as {{RequestRateLimiter}} on the routes, {{X-Request-ID}} set before both so a {{429}} carries it, {{Retry-After}} and the body on {{429}}, header names, the Redis memory policy in {{docker-setup.md}}.\n\n*Hint*\n* Change only what contradicts today's decisions. The gateway YAML itself is rewritten on the gateway day; today it only needs the note and the list.\n* Look at the {{QUICK_REFERENCE.md}} example once more: {{expire}} runs on every request. What happens to a client that never stops calling?\n\n*Verify*\n* {{grep -rnE \"20/s|5/15min|Premium User\" docs/}} finds no limit that contradicts the new doc.\n* Every DONE WHEN point on the story has a section you can point to.",
     "comments": []
   },
   {
