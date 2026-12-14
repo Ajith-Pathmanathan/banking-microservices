@@ -7,8 +7,8 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 |---|---|
 | Done | 83 |
 | In progress | 1 |
-| To do | 170 |
-| **Total** | 254 |
+| To do | 173 |
+| **Total** | 257 |
 
 **Roadmap days done**: 19 / 128
 
@@ -37,7 +37,7 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 | KAN-27 | Day 11: API Design - RESTful Standards | Done | Sprint 2 | v0.1 Foundation |
 | KAN-28 | Day 12: Authentication Design - JWT Strategy | Done | Sprint 2 | v0.1 Foundation |
 | KAN-29 | Day 13: Authorization Design - RBAC vs ABAC | Done | Sprint 3 | v0.1 Foundation |
-| KAN-30 | Day 14: Rate Limiting & DDoS Protection | In Progress | Sprint 3 | v0.1 Foundation |
+| KAN-30 | Day 14: Rate Limiting & DDoS Protection | In Review | Sprint 3 | v0.1 Foundation |
 | KAN-31 | Day 15: Audit Logging Design | To Do | Sprint 3 | v0.1 Foundation |
 | KAN-32 | Day 16: IAM - User Registration | To Do | Sprint 3 | v0.2 Core Services |
 | KAN-33 | Day 17: IAM - Email Verification | To Do |  | v0.2 Core Services |

@@ -530,7 +530,7 @@
     "key": "KAN-30",
     "type": "Story",
     "summary": "Day 14: Rate Limiting & DDoS Protection",
-    "status": "In Progress",
+    "status": "In Review",
     "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
@@ -4888,6 +4888,63 @@
     "sprints": [],
     "resolved": null,
     "description": "Advanced pass for Day 14 (story KAN-30). Waits in the backlog until the 120 days are done; run {{/day-task 14 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Edge protection: WAF and DDoS provider setup (Cloudflare, AWS Shield), hiding the origin\n* Partner tier with API keys, contracts and quotas\n* CAPTCHA and progressive delays before a lock (basics on Day 72)\n* Credential-stuffing detection across many IPs and many emails\n* Concurrency limits and load shedding by priority (payments before reports)\n* Cost-based limits: expensive endpoints take more tokens\n* Adaptive limits that follow the health of the services\n* Local fallback limiter in each gateway instance when Redis is down\n* Redis high availability, Redis Cluster and limits across regions\n* Rate limits and bulkheads between internal services\n* Load tests that prove the limits, and failure tests with Redis stopped\n* Metrics, alerts and a runbook for an attack in progress\n* Standard RateLimit headers once the IETF draft becomes an RFC\n* ADR for the rate-limiting decision",
+    "comments": []
+  },
+  {
+    "key": "KAN-266",
+    "type": "Task",
+    "summary": "Day 14 (advanced): Login lock that can't be used against the customer",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-14",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Severity*: 🟡 Advanced · *Found in*: Day 14 review, F9 · *Where*: {{docs/security/rate-limiting.md}}, \"In the services\"\n\nh3. What's wrong\nThe lock after 5 wrong passwords can be turned against the customer. After a lock ends, one more wrong password locks again, so one request per 15 minutes keeps a customer out. One IP may try 10 logins a minute, so it can keep about 150 customers locked.\nThere is also no final stop: about 96 guesses a day are allowed forever. NIST SP 800-63B-4 (3.2.2) allows at most 100 consecutive failed attempts before that password must be disabled.\n\nh3. Why it matters\nAn attacker with a list of customer emails can stop them from logging in for days. The support line is flooded, and real fraud hides in the noise.\n\nh3. How to fix\n* Device cookie: after a completed login, give the browser or app a signed cookie. Failed attempts _without_ a known device count separately, so an attacker's failures don't lock the customer's own phone.\n* Waiting time that grows with each lock, and a CAPTCHA before the lock.\n* After 100 failures in a row: disable the password until it is reset. Write down how that is kept from becoming the same attack again.\n* Alert when many users are locked in a short time.\n\nh3. Learn more\n* [NIST SP 800-63B-4, 3.2.2 Rate limiting|https://pages.nist.gov/800-63-4/sp800-63b.html]\n* [OWASP: slow down online guessing attacks with device cookies|https://owasp.org/www-community/Slow_Down_Online_Guessing_Attacks_with_Device_Cookies]\n* Roadmap Day 72 (account takeover defence) builds the basics",
+    "comments": []
+  },
+  {
+    "key": "KAN-267",
+    "type": "Task",
+    "summary": "Day 14 (advanced): Replace the retired ingress-nginx",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-14",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Severity*: 🟡 Advanced · *Category*: Architecture (system) · *Found in*: Day 14 review, F10 · *Where*: {{docs/infrastructure/kubernetes/kubernetes-deployment.md}}, \"Ingress\"\n\nh3. What's wrong\nThe deployment plan uses ingress-nginx. The project is retired: its repository is archived (last push March 2026), so it gets no more security fixes.\n\nh3. Why it matters\nThe ingress is the first thing the internet reaches, and it handles our TLS keys. A new vulnerability there would stay open. An auditor would also flag unsupported software (PCI DSS requirement 6.3.3 asks for security patches).\nIt also affects Day 14: the client IP is read from {{X-Forwarded-For}}, and every ingress fills that header in its own way.\n\nh3. How to fix\n* Compare the Kubernetes Gateway API (with Envoy Gateway, NGINX Gateway Fabric or Traefik) with a cloud load balancer. Record the choice as an ADR.\n* Check how the new one sets {{X-Forwarded-For}}: does it replace or append? Set the number of trusted proxies to match, and test with a faked header.\n* Do it before roadmap Day 95 (Ingress, TLS, and the Gateway).\n\nh3. Learn more\n* [Kubernetes Gateway API|https://gateway-api.sigs.k8s.io/]",
+    "comments": []
+  },
+  {
+    "key": "KAN-268",
+    "type": "Task",
+    "summary": "Day 14 (advanced): Tests for rate limits, Redis failure and the login lock",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-14",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Severity*: 🟡 Advanced · *Category*: Tests · *Found in*: Day 14 review, F11. Day 14 was a design day, so no tests were planned. Write these with the gateway and IAM code.\n\n|| Test class || Test case || Scenario || Why ||\n| {{IpRateLimitWebFilterIT}} | {{login_when11thCallFromOneIp_then429}} | 11 quick logins, real Redis | Proves the numbers and that the body and {{Retry-After}} exist |\n| {{IpRateLimitWebFilterIT}} | {{badTokens_whenFlooded_then429BeforeAuthentication}} | 700 calls with a forged token | Proves the filter runs before Spring Security |\n| {{IpRateLimitWebFilterIT}} | {{fakedForwardedFor_thenSameBucket}} | A new {{X-Forwarded-For}} value on every call | The limit can't be avoided with a fake IP |\n| {{UserRateLimitFilterIT}} | {{oneUser_whenCallingSeveralRoutes_thenOneBucket}} | Accounts and transactions mixed | One limit per user, not per route |\n| {{UserRateLimitFilterIT}} | {{twoGateways_thenSharedLimit}} | Two instances, one Redis | Atomic counting |\n| {{RedisFailureIT}} | {{transfer_whenRedisStopped_then503}} and {{balance_whenRedisStopped_then200}} | Redis container stopped | Closed for money, open for reads |\n| {{RedisFailureIT}} | {{transfer_whenRedisMemoryFull_then503}} | {{maxmemory}} 1 MB, {{noeviction}} | Day 14 review F1 |\n| {{RedisFailureIT}} | {{balance_whenRedisHangs_thenAnswersQuickly}} | Redis paused | The 100 ms timeout works |\n| {{LoginLockIT}} | {{fiveWrongPasswords_thenLockedAndCommitted}} | Read the row in a new transaction | The count survives the exception |\n| {{LoginLockIT}} | {{parallelWrongPasswords_thenEachCounted}} | 20 threads, one user | No lost update |\n| {{LoginLockIT}} | {{correctPasswordWhileLocked_thenSame401}} | Locked user | No oracle |\n| {{LoginLockIT}} | {{refreshWhileLocked_thenStillWorks}} | Locked user with an open session | The lock doesn't sign anyone out |",
     "comments": []
   }
 ]
