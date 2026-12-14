@@ -4,7 +4,8 @@ How often a caller may call, and what happens above that. `docs/security/jwt-des
 calling?" and `docs/security/authorization-design.md` "may they do this?"; this doc answers "may they do it
 **this often**?".
 
-Sections: [Layers](#layers) · [Algorithm](#algorithm) · [Limits](#limits) · [The 429 response](#the-429-response)
+Sections: [Layers](#layers) · [Algorithm](#algorithm) · [Limits](#limits) · [The 429 response](#the-429-response) ·
+[Redis keys](#redis-keys) · [When Redis is down](#when-redis-is-down)
 
 ---
 
@@ -264,3 +265,97 @@ The built-in `RequestRateLimiter` returns `429` with an **empty body and no `Ret
 - **CORS for browsers.** JavaScript can read these headers only if they are listed in `Access-Control-Expose-Headers`. The
   `429` of the IP limit also needs the CORS headers themselves, and it is sent before the gateway's `globalcors`
   runs. Without them the web app sees a network error instead of a `429`.
+
+---
+
+## Redis keys
+
+The gateway has **its own Redis**. Only the gateway reads or writes it.
+
+| Key | Example | Value | TTL | Written by |
+|---|---|---|---|---|
+| `request_rate_limiter.{<limit>.<ip>}.tokens` | `request_rate_limiter.{ip-login.203.0.113.7}.tokens` | Tokens left | See below | Rate limiter script, on every request |
+| `request_rate_limiter.{<limit>.<ip>}.timestamp` | `request_rate_limiter.{ip-login.203.0.113.7}.timestamp` | Time of the last refill, Unix seconds | Same | Same |
+| `request_rate_limiter.{<limit>.<sub>}.tokens` and `.timestamp` | `request_rate_limiter.{user-default.8f14e45f-ceea-467f-a8c1-3b2d9e0f7a61}.tokens` | Same two values | See below | Same |
+| `revoked:sid:<sid>` | `revoked:sid:5a9d3e7c-1b4f-4c2a-8e6d-0f9b7a3c5e21` | `1` | 960 s | Consumer of `session.revoked` ([deny-list](jwt-design.md#v1-strategy-for-issued-access-tokens-deny-list-by-sid)) |
+
+- **The name format is Spring's**, so its tested script can be used unchanged. We choose only the part in braces.
+- **The braces are a hash tag.** In a Redis Cluster they keep both keys of a bucket on one node, which a script needs.
+- **`<limit>` is our limit's name, not the route's ID.** Spring's `RequestRateLimiter` filter puts the *route ID* there,
+  so a user would get a separate 100 per minute on every route. Our own small filter calls the same
+  `RedisRateLimiter` and passes the limit's name. We need that filter anyway for the `429` body.
+- **Spring Cloud Gateway 4.2 or later is required.** In 4.1 this part is missing from the key, so `ip-login` and
+  `ip-all` would share one bucket. The gateway overview still pins 4.1 (release train 2023.0.0).
+- **An IPv6 address is cut to its first 64 bits** (`2001:db8:1:2::/64`). One home connection usually gets that whole
+  range, so with full addresses one person would have billions of buckets.
+- **No email address, token or other client text in a key.** An IP address is personal data too, but it is gone after
+  at most 2 minutes. IAM's "3 emails per hour" counter lives in IAM's own Redis; its key must use a hash.
+
+### TTL
+
+```
+TTL = 2 × burstCapacity ÷ replenishRate     (seconds, set again on every request)
+```
+
+| Limit | Empty → full | TTL |
+|---|---|---|
+| `ip-login` | 60 s | 120 s |
+| `ip-register` | 60 s | 120 s |
+| `ip-auth` | 60 s | 120 s |
+| `ip-all` | 12 s | 24 s |
+| `user-default` | 18 s | 36 s |
+| `user-financial` | 30 s | 60 s |
+
+**Why a bucket may expire:** a missing bucket counts as full. Even an empty one is full again after half its TTL, so
+when the key disappears nobody gains a request. Without a TTL, every IP that ever called us would stay in memory.
+
+### Why one script, not `GET` then `SET`
+
+Two gateway instances could both `GET` "6 tokens left", both accept a login that costs 6, and both `SET` 0. Two
+logins passed on one login's tokens. Redis runs a Lua script **atomically**: nothing else runs between its read and
+its write. The script also uses the clock of Redis, so gateway instances with different clocks still agree.
+
+### Where the client IP comes from
+
+In Kubernetes every connection to the gateway comes from the ingress. Using the connection's address
+(`getRemoteAddress()`) would put **all customers into one bucket**. The real IP is in `X-Forwarded-For`, but a client
+can write anything into that header too.
+
+1. **Trust exactly the proxies we run.** Each proxy appends the address it saw at the *end*, so with one proxy the last
+   entry is the true one: `XForwardedRemoteAddressResolver.maxTrustedIndex(1)`. Never `trustAll()`: it takes the
+   *first* entry, which an attacker can fill in, and so gets a new bucket for every request.
+2. **The gateway must be reachable only through the ingress.** Otherwise a caller goes around it and writes the last
+   entry too. The gateway's `Service` becomes `ClusterIP`; today's `LoadBalancer` is a way around.
+3. **The number of proxies is configuration.** Local development has none, so it uses the connection's address.
+   Adding an edge provider later makes it 2. A wrong number means either one shared bucket or a fake IP.
+
+### Memory: `noeviction`
+
+| Policy | When memory is full | Effect on the deny-list |
+|---|---|---|
+| `allkeys-lru` (in `docker-setup.md` today) | Deletes keys that weren't used recently | ❌ Can delete `revoked:sid:…`: **a logged-out or stolen session works again**, and nothing reports it |
+| **`noeviction`** ✅ | Refuses writes; reads still work | Existing entries stay. New ones fail loudly, so the consumer retries and an alert fires |
+
+`allkeys-lru` is right for a cache, where a lost key only costs a slower read. A lost key here is a security hole.
+The policy applies to a whole Redis instance, which is why the gateway can't share one with caches. The cost:
+when memory is full, the rate limiter can't write either and behaves as if Redis were down. So alert at 75% of
+`maxmemory`, well before that. Keep `appendonly yes`: a restart must not forget the revoked sessions.
+
+---
+
+## When Redis is down
+
+The gateway then can't count requests and can't see revoked sessions.
+
+| Group | Decision | Why |
+|---|---|---|
+| **Login, register and the other `/v1/auth/**`** | **Open** | Refusing would mean nobody can log in. The important barrier still stands: the lock after 5 wrong passwords is in **PostgreSQL**. We lose the slowdown per IP, so one IP can try many emails at full speed meanwhile |
+| **Reads, and `POST /v1/accounts`** | **Open** | Decided in [`jwt-design.md`](jwt-design.md#v1-strategy-for-issued-access-tokens-deny-list-by-sid): a Redis outage must not hide everyone's balance. Worst case: a revoked session reads for up to 16 min |
+| **`POST /v1/transfers`, `POST /v1/payments`** | **Closed**: `503` `/problems/service-unavailable` with `Retry-After: 10` | Also decided there. A revoked token must never move money. The client retries with the same `X-Idempotency-Key` |
+
+- **Open is not silent.** Every request let through without a check is counted in a metric, and an alert fires at once.
+- **`503`, not `429`**, for the closed group: the customer did nothing wrong.
+- **Slow is worse than down.** Spring's limiter lets requests through only when Redis returns an *error*. The default
+  timeout of the Redis client is **60 seconds**, so a hanging Redis would hang every request. Set
+  `spring.data.redis.timeout` to 100 ms; after that it counts as down.
+- **IAM's Redis is a separate one.** If that is down, logins with 2FA fail, because the `mfa_token` is stored there.
