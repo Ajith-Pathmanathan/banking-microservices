@@ -4968,8 +4968,8 @@
     "key": "KAN-270",
     "type": "Subtask",
     "summary": "T2. List what must be audited (~25 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-31",
@@ -4977,7 +4977,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-17T02:29:17.101+0530",
     "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"What must be audited\"\n\n*Requirements*\n* One table, grouped by service: action, when it is written (success, denied, failed), and whether before/after is needed. It covers at least:\n** IAM: registration, login (both results), lock, logout, password and 2FA changes, role changes, suspension, break-glass\n** Account: opened, status change, holder added or removed\n** Ledger: journal entry posted, correction (reversal)\n** Transaction and Payment: created, completed, failed, sent to review, approved, rejected\n** Audit: somebody read the audit log\n* The rule for *reads*: staff reading customer data is always recorded; a customer reading their own data is not. Give the reason for each.\n* What is *not* audited, with the reason: health checks, {{429}} responses, the customer's own reads.\n* How events reach Audit: which come from the normal domain topics, and which go to {{banking.audit.events}} because no domain event exists (a read changes nothing).\n* For each of these two ways: what happens if the event can't be saved?\n\n*Hint*\n* Start from the mutations in the permission matrix ({{authorization-design.md}}) and tick them off. Every row that changes something needs an event.\n* Both ways use the outbox. For a staff read, the order is: save the event, then return the data.\n\n*Verify*\n* Take the {{POST}} endpoints in {{core-endpoints.md}}: each one has a row in your table.\n* Pick three questions an auditor would ask, for example \"who changed this customer's role?\", and name the row that answers each.",
     "comments": []
   },
