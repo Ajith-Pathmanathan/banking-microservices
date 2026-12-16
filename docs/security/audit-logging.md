@@ -2,7 +2,7 @@
 
 What the bank records about every important action, so that "who did this, when, and why?" always has an answer.
 
-Sections: [The audit event](#the-audit-event)
+Sections: [The audit event](#the-audit-event) · [What must be audited](#what-must-be-audited)
 
 ---
 
@@ -87,7 +87,8 @@ format. The envelope says what happened, when and where; `data` holds the rest. 
 > **Only the fields that changed, and only if they are allowed in the log.**
 
 - **Something was created**: `before` is `null`; `after` has the few fields that matter for the question "what was created?".
-- **Nothing changed** (denied, failed): both are `null`.
+- **Nothing changed** (a refused request, or one that failed at once): both are `null`. A transfer that fails *later* did
+  change: its status went from `pending` to `failed`.
 - **Money** is a decimal string with its currency, as in `docs/api/api-standards.md`: `"amount": "100.00", "currency": "USD"`.
 - **The field may not be in the log, but its change matters** (a new email): its name with `"[redacted]"` on both sides:
   `{"email": "[redacted]"}`. The log shows *that* it changed, by whom and when.
@@ -232,5 +233,183 @@ No longer needed:
 | `reviewed_at`, `reviewed_by`, `review_notes` | They need an `UPDATE`. A review is a new event, like `break_glass.reviewed` |
 | `source_version` | Nobody sends it, and no question needs it |
 
-Staff **reads** go to `data_access_log`, as decided in
-[authorization-design.md](authorization-design.md#what-the-audit-entry-contains).
+Successful **reads** by staff go to `data_access_log`, as decided in
+[authorization-design.md](authorization-design.md#what-the-audit-entry-contains). Refused reads go to `audit_events`, because
+`data_access_log` has no column for the result.
+
+---
+
+## What must be audited
+
+> **Every action that changes something is audited, whether it worked or not. So is every staff read of customer data, and
+> every refused attempt to read somebody else's.**
+
+How to read the table:
+
+- **Written when**: **S** = success, **D** = denied, **F** = failed ([the difference](#fields)).
+- **Before/after**: *new* = only `after`, because something was created. *name only* = the field's name with `"[redacted]"`.
+- **Topic**: where the **S** event goes. *domain* is the service's normal topic, *audit* is `banking.audit.events`.
+  **D and F always go to *audit***, except where the table says otherwise ([why](#how-events-reach-audit)).
+- The number after an endpoint is its number in `docs/api/core-endpoints.md`.
+
+### IAM (`banking.user.events`)
+
+| Action | `event_type` | Written when | Before/after | Topic |
+|---|---|---|---|---|
+| Register, `POST /v1/auth/register` (1) | `user.created` | S, F (email already used; the client is never told) | new | domain |
+| Email or phone verified | `user.verified` | S | Yes | domain |
+| KYC level changed | `user.kyc_completed` | S, F | Yes | domain |
+| Login, `POST /v1/auth/login` (2) and `mfa-verifications` (2a). S once, when the session is created. `details.step` says whether the password or the code was wrong | `user.logged_in` | S, D | No | domain |
+| Locked after 5 wrong passwords | `user.locked` | S | No. `details.locked_until` | domain |
+| Session ended: logout, logout-all, a reused refresh token, signed out by staff | `session.revoked` | S, D | No. `details.revoke_reason` | domain |
+| Password reset requested | `user.password_reset_requested` | S | No | domain |
+| Password changed or reset | `user.password_changed` | S, D | name only | domain |
+| 2FA turned on or off | `user.2fa_enabled`, `user.2fa_disabled` | S, D | Yes | domain |
+| Contact details changed | `user.contact_changed` | S, D, F | name only | domain |
+| Customer suspended or reinstated | `user.suspended`, `user.reactivated` | S, D, F | Yes | domain |
+| User closed | `user.closed` | S, D, F | Yes, with the role that was removed | domain |
+| Staff user created or disabled | `staff.created`, `staff.disabled` | S, D, F | new / Yes | domain |
+| Staff role or 2FA reset: proposed, rejected | `user.role_proposed`, `user.role_rejected`, `user.2fa_reset_proposed`, `user.2fa_reset_rejected` | S, D, F | No. `details` has the proposed role | domain |
+| Staff role or 2FA reset: approved, so it takes effect | `user.role_changed`, `user.2fa_reset` | S, D, F | Yes. `details.proposed_by` | domain |
+| [Break-glass](authorization-design.md#break-glass-access): each step | `break_glass.requested`, `.approved`, `.denied`, `.started`, `.ended`, `.reviewed` | S, D, F | No | domain |
+| A customer's profile read by staff | `user.viewed` | S, D | No | audit |
+
+`break_glass.denied` with `success` is a compliance officer who said no. `break_glass.approved` with `denied` is somebody
+who tried to approve and may not.
+
+### Account (`banking.account.events`)
+
+| Action | `event_type` | Written when | Before/after | Topic |
+|---|---|---|---|---|
+| Open an account, `POST /v1/accounts` (3) | `account.created` | S, D, F | new | domain |
+| Status change | `account.activated`, `.frozen`, `.unfrozen`, `.dormant`, `.closing`, `.closed` | S, D, F | Yes | domain |
+| Holder added or removed | `account.holder_added`, `account.holder_removed` | S, D, F | Yes: the holder's user ID and holder role | domain |
+| `primary` handed over | `account.primary_changed` | S, D, F | Yes | domain |
+| Beneficiary added or removed | `beneficiary.added`, `beneficiary.removed` | S, D, F | new / No. Never the name or account number | domain |
+| Account or balances read by staff, or a refused read by anyone | `account.viewed` | S (staff only), D | No. Never the balance | audit |
+
+### Ledger (`banking.ledger.events`)
+
+| Action | `event_type` | Written when | Before/after | Topic |
+|---|---|---|---|---|
+| Ledger account opened | `ledger_account.created` | S, F | new | domain |
+| Journal entry posted | `journal.created` | S, F | new: type, amount, currency, transfer or payment ID | domain |
+| Correction (reversal). It is a new entry, so the event has the same name | `journal.created` with `after.entry_type = "reversal"` and `after.reversal_of` | S, F | new. `reason` is required | domain |
+| Hold placed, released or captured | `hold.created`, `hold.released`, `hold.captured` | S, F | new / Yes | domain |
+| Daily reconciliation | `reconciliation.completed` | S, F (the books don't balance) | No. `details` has the number of differences | domain |
+
+Only services call the Ledger, so the actor is a service or a job. The customer is found through `trace_id` and the transfer or payment ID.
+
+### Transaction and Payment (`banking.transaction.events`, `banking.payment.events`)
+
+| Action | `event_type` | Written when | Before/after | Topic |
+|---|---|---|---|---|
+| Create, `POST /v1/transfers` (8), `POST /v1/payments` (10) | `transfer.created`, `payment.created` | S, D, F | new | domain |
+| Sent to review | `transfer.review_requested`, `payment.review_requested` | S | No: it was created as `pending_review`. `details.rules`, e.g. `["AR-1"]` | domain |
+| Approved or rejected by compliance | `transfer.approved`, `.rejected`, `payment.approved`, `.rejected` | S, D, F | Yes | domain |
+| Nobody decided within 72 h (the job) | `transfer.review_expired`, `payment.review_expired` | S | Yes | domain |
+| Payment sent to the network | `payment.submitted` | S | Yes | domain |
+| Completed | `transfer.completed`, `payment.settled` | S | Yes | domain |
+| Failed after it was created | `transfer.failed`, `payment.failed` | F | Yes, `error_code` = `failure_reason` | **domain**: the transfer really did change |
+| Scheduled transfer cancelled | `transfer.cancelled` | S, D, F | Yes | domain |
+| Payment returned or refunded | `payment.returned`, `payment.refunded` | S | Yes | domain |
+| Transfer, payment or history read by staff, or a refused read by anyone | `transfer.viewed`, `payment.viewed`, `transactions.viewed` | S (staff only), D | No | audit |
+
+A rejected or expired review is itself the end of the transfer. There is no second `transfer.failed`.
+
+### Notification, Audit and the gateway
+
+| Service | Action | `event_type` | Written when | Before/after | Topic |
+|---|---|---|---|---|---|
+| Notification | Preferences changed. Switching off the security alerts is what a thief does first | `notification.preferences_changed` | S, D | Yes | audit |
+| Notification | Device added or removed | `notification.device_added`, `.device_removed` | S, D | No. Never the push token | audit |
+| Audit | **Somebody searched, read or exported the audit log** | `audit.viewed`, `audit.exported` | S, D | No. `details` has the filters and the number of results | none: written directly |
+| Gateway | Valid token, but not the permission for this route (`403`) | `route.refused` | D | No. `details` has the method and the route pattern | audit |
+
+### Reads: staff always, customers never
+
+- **Staff reading customer data is always recorded**, also when the read is allowed. There is no ownership check that could
+  stop them, so the record is the only control. It finds the employee who looks up a neighbour. Reasons for normal
+  support reads are KAN-257.
+- **A customer reading their own data is not recorded.** It is their own data, so there is nothing to prove. It would be by far
+  the largest part of the log, and would hide the rest.
+- **A refused read is always recorded, for customers too.** One is a mistyped link. Five in a minute is somebody trying IDs.
+
+One request is one event, also when it returns a list. Then `resource.id` is `null` and `resource.owner_id` says whose list it was.
+
+### What is not audited
+
+| What | Why not | Where it is instead |
+|---|---|---|
+| Health checks and metrics | No person, no customer data, every few seconds | Nowhere |
+| `429` responses | An attacker could fill the audit log with them. The result of an attack on a login *is* recorded: `user.locked` | Metrics |
+| `400` responses | The request was malformed, so nobody decided anything | Application log |
+| `401` for a missing or expired token | Normal every 15 minutes, and we don't know who it is | Application log, metrics |
+| The customer's own successful reads | See above | Application log |
+| `POST /v1/auth/refresh` that works | Not a new login: the same session continues. A *reused* token is recorded as `session.revoked` | `refresh_tokens` |
+| A replayed answer (same `X-Idempotency-Key`) | Nothing happened the second time | Application log |
+| Service-to-service reads (`GetUser`, `ValidateOwnership`, `GetBalance`) | Part of a request that is recorded itself | Traces, by `trace_id` |
+| `balance.updated`, `transfer.processing` | The first has balances in it and repeats `journal.created`; the second is a step, not a result | Kafka only |
+| Notifications sent, and read markers | Not evidence about money or access | Notification Service |
+| An `admin` listing staff users | No customer data. Changes to staff are recorded | Application log |
+
+### How events reach Audit
+
+| | Way 1: the domain topic | Way 2: `banking.audit.events` |
+|---|---|---|
+| **For** | Something **changed**: an account was frozen, a transfer failed | **Nothing changed**, so no domain event exists: staff reads, refused actions, actions that failed at once |
+| **Who reads it** | Audit, and others such as Notification | Only Audit |
+| **How** | Outbox, in the same transaction as the change | Outbox, in its own short transaction |
+
+**Why refused actions never go to a domain topic**: a refused transfer is `transfer.created` with `denied`. Notification reads
+the domain topic and could tell the customer "your transfer was created". So domain topics have only things that happened.
+The exception on purpose is Notification's own two events: no other service needs them, so they use way 2, but in the
+same transaction as the change.
+
+**One event serves everyone.** A domain event has the fields from [The audit event](#fields) plus what other consumers need. Audit
+**copies only the fields it knows** and drops the rest. `user.created` contains an email for the welcome message; it must
+not get into the log. An event without a required field goes to the dead letter queue, with an alert.
+
+**Two special cases:**
+
+- **Audit itself** writes `audit.viewed` straight into its own table, and then returns the data. A trip through Kafka adds
+  nothing. Writing this event doesn't create another one, so there is no endless loop.
+- **The gateway** has no database and so no outbox. It sends `route.refused` directly to Kafka. If that fails, the event is
+  lost and only the application log has it. The request is refused either way.
+
+### If the event can't be saved
+
+| Situation | What happens | Why |
+|---|---|---|
+| **Way 1**: a change, and the outbox row can't be written | Everything is rolled back → `503` `/problems/service-unavailable`. **No event, no change** | Otherwise money could move without a record |
+| **Way 2**: a staff read | The order is: save the event, **then** return the data. Can't be saved → `503`, and no data. **No event, no access** | The same rule as for [break-glass](authorization-design.md#no-audit-entry-no-access), now for every staff read |
+| **Way 2**: a refused or failed action | The answer stays the same (`403`, `422`, …). Error log with the `trace_id`, and an alert | There is nothing to roll back. Changing the answer wouldn't bring the event back |
+| **Both**: saved in the outbox, but Kafka or Audit is down | The customer notices nothing. The event waits and arrives later, with the time of the action | That is what the outbox is for |
+| **Both**: it arrives twice | Stored once, by `event_id` (KAN-256) | The outbox delivers *at least* once |
+
+**So v1 can lose an event only about something that did *not* happen**: a refused or failed action, including `route.refused`.
+A change or a staff read is never without its event.
+
+For a `409` or `422`, the event goes into the same short transaction that stores the answer for the idempotency key
+(`docs/patterns/idempotency.md`).
+
+### Questions an auditor asks
+
+| Question | Event | Where in it |
+|---|---|---|
+| Who changed this user's role? | `user.role_changed` | `actor.id` approved it, `details.proposed_by` proposed it; `before` and `after` have the roles |
+| Who looked at this customer's account in December? | `account.viewed` | `actor.id`, searched by `resource.owner_id` and time |
+| Who released this 15,000 USD transfer, and why was it stopped? | `transfer.approved`, `transfer.review_requested` | `actor.id` and `reason`; `details.rules` |
+| Did anybody try to open accounts that aren't theirs? | `account.viewed` with `denied` | Many events with the same `actor.id` |
+| Who has read the audit log? | `audit.viewed` | `actor.id`, `details` |
+
+### Names that change in older docs
+
+| Old name | Now | Why |
+|---|---|---|
+| `user.login_success`, `user.login_failed` | `user.logged_in` with `success` or `denied` | The name says what was tried; the result is a field |
+| `transaction.initiated`, `.completed`, `.failed` | `transfer.created`, `.completed`, `.failed` | The resource is called `transfer` in the API |
+| `payment.initiated`, `payment.completed` | `payment.created`, `payment.settled` | The same, and `settled` is the status in the API |
+| `transaction.reversed` | `journal.created` with `reversal_of` | A correction is a new journal entry |
+
+Notification listens to `transaction.completed` today, so its list changes in the same step.
