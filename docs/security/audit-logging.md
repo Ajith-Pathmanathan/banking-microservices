@@ -2,7 +2,8 @@
 
 What the bank records about every important action, so that "who did this, when, and why?" always has an answer.
 
-Sections: [The audit event](#the-audit-event) · [What must be audited](#what-must-be-audited)
+Sections: [The audit event](#the-audit-event) · [What must be audited](#what-must-be-audited) ·
+[Nobody can change it](#nobody-can-change-it)
 
 ---
 
@@ -324,6 +325,8 @@ A rejected or expired review is itself the end of the transfer. There is no seco
 | Notification | Preferences changed. Switching off the security alerts is what a thief does first | `notification.preferences_changed` | S, D | Yes | audit |
 | Notification | Device added or removed | `notification.device_added`, `.device_removed` | S, D | No. Never the push token | audit |
 | Audit | **Somebody searched, read or exported the audit log** | `audit.viewed`, `audit.exported` | S, D | No. `details` has the filters and the number of results | none: written directly |
+| Audit | Status of a compliance report or an investigation changed (designed with CTR and SAR, advanced pass) | `compliance.status_changed` | S, D, F | Yes | none: written directly |
+| The service that was wrong | An earlier event was wrong ([how](#when-an-audit-event-is-wrong)) | `audit.corrected` | S | Yes: the wrong and the right values | audit |
 | Gateway | Valid token, but not the permission for this route (`403`) | `route.refused` | D | No. `details` has the method and the route pattern | audit |
 
 ### Reads: staff always, customers never
@@ -372,7 +375,7 @@ not get into the log. An event without a required field goes to the dead letter 
 
 **Two special cases:**
 
-- **Audit itself** writes `audit.viewed` straight into its own table, and then returns the data. A trip through Kafka adds
+- **Audit itself** writes its own events straight into its own table; for `audit.viewed`, before it returns the data. A trip through Kafka adds
   nothing. Writing this event doesn't create another one, so there is no endless loop.
 - **The gateway** has no database and so no outbox. It sends `route.refused` directly to Kafka. If that fails, the event is
   lost and only the application log has it. The request is refused either way.
@@ -413,3 +416,101 @@ For a `409` or `422`, the event goes into the same short transaction that stores
 | `transaction.reversed` | `journal.created` with `reversal_of` | A correction is a new journal entry |
 
 Notification listens to `transaction.completed` today, so its list changes in the same step.
+
+---
+
+## Nobody can change it
+
+Two goals that are easy to mix up:
+
+- **Prevent**: the change is refused. Rights, triggers and WORM storage do this.
+- **Notice**: the change happens, but we can prove it afterwards. A hash chain does *only* this.
+
+### The options
+
+| Option | The application | A database administrator (owner or superuser) | Someone with the server | Cost |
+|---|---|---|---|---|
+| **Rights** (`GRANT` / `REVOKE`) ✅ v1 | **Stopped**, if it doesn't own the table | Not stopped: an owner can give itself every right back, and a superuser isn't checked at all | Not stopped | Almost none: two roles, no work at run time |
+| **A trigger** that refuses changes | Stopped | Stops a mistake, not a decision: the owner can switch the trigger off. A trigger for each row also doesn't see a `TRUNCATE` | Not stopped | A little: code to maintain, and it gets in the way when old data is removed |
+| **Hash chain**: each row contains the hash of the row before it | Not stopped, but noticed | Not stopped. **Noticed only if the newest hash is also kept somewhere else**; otherwise they calculate the whole chain again | The same | Medium: rows must be written one after the other, and a job must check the chain |
+| **WORM storage** (S3 Object Lock, compliance mode) | Stopped | Stopped: nobody can delete before the date, not even the account's root user | Stopped for the copy in S3, which is on another system | High: a second store, a delay before the copy exists, and a mistake can't be removed either |
+
+### The choice for v1: rights, with two roles
+
+| Role | Used by | May | Must never |
+|---|---|---|---|
+| **`audit_owner`** | Only the migrations (Flyway), as a separate step before the service starts. Later also the job that removes old partitions | Owns `audit_db` and every table in it | Be used by the running service. Its password isn't in the service's configuration or in its Vault path |
+| **`audit_app`** | The running Audit Service | The rights below, nothing else | Own anything, be a member of `audit_owner`, or be a superuser |
+
+**The rights of `audit_app`:**
+
+| Table | `SELECT` | `INSERT` | `UPDATE` | `DELETE` | `TRUNCATE` |
+|---|---|---|---|---|---|
+| `audit_events`, `data_access_log`, `login_attempts` (**evidence**) | ✅ | ✅ | — | — | — |
+| `compliance_events`, `suspicious_activities`, `generated_reports` (**work**: their status changes) | ✅ | ✅ | ✅ | — | — |
+| `report_definitions`, `retention_policies` (settings, changed by a migration) | ✅ | — | — | — | — |
+
+Once, as superuser:
+
+```sql
+CREATE ROLE audit_owner LOGIN PASSWORD '…';
+CREATE ROLE audit_app   LOGIN PASSWORD '…';
+CREATE DATABASE audit_db OWNER audit_owner;
+REVOKE ALL ON DATABASE audit_db FROM PUBLIC;
+GRANT CONNECT ON DATABASE audit_db TO audit_app;
+```
+
+In a migration, as `audit_owner`:
+
+```sql
+GRANT USAGE ON SCHEMA public TO audit_app;
+GRANT SELECT, INSERT ON audit_events, data_access_log, login_attempts TO audit_app;
+GRANT SELECT, INSERT, UPDATE ON compliance_events, suspicious_activities, generated_reports TO audit_app;
+GRANT SELECT ON report_definitions, retention_policies TO audit_app;
+```
+
+- **There is no `REVOKE` for the tables.** A new role has no rights, so we give only what is needed. A new table is closed until a
+  migration opens it.
+- **The service needs no `UPDATE` on the evidence.** An event that arrives twice is skipped with `ON CONFLICT DO NOTHING`, which works
+  with `SELECT` and `INSERT`. A review is a new event.
+- **`UPDATE` on the work tables is safe**, because each change of status is an event too. The evidence stays in `audit_events`.
+
+**Why rights and not a trigger?** The same decision as for the Ledger (migration V004): nothing to run and nothing to
+switch off. Against the application, a trigger adds nothing. Against an owner who wants to change something, it doesn't help.
+
+**Why not the roadmap's way?** Day 61 has `REVOKE UPDATE, DELETE … FROM audit_user` and two rules with `DO INSTEAD NOTHING`:
+
+- Today `audit_user` **owns** `audit_db`, so it would own the tables too. It could give itself the rights back, and `TRUNCATE` isn't even mentioned.
+- The rules make a forbidden `DELETE` answer `DELETE 0`, without an error. The bug stays hidden. It must fail loudly.
+
+### What stops it?
+
+| What happens | What stops it in v1 |
+|---|---|
+| A bug in the Audit Service runs an `UPDATE` | **The database**: `permission denied for table audit_events`. The service logs an error and raises an alert |
+| An attacker has the password of `audit_app` | **Changing and deleting: the database**, as above. But **nothing stops** them from *reading* the log or *adding* false events. They can't hide what is really there. Then: a new password (`secret-rotation.md`) |
+| An administrator deletes a row | **Nothing yet, and nobody would notice** |
+| Someone with the server changes the database files | **Nothing yet, and nobody would notice** |
+
+**What v1 does not protect against**: whoever has `audit_owner`, the superuser or the server can change the log without a trace. Day 62
+(hash chain, with a signed daily hash in a *separate* store) makes that **noticeable**, but not impossible. Only WORM storage, in the
+advanced pass, keeps a copy that they can't touch. Even a hash chain doesn't notice a false event that was *added* at the end.
+
+Until then, few people have the password of `audit_owner`, and no running service has it.
+
+### When an audit event is wrong
+
+For example, a bug in the Transaction Service wrote the wrong currency.
+
+1. The wrong event **stays**. Nobody edits it, not even to help.
+2. The service that wrote it sends a **new** event, `audit.corrected`, in the same release that fixes the bug:
+   `resource.type = "audit_event"`, `resource.id` = the `event_id` of the wrong event, `before` = the wrong values, `after` = the right ones,
+   and `reason` and `ticket`, which are both required here.
+3. A search that finds an event also shows its corrections. Both stay visible: what we wrote first, and what is right.
+
+There is no endpoint and no permission for this, on purpose. Otherwise `compliance` or an `admin` could "correct" the record of their
+own actions.
+
+**One case can't be solved like this**: something that should never have been in the log, such as a password. A new event doesn't
+remove it. A secret is changed at once, so that the logged value is worthless. Removing personal data is part of GDPR erasure
+(Day 63 and the advanced pass). The real protection is the [allow-list](#before-and-after) that keeps it out.
