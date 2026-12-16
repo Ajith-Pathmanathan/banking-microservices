@@ -4968,6 +4968,23 @@
     "key": "KAN-270",
     "type": "Subtask",
     "summary": "T2. List what must be audited (~25 min)",
+    "status": "In Progress",
+    "statusCategory": "indeterminate",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"What must be audited\"\n\n*Requirements*\n* One table, grouped by service: action, when it is written (success, denied, failed), and whether before/after is needed. It covers at least:\n** IAM: registration, login (both results), lock, logout, password and 2FA changes, role changes, suspension, break-glass\n** Account: opened, status change, holder added or removed\n** Ledger: journal entry posted, correction (reversal)\n** Transaction and Payment: created, completed, failed, sent to review, approved, rejected\n** Audit: somebody read the audit log\n* The rule for *reads*: staff reading customer data is always recorded; a customer reading their own data is not. Give the reason for each.\n* What is *not* audited, with the reason: health checks, {{429}} responses, the customer's own reads.\n* How events reach Audit: which come from the normal domain topics, and which go to {{banking.audit.events}} because no domain event exists (a read changes nothing).\n* For each of these two ways: what happens if the event can't be saved?\n\n*Hint*\n* Start from the mutations in the permission matrix ({{authorization-design.md}}) and tick them off. Every row that changes something needs an event.\n* Both ways use the outbox. For a staff read, the order is: save the event, then return the data.\n\n*Verify*\n* Take the {{POST}} endpoints in {{core-endpoints.md}}: each one has a row in your table.\n* Pick three questions an auditor would ask, for example \"who changed this customer's role?\", and name the row that answers each.",
+    "comments": []
+  },
+  {
+    "key": "KAN-271",
+    "type": "Subtask",
+    "summary": "T3. Choose how audit events are protected (~20 min)",
     "status": "Done",
     "statusCategory": "done",
     "priority": "Medium",
@@ -4977,24 +4994,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": "2026-12-17T02:29:17.101+0530",
-    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"What must be audited\"\n\n*Requirements*\n* One table, grouped by service: action, when it is written (success, denied, failed), and whether before/after is needed. It covers at least:\n** IAM: registration, login (both results), lock, logout, password and 2FA changes, role changes, suspension, break-glass\n** Account: opened, status change, holder added or removed\n** Ledger: journal entry posted, correction (reversal)\n** Transaction and Payment: created, completed, failed, sent to review, approved, rejected\n** Audit: somebody read the audit log\n* The rule for *reads*: staff reading customer data is always recorded; a customer reading their own data is not. Give the reason for each.\n* What is *not* audited, with the reason: health checks, {{429}} responses, the customer's own reads.\n* How events reach Audit: which come from the normal domain topics, and which go to {{banking.audit.events}} because no domain event exists (a read changes nothing).\n* For each of these two ways: what happens if the event can't be saved?\n\n*Hint*\n* Start from the mutations in the permission matrix ({{authorization-design.md}}) and tick them off. Every row that changes something needs an event.\n* Both ways use the outbox. For a staff read, the order is: save the event, then return the data.\n\n*Verify*\n* Take the {{POST}} endpoints in {{core-endpoints.md}}: each one has a row in your table.\n* Pick three questions an auditor would ask, for example \"who changed this customer's role?\", and name the row that answers each.",
-    "comments": []
-  },
-  {
-    "key": "KAN-271",
-    "type": "Subtask",
-    "summary": "T3. Choose how audit events are protected (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
-    "priority": "Medium",
-    "labels": [],
-    "parent": "KAN-31",
-    "fixVersions": [],
-    "sprints": [
-      "Sprint 3"
-    ],
-    "resolved": null,
+    "resolved": "2026-12-17T03:32:07.840+0530",
     "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"Nobody can change it\"\n\n*Requirements*\n* A comparison: rights in the database ({{GRANT}}/{{REVOKE}}), a trigger that refuses changes, a hash chain, and WORM storage. For each: whom does it stop (the application, a database administrator, someone with the server), and what does it cost?\n* The choice for v1. It names two database roles: one that owns the tables and runs the migrations, and one that the application uses, with the exact rights of each.\n* What v1 does *not* protect against, in one or two honest sentences, and which later day closes it.\n* How a mistake in an audit event is corrected without changing it.\n\n*Hint*\n* Today the init script makes {{audit_user}} the *owner* of {{audit_db}}. The Ledger already solved the same problem: look at {{services/ledger-service/src/main/resources/db/migration/V004__grants_ledger_app.sql}}.\n* {{UPDATE}}, {{DELETE}} and {{TRUNCATE}} are three separate rights.\n* Preventing a change and _noticing_ a change are two different goals. A hash chain only does the second.\n\n*Verify*\n* For each of these, your section says what stops it, or that nothing does yet: a bug in the Audit Service runs an {{UPDATE}}; an attacker has the application's database password; an administrator deletes a row.",
     "comments": []
   },
