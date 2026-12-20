@@ -483,6 +483,22 @@ switch off. Against the application, a trigger adds nothing. Against an owner wh
 - Today `audit_user` **owns** `audit_db`, so it would own the tables too. It could give itself the rights back, and `TRUNCATE` isn't even mentioned.
 - The rules make a forbidden `DELETE` answer `DELETE 0`, without an error. The bug stays hidden. It must fail loudly.
 
+### Tried out
+
+In a throwaway `postgres:15-alpine` (15.19), with a small table `audit_lab` owned by `audit_owner`:
+
+| Round | As | Command | Result |
+|---|---|---|---|
+| **1. Rights taken from the owner** | `audit_owner`, after `REVOKE UPDATE, DELETE … FROM audit_owner` | `UPDATE`, `DELETE` | Refused: `permission denied for table audit_lab` |
+| | | `TRUNCATE` | ❌ **Works**: the table is empty |
+| | | `GRANT UPDATE … TO audit_owner`, then `UPDATE` | ❌ **Works**: `UPDATE 1`, the row is changed |
+| **2. A role that isn't the owner** | `audit_app`, with only `SELECT` and `INSERT` | `INSERT`, `SELECT` | Works, as it should |
+| | | `UPDATE`, `DELETE`, `TRUNCATE` | Refused: `permission denied for table audit_lab` |
+| | | `DROP TABLE` | Refused: `must be owner of table audit_lab` |
+| | | `GRANT UPDATE … TO audit_app`, then `UPDATE` | Only a warning, `no privileges were granted`; the `UPDATE` is still refused |
+
+**Why round 1 failed**: the owner can always give itself a right back, and `TRUNCATE` is a separate right that the `REVOKE` didn't name.
+
 ### What stops it?
 
 | What happens | What stops it in v1 |
