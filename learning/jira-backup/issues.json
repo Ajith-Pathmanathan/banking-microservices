@@ -552,7 +552,7 @@
     "key": "KAN-31",
     "type": "Story",
     "summary": "Day 15: Audit Logging Design",
-    "status": "In Progress",
+    "status": "In Review",
     "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
@@ -4968,8 +4968,8 @@
     "key": "KAN-270",
     "type": "Subtask",
     "summary": "T2. List what must be audited (~25 min)",
-    "status": "In Progress",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-31",
@@ -4977,7 +4977,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-20T23:07:36.839+0530",
     "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"What must be audited\"\n\n*Requirements*\n* One table, grouped by service: action, when it is written (success, denied, failed), and whether before/after is needed. It covers at least:\n** IAM: registration, login (both results), lock, logout, password and 2FA changes, role changes, suspension, break-glass\n** Account: opened, status change, holder added or removed\n** Ledger: journal entry posted, correction (reversal)\n** Transaction and Payment: created, completed, failed, sent to review, approved, rejected\n** Audit: somebody read the audit log\n* The rule for *reads*: staff reading customer data is always recorded; a customer reading their own data is not. Give the reason for each.\n* What is *not* audited, with the reason: health checks, {{429}} responses, the customer's own reads.\n* How events reach Audit: which come from the normal domain topics, and which go to {{banking.audit.events}} because no domain event exists (a read changes nothing).\n* For each of these two ways: what happens if the event can't be saved?\n\n*Hint*\n* Start from the mutations in the permission matrix ({{authorization-design.md}}) and tick them off. Every row that changes something needs an event.\n* Both ways use the outbox. For a staff read, the order is: save the event, then return the data.\n\n*Verify*\n* Take the {{POST}} endpoints in {{core-endpoints.md}}: each one has a row in your table.\n* Pick three questions an auditor would ask, for example \"who changed this customer's role?\", and name the row that answers each.",
     "comments": []
   },
@@ -5002,8 +5002,8 @@
     "key": "KAN-272",
     "type": "Subtask",
     "summary": "T4. Try append-only permissions in Postgres (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-31",
@@ -5011,7 +5011,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-20T23:05:20.350+0530",
     "description": "*Create/modify*: {{docs/security/audit-logging.md}} — a short \"Tried out\" table with your results. Nothing else is kept.\n\n*Requirements*\n* Start a throwaway Postgres (the image from {{compose.yml}}; no port is opened):\n{code:bash}\ndocker run --rm -d --name audit-lab -e POSTGRES_PASSWORD=lab postgres:15-alpine\ndocker exec -it audit-lab psql -U postgres\n{code}\n* Create the two roles and one small table:\n{code:sql}\nCREATE ROLE audit_owner;\nCREATE ROLE audit_app;\nGRANT CREATE, USAGE ON SCHEMA public TO audit_owner;\nSET ROLE audit_owner;\nCREATE TABLE audit_lab (id int, action text);\n{code}\n* *Round 1, the wrong way*: still as {{audit_owner}}, insert a row and revoke {{UPDATE}} and {{DELETE}} from {{audit_owner}} itself. Then try {{UPDATE}}, {{TRUNCATE}}, and giving yourself {{UPDATE}} back.\n* *Round 2, the right way*: grant {{audit_app}} only {{SELECT}} and {{INSERT}}. Run {{SET ROLE audit_app}} and try {{INSERT}}, {{UPDATE}}, {{DELETE}}, {{TRUNCATE}} and {{DROP TABLE}}.\n* Write one line on why round 1 failed, then run {{docker stop audit-lab}}.\n\n*Hint*\n* {{RESET ROLE;}} brings you back to the superuser.\n* If {{audit_app}} tries to grant itself a right, Postgres only prints a warning (\"no privileges were granted\"). Test the {{UPDATE}} again to be sure.\n\n*Verify*\n* Round 1: the {{UPDATE}} is refused at first, but {{TRUNCATE}} empties the table, and after the {{GRANT}} the {{UPDATE}} works.\n* Round 2: only the {{INSERT}} works. The other four give an error.",
     "comments": []
   },
@@ -5019,8 +5019,8 @@
     "key": "KAN-273",
     "type": "Subtask",
     "summary": "T5. Decide storage and retention (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-31",
@@ -5028,7 +5028,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-20T23:45:51.738+0530",
     "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"Storage and retention\"\n\n*Requirements*\n* The storage steps for v1: what is hot, what is cold, and when data moves. Decide whether v1 needs the roadmap's three places or two.\n* One retention table: record type, how long in the database, how long in total, the reason. It covers: audit events about money, security events (logins, locks, roles), staff reads of customer data, break-glass, CTR and SAR records.\n* For each reason, say whether it is a *law or standard* (name it) or *our own choice*.\n* What happens at the end: who or what removes the data, if the application may not delete.\n\n*Hint*\n* TimescaleDB is an extension of PostgreSQL, not a second database. \"PostgreSQL for 90 days, then TimescaleDB\" moves data from a database to itself.\n* Two fixed points: PCI DSS 10.5.1 asks for at least 12 months, the latest 3 months immediately available; US bank records under the BSA are kept for 5 years. Longer periods, like 7 or 10 years, are usually a choice on top. Mark what you didn't verify.\n* Removing a whole month as a partition is the owner's job, not a {{DELETE}} by the application.\n\n*Verify*\n* Every row has a number and a reason, and no row is shorter than the two fixed points where they apply.\n* An auditor asks for a login from 4 months ago. Your section says where it is and how fast you can answer.",
     "comments": []
   },
@@ -5036,8 +5036,8 @@
     "key": "KAN-274",
     "type": "Subtask",
     "summary": "T6. Align the old docs (~15 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-31",
@@ -5045,7 +5045,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-20T23:45:52.894+0530",
     "description": "*Create/modify*: {{docs/services/audit/overview.md}}, {{docs/architecture/event-driven-architecture.md}}, {{docs/DOCUMENTATION-MAP.md}}\n\n*Requirements*\n* {{audit/overview.md}}: a note at \"Database Schema\" and at \"Data Retention\" that the new doc wins. Correct the CTR line: cash, and more than 10,000.\n* {{event-driven-architecture.md}}: say what {{banking.audit.events}} is for (T2) and link the new doc.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* In the new doc, a \"To fix on the Audit days\" list (Days 61–63): the schema changes from T1, the two roles from T3 in the init script, the review columns that need an {{UPDATE}}, the retention numbers, and the roadmap's {{REVOKE ... FROM audit_user}}, which isn't enough while {{audit_user}} is the owner.\n\n*Hint*\n* Change only what contradicts today's decisions. The SQL in the overview is rewritten when the service is built; today it needs the note and the list.\n* KAN-256 and KAN-257 already cover two open points. Mention the keys instead of describing them again.\n\n*Verify*\n* {{grep -rnE \"≥ ?.?10,000\" docs/services/audit/overview.md}} finds no CTR rule.\n* Every DONE WHEN point on the story has a section you can point to.",
     "comments": []
   },
@@ -5065,6 +5065,63 @@
     "sprints": [],
     "resolved": null,
     "description": "Advanced pass for Day 15 (story KAN-31). Waits in the backlog until the 120 days are done; run {{/day-task 15 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Hash chain and external proof of integrity (basics on Day 61)\n* S3 Object Lock: governance or compliance mode, and a restore test\n* Pseudonymisation and GDPR erasure (basics on Day 63), legal hold\n* TimescaleDB: partitions, compression, continuous aggregates\n* Event deduplication on the hypertable (already KAN-256)\n* Reasons for normal staff reads (already KAN-257)\n* Search with Elasticsearch, and keeping it in line with the database\n* CTR and SAR workflow, case management, SAR confidentiality\n* Transaction monitoring rules: structuring, velocity, pass-through\n* Completeness checks: produced events compared with stored events\n* Alerts when auditing stops or falls behind\n* Auditing database administrators (pgAudit, Oracle Unified Auditing)\n* Export to a SIEM\n* Data residency\n* Tests: immutability, completeness, no PII in events\n* ADR for the audit design\n* Regulation in depth: PCI DSS requirement 10, SOX, BSA, GDPR",
+    "comments": []
+  },
+  {
+    "key": "KAN-276",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Kafka ACLs so that no service can forge audit events",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/audit-logging.md}} (How events reach Audit), {{docs/architecture/event-driven-architecture.md}} (Topic Design)\n*Category*: Architecture (system) / Security · Severity 🟡 · Day 15 review F5 ({{learning/reviews/day-15-review.md}})\n\nh3. What's wrong\nNo doc says which service may write to which Kafka topic. {{source}} and {{actor}} are filled in by the sender, and Audit believes them.\n\nh3. Why it matters\nDatabase rights stop changes after an event is stored, not false events before that. Example: somebody takes over the Notification Service and sends {{account.frozen}} with {{source = account-service}} and a staff member's ID. Audit stores it as evidence against an innocent person.\n\nh3. How to fix\n# One Kafka identity per service (mTLS or SASL/SCRAM), deny by default.\n# ACLs: only the owner writes to its domain topic. {{banking.audit.events}}: all services may write, only {{audit-service-cg}} may read.\n# Audit compares {{source}} with the topic, and on the shared topic with the authenticated sender. A wrong one goes to the dead letter queue with an alert.\n# Test: the Notification Service tries to write to {{banking.account.events}} and is refused.\n\nh3. Learn more\n* Kafka documentation: Authorization and ACLs",
+    "comments": []
+  },
+  {
+    "key": "KAN-277",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Audit saved cards and fix the card access example",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/security-overview.md}} (\"Log Access to Card Data\", {{CardManagementService}})\n*Category*: Security / Docs · Severity 🟡 · Day 15 review F6 ({{learning/reviews/day-15-review.md}})\n\nh3. What's wrong\nThe example publishes {{card_data_access}} and then returns the card. It has no outbox, the name isn't in the event list of {{docs/security/audit-logging.md}}, and the event has no result, owner or trace ID. Saved cards (added, removed, read by staff) are missing in that list too.\n\nh3. Why it matters\nIf Kafka is down, the card details are shown and no record exists. That breaks \"no event, no access\". We store only a provider token, the last four digits and the expiry date, never the full number, so this is a gap in the trail and not a leak of card numbers.\n\nh3. How to fix\n# Decide whether v1 has saved cards at all. {{docs/api/core-endpoints.md}} has no endpoint for them.\n# If yes: add {{card.added}}, {{card.removed}} and {{card.viewed}} to the event list. Never the token or the expiry date in the event.\n# Rewrite the example: save the event in the outbox, commit, then return the data.\n\nh3. Learn more\n* PCI DSS requirement 10.2; {{docs/security/authorization-design.md}}, \"No audit entry, no access\"",
+    "comments": []
+  },
+  {
+    "key": "KAN-278",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Tests for the audit design",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/audit-logging.md}} · *Category*: Tests · Severity 🟡 · Day 15 review F7 ({{learning/reviews/day-15-review.md}})\n\nBuild these with the Audit Service (Days 61-65). Use Testcontainers with the same PostgreSQL image as {{compose.yml}}.\n\n||Test||Scenario||Why||\n|{{auditApp_whenUpdatingEvidence_thenPermissionDenied}}|UPDATE, DELETE, TRUNCATE, DROP as {{audit_app}}, on the table and on one partition|The main promise of the design|\n|{{sameEventTwice_thenOneRow}}|Deliver one event two times|The outbox delivers at least once|\n|{{eventWithoutTimestamp_thenDeadLetter}}|{{timestamp}} is missing|No arrival time as a replacement|\n|{{userCreated_thenNoEmailInLog}}|Domain event with email and name|Only known fields are copied|\n|{{staffRead_whenOutboxFails_then503AndNoData}}|The outbox insert fails|No event, no access|\n|{{staffListOfThreeCustomers_thenThreeRows}}|One list with three customers|\"Who read customer X?\" must find it|\n|{{archive_whenChecksumDiffers_thenPartitionStays}}|Damage the file before it is read back|Never remove the only copy|\n|{{archive_whenLongSearchRuns_thenInsertsContinue}}|Open a long search, start the job|The job must not block the log|\n|{{nextPartitionMissing_thenAlert}}|No partition for next month|Otherwise no event can be stored|",
     "comments": []
   }
 ]
