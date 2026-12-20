@@ -530,8 +530,8 @@
     "key": "KAN-30",
     "type": "Story",
     "summary": "Day 14: Rate Limiting & DDoS Protection",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-14",
@@ -544,7 +544,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-15T02:17:29.788+0530",
     "description": "*Goal*: Decide who may call what, how often, and what happens over the limit: one algorithm, one table of limits, one {{429}} response and one Redis key design, written down in one doc ({{docs/security/rate-limiting.md}}).\n*Why a bank cares*: Login endpoints are attacked all day with stolen password lists, and one badly written client that retries in a loop can do as much damage as an attacker. Limits keep the bank up for everyone else and make guessing passwords slow.\n*Prerequisites*: ✅ {{429}} status and {{/problems/rate-limit-exceeded}} ({{docs/api/api-standards.md}}) · ✅ endpoints and their tiers ({{docs/api/core-endpoints.md}}) · ✅ {{sub}}, {{sid}} and the Redis deny-list ({{docs/security/jwt-design.md}}) · ✅ roles ({{docs/security/authorization-design.md}}) · ⚠️ the Day 13 branch is not in {{develop}} yet: merge it first, or start today's branch from it · ⚠️ the old docs disagree: the gateway overview uses a token bucket with 20 req/s on login, {{security-overview.md}} uses a sliding window with 20 req/min, the roadmap says 10 req/min. T1, T2 and T6 settle it\n*Time*: ~2h (6 sub-tasks, 120 min). Design and docs, plus one small Redis exercise. The gateway code comes later.\n*Advanced version*: run {{/day-task 14 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Rate limit*: the most requests one caller may make in a period. Over it, the server answers {{429}} and does no work.\n* *Three layers*: the edge (Cloudflare, AWS Shield) absorbs floods of traffic. The gateway limits each caller. The service limits single operations, because only it knows the business meaning (\"5 wrong passwords for this user\").\n* *Token bucket*: a bucket holds up to _capacity_ tokens and refills at a fixed _rate_. Each request takes tokens; not enough → {{429}}. A short burst is fine, the long-run average is capped.\n* *Fixed window*: count per calendar minute. Simple, but 100 requests at 10:00:59 and 100 more at 10:01:00 both pass: twice the limit in two seconds.\n* *Sliding window*: count over the last 60 seconds. Accurate, but the simple version stores one entry per request. *Leaky bucket*: requests leave at a constant rate, so bursts are smoothed or dropped.\n* *The key decides who shares a limit.* By IP: works before login, but a whole office or mobile network can share one IP (NAT), and a botnet has thousands. By user ({{sub}}): fair, but only known after the token is verified. Use both.\n* *Rate limit vs business limit*: \"100 requests a minute\" protects the system ({{429}}). \"10 transfers a day\" is a bank rule ({{422}} {{/problems/limit-exceeded}}), owned by the Transaction Service.\n* *Fail open or closed*: when Redis is down, either let requests through (available, unprotected) or refuse them (protected, unavailable). Choose per endpoint, on purpose.\n\n*Research questions*\n* _Throttling vs rate limiting?_ The words are often mixed. Usually rate limiting _rejects_ what is over the limit ({{429}}), while throttling _slows it down_ (queues or delays it).\n* _How do distributed rate limiters work?_ All gateway instances share one counter, here in Redis. Read, decide and write must be one atomic step, so it runs as a Lua script inside Redis. With separate commands, two instances can both take the last token.\n* _By IP vs by user?_ IP before authentication (login, register, bad tokens), user after it. The IP must come from a proxy you trust: a client can write anything into {{X-Forwarded-For}}.\n* _What is the thundering herd problem?_ Many clients wait for the same moment and then all call at once, for example everyone told \"retry in 60 s\". Clients should add a random delay (jitter) to the wait.\n\n*Resources*\n* [Spring Cloud Gateway: RequestRateLimiter|https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/requestratelimiter-factory.html] (the filter this project will use; read the Redis section)\n* [Stripe: Scaling your API with rate limiters|https://stripe.com/blog/rate-limiters] (the design Spring's limiter is based on)\n* [Redis: token bucket rate limiter|https://redis.io/docs/latest/develop/use-cases/rate-limiter/]\n* [OWASP API4:2023 Unrestricted Resource Consumption|https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/]\n\nh2. Part 3 — DONE WHEN\n\n* The algorithm (token bucket / sliding window) is chosen and justified (T1)\n* Per-IP, per-user and per-endpoint limits are tabulated (T2)\n* The {{429}} response includes {{Retry-After}} (T3)\n* Redis key design and TTLs are documented (T4, tried out in T5)\n\nh2. Part 4 — Pitfalls\n\n* *Reading Spring's {{replenishRate}} as per minute.* It is tokens per *second*. The current login setting of 20 allows 1,200 password guesses a minute from one IP.\n* *One limiter before authentication, keyed by user.* At that point there is no user yet, so everyone falls back to the IP key. IP limiting runs before authentication, user limiting after it.\n* *Expecting {{Retry-After}} from Spring.* The built-in filter sends {{429}} with an empty body and no {{Retry-After}}. Our standard needs both, so the gateway needs a small addition.\n* *Thinking the IP limit stops password guessing.* A botnet tries one password per IP. The per-user lock in IAM ({{failed_login_attempts}}) is the second barrier.\n* *Letting Redis evict security keys.* {{docker-setup.md}} uses {{allkeys-lru}}: when memory is full, Redis may drop {{revoked:sid:...}}, and a logged-out token works again.\n\nh2. Deferred to the advanced pass (after the project)\n\nWAF and DDoS provider setup (Cloudflare, AWS Shield) · partner tier with API keys and contracts · CAPTCHA and progressive delays · credential-stuffing detection across many IPs · concurrency limits and load shedding by priority · cost-based limits · adaptive limits · local fallback limiter when Redis is down · Redis high availability, Cluster and multi-region limits · rate limits between internal services · load tests of the limits · metrics, alerts and a runbook for an attack · standard {{RateLimit}} headers once the IETF draft is an RFC · ADR for the rate-limiting decision",
     "comments": []
   },
@@ -552,8 +552,8 @@
     "key": "KAN-31",
     "type": "Story",
     "summary": "Day 15: Audit Logging Design",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "In Review",
+    "statusCategory": "indeterminate",
     "priority": "Medium",
     "labels": [
       "day-15",
@@ -567,7 +567,7 @@
       "Sprint 3"
     ],
     "resolved": null,
-    "description": "h2. Goal\nDesign comprehensive audit trail for compliance\n\nh2. Tasks (2 hours)\n# Design audit event structure:\n{code}\n{\n  \"event_id\": \"evt_123\",\n  \"timestamp\": \"2026-03-28T10:30:00Z\",\n  \"actor\": {\n    \"type\": \"user|service|system\",\n    \"id\": \"user_123\",\n    \"ip_address\": \"192.168.1.1\",\n    \"user_agent\": \"...\"\n  },\n  \"action\": \"transfer.create\",\n  \"resource\": {\n    \"type\": \"transaction\",\n    \"id\": \"txn_456\"\n  },\n  \"result\": \"success|failure\",\n  \"metadata\": {\n    \"amount\": \"100.00\",\n    \"from_account\": \"acc_111\",\n    \"to_account\": \"acc_222\"\n  }\n}\n{code}\n# Define which events to audit (everything that mutates data)\n# Design storage strategy:\n#* Hot storage: PostgreSQL (last 90 days)\n#* Warm storage: TimescaleDB (last 2 years)\n#* Cold storage: S3 Glacier (7+ years)\n# Design tamper-proof mechanism (append-only, write-once)\n\nh2. Done when\n* The audit event schema includes actor, action, resource, before/after and {{trace_id}}\n* The list of must-audit events is agreed and written down\n* The immutability approach is chosen (DB rules / WORM)\n* Retention is documented per record type\n\n_Source: roadmap Day 15 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: Decide what the bank records about every important action, how nobody can change that record afterwards, and how long it is kept, written down in one doc ({{docs/security/audit-logging.md}}).\n*Why a bank cares*: When money goes missing or a regulator asks \"who did this?\", the audit log is the evidence. A log with gaps, or one that an administrator can edit, proves nothing.\n*Prerequisites*: ✅ outbox rule \"no audit entry, no access\" and the break-glass audit columns ({{docs/security/authorization-design.md}}) · ✅ {{trace_id}}, {{sid}} and {{sub}} ({{docs/security/jwt-design.md}}) · ✅ event envelope ({{docs/architecture/event-driven-architecture.md}}) · ✅ {{audit_db}} in the Postgres init script · ⚠️ the Day 14 branch is not in {{develop}} yet: merge it first, or start today's branch from it · ⚠️ the old docs disagree: the roadmap stores audit logs in three places, {{audit/overview.md}} in one; that overview also has columns that need an {{UPDATE}}. T1, T5 and T6 settle it\n*Time*: ~2h (6 sub-tasks, 120 min). Design and docs, plus one small Postgres exercise. The Audit Service itself is built from Day 61.\n*Advanced version*: run {{/day-task 15 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Audit event*: one fact about one action: who, did what, to which thing, when, with what result. It is never changed. A correction is a new event.\n* *Actor*: who did it. A customer, a staff member, a service or a scheduled job. \"system\" without a name is not an answer.\n* *Before and after*: the changed values, old and new. Without them you know _that_ a limit changed, not from what to what.\n* *{{trace_id}}*: the ID shared by all logs of one request. It connects the audit event with the technical logs of 4 services.\n* *Append-only*: rows can be added and read, never changed or removed. In a database this comes from *permissions*, not from good intentions in the code.\n* *WORM* (write once, read many): storage that refuses to delete or overwrite until a date has passed, even for an administrator. S3 Object Lock is one example.\n* *Outbox*: the event is saved in the same database transaction as the change. So there is never a change without its event, even when Kafka is down.\n* *Hot and cold storage*: recent data in a fast database, old data in cheap storage that is slower to read.\n* *Retention*: how long a record is kept. Too short breaks the law; too long is a privacy risk.\n\n*Research questions*\n* _Audit logs vs application logs?_ Application logs help developers find bugs: free text, may be sampled, gone after weeks. Audit logs are evidence: fixed structure, complete, protected, kept for years. Losing a debug line is annoying; losing an audit event is a finding.\n* _What is a CTR?_ A Currency Transaction Report. A US bank files one for *cash* of *more than* 10,000 USD in one business day for one person, several deposits added together. It is due within 15 days.\n* _What is a SAR?_ A Suspicious Activity Report, filed when the bank suspects a crime. Due within 30 days after the bank first detects it (up to 60 if no suspect is known). Its existence is confidential: the customer must never learn of it.\n* _How do banks detect money laundering in logs?_ With rules over many events: several deposits just under 10,000 (_structuring_), money that arrives and leaves at once, or activity that doesn't fit the customer. A hit is only a lead; a person decides.\n\n*Resources*\n* [OWASP Logging Cheat Sheet|https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html] (which events to log, and what must never be in a log)\n* [PostgreSQL: privileges|https://www.postgresql.org/docs/15/ddl-priv.html] (read what an owner can always do)\n* [S3 Object Lock|https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html] (governance and compliance mode)\n* [31 CFR 1010.430|https://www.ecfr.gov/current/title-31/subtitle-B/chapter-X/part-1010/subpart-D/section-1010.430] (the 5-year rule for bank records in the US)\n\nh2. Part 3 — DONE WHEN\n\n* The audit event schema includes actor, action, resource, before/after and {{trace_id}} (T1)\n* The list of must-audit events is agreed and written down (T2)\n* The immutability approach is chosen (DB rules / WORM) (T3, tried out in T4)\n* Retention is documented per record type (T5)\n\nh2. Part 4 — Pitfalls\n\n* *{{REVOKE}} from the table's owner.* It looks protected, but an owner can give itself the right back, and {{TRUNCATE}} is a separate right. The application must not own the table. T4 shows it.\n* *Auditing only what worked.* Refused and failed actions are often the important ones: five refused reads of other people's accounts are an attack.\n* *The time of arrival instead of the time of the action.* If Kafka is down for an hour, every event would be an hour wrong. The producer sets the time.\n* *Putting everything into before/after.* Whole objects bring passwords, tokens and names into a log that is kept for years and can't be edited.\n* *CTR for every large transfer.* A CTR is about cash, and about _more than_ 10,000. The overview says \"≥ 10,000\".\n\nh2. Deferred to the advanced pass (after the project)\n\nHash chain and external proof of integrity (basics on Day 61) · S3 Object Lock setup and restore test · pseudonymisation and GDPR erasure (basics on Day 63) · legal hold · TimescaleDB partitions, compression and continuous aggregates · event deduplication on the hypertable (KAN-256) · reasons for normal staff reads (KAN-257) · search with Elasticsearch · CTR and SAR workflow, case management and SAR confidentiality · transaction monitoring rules · completeness checks (produced vs stored events) · alerts when auditing stops · database-level auditing of administrators (pgAudit, Oracle Unified Auditing) · SIEM export · data residency · tests · ADR for the audit design · regulation in depth (PCI DSS 10, SOX, BSA, GDPR)",
     "comments": []
   },
   {
@@ -4945,6 +4945,183 @@
     "sprints": [],
     "resolved": null,
     "description": "*Severity*: 🟡 Advanced · *Category*: Tests · *Found in*: Day 14 review, F11. Day 14 was a design day, so no tests were planned. Write these with the gateway and IAM code.\n\n|| Test class || Test case || Scenario || Why ||\n| {{IpRateLimitWebFilterIT}} | {{login_when11thCallFromOneIp_then429}} | 11 quick logins, real Redis | Proves the numbers and that the body and {{Retry-After}} exist |\n| {{IpRateLimitWebFilterIT}} | {{badTokens_whenFlooded_then429BeforeAuthentication}} | 700 calls with a forged token | Proves the filter runs before Spring Security |\n| {{IpRateLimitWebFilterIT}} | {{fakedForwardedFor_thenSameBucket}} | A new {{X-Forwarded-For}} value on every call | The limit can't be avoided with a fake IP |\n| {{UserRateLimitFilterIT}} | {{oneUser_whenCallingSeveralRoutes_thenOneBucket}} | Accounts and transactions mixed | One limit per user, not per route |\n| {{UserRateLimitFilterIT}} | {{twoGateways_thenSharedLimit}} | Two instances, one Redis | Atomic counting |\n| {{RedisFailureIT}} | {{transfer_whenRedisStopped_then503}} and {{balance_whenRedisStopped_then200}} | Redis container stopped | Closed for money, open for reads |\n| {{RedisFailureIT}} | {{transfer_whenRedisMemoryFull_then503}} | {{maxmemory}} 1 MB, {{noeviction}} | Day 14 review F1 |\n| {{RedisFailureIT}} | {{balance_whenRedisHangs_thenAnswersQuickly}} | Redis paused | The 100 ms timeout works |\n| {{LoginLockIT}} | {{fiveWrongPasswords_thenLockedAndCommitted}} | Read the row in a new transaction | The count survives the exception |\n| {{LoginLockIT}} | {{parallelWrongPasswords_thenEachCounted}} | 20 threads, one user | No lost update |\n| {{LoginLockIT}} | {{correctPasswordWhileLocked_thenSame401}} | Locked user | No oracle |\n| {{LoginLockIT}} | {{refreshWhileLocked_thenStillWorks}} | Locked user with an open session | The lock doesn't sign anyone out |",
+    "comments": []
+  },
+  {
+    "key": "KAN-269",
+    "type": "Subtask",
+    "summary": "T1. Design the audit event (~30 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-17T01:35:33.519+0530",
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} (new) — section \"The audit event\"\n\n*Requirements*\n* One table with a row per field: name, meaning, example, required or not, who fills it in. It covers:\n** identity: {{event_id}}, time of the action, source service\n** actor: type, ID, IP address, session ({{sid}})\n** action, in the style {{transfer.created}} (past tense, like the existing events)\n** resource: type, ID, and the customer it belongs to\n** result: success, denied or failed, with the problem type\n** before and after, {{trace_id}}, and the reason or ticket for staff actions\n* The list of actor types, with one example each. Include a scheduled job.\n* A rule for before/after: only the fields that changed, and a list of what may never be in an event.\n* Two full JSON examples: a customer creates a transfer; compliance freezes an account (with before and after).\n* One paragraph on how each field maps to a column of {{audit_events}} in {{docs/services/audit/overview.md}}, and which columns are no longer needed.\n\n*Hint*\n* Day 13 already decided two things: IDs only, no names or balances, and the time is set when it happened. {{actor_email}} and {{DEFAULT NOW()}} in the overview break them.\n* \"Denied\" and \"failed\" are different: denied means not allowed, failed means allowed but it didn't work.\n* Amounts are strings with a currency, as in {{api-standards.md}}.\n\n*Verify*\n* Answer from your JSON alone: who froze the account, why, what was the status before, and which request was it?\n* Search both examples for an email, a name, a full account number or a token. There is none.",
+    "comments": []
+  },
+  {
+    "key": "KAN-270",
+    "type": "Subtask",
+    "summary": "T2. List what must be audited (~25 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-20T23:07:36.839+0530",
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"What must be audited\"\n\n*Requirements*\n* One table, grouped by service: action, when it is written (success, denied, failed), and whether before/after is needed. It covers at least:\n** IAM: registration, login (both results), lock, logout, password and 2FA changes, role changes, suspension, break-glass\n** Account: opened, status change, holder added or removed\n** Ledger: journal entry posted, correction (reversal)\n** Transaction and Payment: created, completed, failed, sent to review, approved, rejected\n** Audit: somebody read the audit log\n* The rule for *reads*: staff reading customer data is always recorded; a customer reading their own data is not. Give the reason for each.\n* What is *not* audited, with the reason: health checks, {{429}} responses, the customer's own reads.\n* How events reach Audit: which come from the normal domain topics, and which go to {{banking.audit.events}} because no domain event exists (a read changes nothing).\n* For each of these two ways: what happens if the event can't be saved?\n\n*Hint*\n* Start from the mutations in the permission matrix ({{authorization-design.md}}) and tick them off. Every row that changes something needs an event.\n* Both ways use the outbox. For a staff read, the order is: save the event, then return the data.\n\n*Verify*\n* Take the {{POST}} endpoints in {{core-endpoints.md}}: each one has a row in your table.\n* Pick three questions an auditor would ask, for example \"who changed this customer's role?\", and name the row that answers each.",
+    "comments": []
+  },
+  {
+    "key": "KAN-271",
+    "type": "Subtask",
+    "summary": "T3. Choose how audit events are protected (~20 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-17T03:32:07.840+0530",
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"Nobody can change it\"\n\n*Requirements*\n* A comparison: rights in the database ({{GRANT}}/{{REVOKE}}), a trigger that refuses changes, a hash chain, and WORM storage. For each: whom does it stop (the application, a database administrator, someone with the server), and what does it cost?\n* The choice for v1. It names two database roles: one that owns the tables and runs the migrations, and one that the application uses, with the exact rights of each.\n* What v1 does *not* protect against, in one or two honest sentences, and which later day closes it.\n* How a mistake in an audit event is corrected without changing it.\n\n*Hint*\n* Today the init script makes {{audit_user}} the *owner* of {{audit_db}}. The Ledger already solved the same problem: look at {{services/ledger-service/src/main/resources/db/migration/V004__grants_ledger_app.sql}}.\n* {{UPDATE}}, {{DELETE}} and {{TRUNCATE}} are three separate rights.\n* Preventing a change and _noticing_ a change are two different goals. A hash chain only does the second.\n\n*Verify*\n* For each of these, your section says what stops it, or that nothing does yet: a bug in the Audit Service runs an {{UPDATE}}; an attacker has the application's database password; an administrator deletes a row.",
+    "comments": []
+  },
+  {
+    "key": "KAN-272",
+    "type": "Subtask",
+    "summary": "T4. Try append-only permissions in Postgres (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-20T23:05:20.350+0530",
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — a short \"Tried out\" table with your results. Nothing else is kept.\n\n*Requirements*\n* Start a throwaway Postgres (the image from {{compose.yml}}; no port is opened):\n{code:bash}\ndocker run --rm -d --name audit-lab -e POSTGRES_PASSWORD=lab postgres:15-alpine\ndocker exec -it audit-lab psql -U postgres\n{code}\n* Create the two roles and one small table:\n{code:sql}\nCREATE ROLE audit_owner;\nCREATE ROLE audit_app;\nGRANT CREATE, USAGE ON SCHEMA public TO audit_owner;\nSET ROLE audit_owner;\nCREATE TABLE audit_lab (id int, action text);\n{code}\n* *Round 1, the wrong way*: still as {{audit_owner}}, insert a row and revoke {{UPDATE}} and {{DELETE}} from {{audit_owner}} itself. Then try {{UPDATE}}, {{TRUNCATE}}, and giving yourself {{UPDATE}} back.\n* *Round 2, the right way*: grant {{audit_app}} only {{SELECT}} and {{INSERT}}. Run {{SET ROLE audit_app}} and try {{INSERT}}, {{UPDATE}}, {{DELETE}}, {{TRUNCATE}} and {{DROP TABLE}}.\n* Write one line on why round 1 failed, then run {{docker stop audit-lab}}.\n\n*Hint*\n* {{RESET ROLE;}} brings you back to the superuser.\n* If {{audit_app}} tries to grant itself a right, Postgres only prints a warning (\"no privileges were granted\"). Test the {{UPDATE}} again to be sure.\n\n*Verify*\n* Round 1: the {{UPDATE}} is refused at first, but {{TRUNCATE}} empties the table, and after the {{GRANT}} the {{UPDATE}} works.\n* Round 2: only the {{INSERT}} works. The other four give an error.",
+    "comments": []
+  },
+  {
+    "key": "KAN-273",
+    "type": "Subtask",
+    "summary": "T5. Decide storage and retention (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-20T23:45:51.738+0530",
+    "description": "*Create/modify*: {{docs/security/audit-logging.md}} — section \"Storage and retention\"\n\n*Requirements*\n* The storage steps for v1: what is hot, what is cold, and when data moves. Decide whether v1 needs the roadmap's three places or two.\n* One retention table: record type, how long in the database, how long in total, the reason. It covers: audit events about money, security events (logins, locks, roles), staff reads of customer data, break-glass, CTR and SAR records.\n* For each reason, say whether it is a *law or standard* (name it) or *our own choice*.\n* What happens at the end: who or what removes the data, if the application may not delete.\n\n*Hint*\n* TimescaleDB is an extension of PostgreSQL, not a second database. \"PostgreSQL for 90 days, then TimescaleDB\" moves data from a database to itself.\n* Two fixed points: PCI DSS 10.5.1 asks for at least 12 months, the latest 3 months immediately available; US bank records under the BSA are kept for 5 years. Longer periods, like 7 or 10 years, are usually a choice on top. Mark what you didn't verify.\n* Removing a whole month as a partition is the owner's job, not a {{DELETE}} by the application.\n\n*Verify*\n* Every row has a number and a reason, and no row is shorter than the two fixed points where they apply.\n* An auditor asks for a login from 4 months ago. Your section says where it is and how fast you can answer.",
+    "comments": []
+  },
+  {
+    "key": "KAN-274",
+    "type": "Subtask",
+    "summary": "T6. Align the old docs (~15 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-31",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-20T23:45:52.894+0530",
+    "description": "*Create/modify*: {{docs/services/audit/overview.md}}, {{docs/architecture/event-driven-architecture.md}}, {{docs/DOCUMENTATION-MAP.md}}\n\n*Requirements*\n* {{audit/overview.md}}: a note at \"Database Schema\" and at \"Data Retention\" that the new doc wins. Correct the CTR line: cash, and more than 10,000.\n* {{event-driven-architecture.md}}: say what {{banking.audit.events}} is for (T2) and link the new doc.\n* {{DOCUMENTATION-MAP.md}}: add the new doc.\n* In the new doc, a \"To fix on the Audit days\" list (Days 61–63): the schema changes from T1, the two roles from T3 in the init script, the review columns that need an {{UPDATE}}, the retention numbers, and the roadmap's {{REVOKE ... FROM audit_user}}, which isn't enough while {{audit_user}} is the owner.\n\n*Hint*\n* Change only what contradicts today's decisions. The SQL in the overview is rewritten when the service is built; today it needs the note and the list.\n* KAN-256 and KAN-257 already cover two open points. Mention the keys instead of describing them again.\n\n*Verify*\n* {{grep -rnE \"≥ ?.?10,000\" docs/services/audit/overview.md}} finds no CTR rule.\n* Every DONE WHEN point on the story has a section you can point to.",
+    "comments": []
+  },
+  {
+    "key": "KAN-275",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Audit Logging Design",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 15 (story KAN-31). Waits in the backlog until the 120 days are done; run {{/day-task 15 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* Hash chain and external proof of integrity (basics on Day 61)\n* S3 Object Lock: governance or compliance mode, and a restore test\n* Pseudonymisation and GDPR erasure (basics on Day 63), legal hold\n* TimescaleDB: partitions, compression, continuous aggregates\n* Event deduplication on the hypertable (already KAN-256)\n* Reasons for normal staff reads (already KAN-257)\n* Search with Elasticsearch, and keeping it in line with the database\n* CTR and SAR workflow, case management, SAR confidentiality\n* Transaction monitoring rules: structuring, velocity, pass-through\n* Completeness checks: produced events compared with stored events\n* Alerts when auditing stops or falls behind\n* Auditing database administrators (pgAudit, Oracle Unified Auditing)\n* Export to a SIEM\n* Data residency\n* Tests: immutability, completeness, no PII in events\n* ADR for the audit design\n* Regulation in depth: PCI DSS requirement 10, SOX, BSA, GDPR",
+    "comments": []
+  },
+  {
+    "key": "KAN-276",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Kafka ACLs so that no service can forge audit events",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/audit-logging.md}} (How events reach Audit), {{docs/architecture/event-driven-architecture.md}} (Topic Design)\n*Category*: Architecture (system) / Security · Severity 🟡 · Day 15 review F5 ({{learning/reviews/day-15-review.md}})\n\nh3. What's wrong\nNo doc says which service may write to which Kafka topic. {{source}} and {{actor}} are filled in by the sender, and Audit believes them.\n\nh3. Why it matters\nDatabase rights stop changes after an event is stored, not false events before that. Example: somebody takes over the Notification Service and sends {{account.frozen}} with {{source = account-service}} and a staff member's ID. Audit stores it as evidence against an innocent person.\n\nh3. How to fix\n# One Kafka identity per service (mTLS or SASL/SCRAM), deny by default.\n# ACLs: only the owner writes to its domain topic. {{banking.audit.events}}: all services may write, only {{audit-service-cg}} may read.\n# Audit compares {{source}} with the topic, and on the shared topic with the authenticated sender. A wrong one goes to the dead letter queue with an alert.\n# Test: the Notification Service tries to write to {{banking.account.events}} and is refused.\n\nh3. Learn more\n* Kafka documentation: Authorization and ACLs",
+    "comments": []
+  },
+  {
+    "key": "KAN-277",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Audit saved cards and fix the card access example",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/security-overview.md}} (\"Log Access to Card Data\", {{CardManagementService}})\n*Category*: Security / Docs · Severity 🟡 · Day 15 review F6 ({{learning/reviews/day-15-review.md}})\n\nh3. What's wrong\nThe example publishes {{card_data_access}} and then returns the card. It has no outbox, the name isn't in the event list of {{docs/security/audit-logging.md}}, and the event has no result, owner or trace ID. Saved cards (added, removed, read by staff) are missing in that list too.\n\nh3. Why it matters\nIf Kafka is down, the card details are shown and no record exists. That breaks \"no event, no access\". We store only a provider token, the last four digits and the expiry date, never the full number, so this is a gap in the trail and not a leak of card numbers.\n\nh3. How to fix\n# Decide whether v1 has saved cards at all. {{docs/api/core-endpoints.md}} has no endpoint for them.\n# If yes: add {{card.added}}, {{card.removed}} and {{card.viewed}} to the event list. Never the token or the expiry date in the event.\n# Rewrite the example: save the event in the outbox, commit, then return the data.\n\nh3. Learn more\n* PCI DSS requirement 10.2; {{docs/security/authorization-design.md}}, \"No audit entry, no access\"",
+    "comments": []
+  },
+  {
+    "key": "KAN-278",
+    "type": "Task",
+    "summary": "Day 15 (advanced): Tests for the audit design",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-15",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "*Where*: {{docs/security/audit-logging.md}} · *Category*: Tests · Severity 🟡 · Day 15 review F7 ({{learning/reviews/day-15-review.md}})\n\nBuild these with the Audit Service (Days 61-65). Use Testcontainers with the same PostgreSQL image as {{compose.yml}}.\n\n||Test||Scenario||Why||\n|{{auditApp_whenUpdatingEvidence_thenPermissionDenied}}|UPDATE, DELETE, TRUNCATE, DROP as {{audit_app}}, on the table and on one partition|The main promise of the design|\n|{{sameEventTwice_thenOneRow}}|Deliver one event two times|The outbox delivers at least once|\n|{{eventWithoutTimestamp_thenDeadLetter}}|{{timestamp}} is missing|No arrival time as a replacement|\n|{{userCreated_thenNoEmailInLog}}|Domain event with email and name|Only known fields are copied|\n|{{staffRead_whenOutboxFails_then503AndNoData}}|The outbox insert fails|No event, no access|\n|{{staffListOfThreeCustomers_thenThreeRows}}|One list with three customers|\"Who read customer X?\" must find it|\n|{{archive_whenChecksumDiffers_thenPartitionStays}}|Damage the file before it is read back|Never remove the only copy|\n|{{archive_whenLongSearchRuns_thenInsertsContinue}}|Open a long search, start the job|The job must not block the log|\n|{{nextPartitionMissing_thenAlert}}|No partition for next month|Otherwise no event can be stored|",
     "comments": []
   }
 ]

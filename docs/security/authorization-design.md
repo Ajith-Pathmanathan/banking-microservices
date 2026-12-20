@@ -661,14 +661,15 @@ delivered later.
 | What | Column |
 |---|---|
 | When | `access_time` |
-| Who | `accessor_id`, `accessor_type = 'admin'`, `accessor_role = 'admin'`, `ip_address` |
+| Who | `accessor_id`, `accessor_type = 'staff'`, `ip_address` |
 | Whose data | `data_owner_id` = the customer in the grant |
-| What | `data_type` (`account_info`, …), `data_fields`, and **`resource_id`** (which account or transfer) |
+| What | `data_type` (`account`, …), `data_fields`, and **`resource_id`** (which account or transfer) |
 | Why | `access_reason = 'break_glass'`, `ticket_reference`. The full reason is in the grant |
 | Which grant | **`grant_id`**: leads to the approver and the reason |
 
-`resource_id`, `grant_id` and `event_id` were missing in the Audit overview and are added there. `event_id` is
-unique: an outbox can deliver an event twice, and one read must not be counted as two.
+`resource_id`, `grant_id` and `event_id` were missing in the Audit overview and are added there. One event is
+stored once per customer: an outbox can deliver it twice, and one read must not be counted as two. All columns:
+[audit-logging.md](audit-logging.md#how-it-maps-to-data_access_log).
 
 - Both times are set by the service **when it happened**, not when the event arrived at Audit.
 - IDs only, no names or balances: an audit log full of personal data would be a second place to leak from.
@@ -694,7 +695,7 @@ ORDER BY d.access_time;
 
 | access_time | who | data_type | resource_id | why | ticket | allowed_by |
 |---|---|---|---|---|---|---|
-| 2026-12-13 04:10 UTC | admin A | `account_info` | account 7c9e… | Transfer 9b1f… stuck after debit, customer has no money | INC-2041 | compliance officer C |
+| 2026-12-13 04:10 UTC | admin A | `account` | account 7c9e… | Transfer 9b1f… stuck after debit, customer has no money | INC-2041 | compliance officer C |
 
 Three details make this work:
 
@@ -711,7 +712,8 @@ Three details make this work:
   itself needs a second person ([rule 4](#rules-for-staff)). Two dishonest people together still can; the
   notification and the review are what would catch that.
 - **Audit overview**: `audit_events` has `reviewed_at`, `reviewed_by` and `review_notes`, which need an `UPDATE`. Nobody may
-  change an audit event, so a review is a **new** event (`break_glass.reviewed`) and those columns stay empty.
+  change an audit event, so a review is a **new** event (`break_glass.reviewed`) and those columns go away
+  ([audit-logging.md](audit-logging.md#docs-still-to-align)).
 - **Outside this design**: someone with direct access to a database or to Vault doesn't pass through any of
   these checks. Controlling that (privileged access management) is in the advanced pass.
 

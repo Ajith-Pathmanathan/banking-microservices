@@ -56,6 +56,7 @@ banking-microservices/
 │   │   ├── 📄 jwt-design.md                        # Tokens, sessions, revocation, 2FA
 │   │   ├── 📄 authorization-design.md              # Roles, permissions, ownership, break-glass
 │   │   ├── 📄 rate-limiting.md                     # Limits, login lock, 429, Redis keys
+│   │   ├── 📄 audit-logging.md                     # Audit events, protection, retention
 │   │   └── 📄 secret-rotation.md                   # Rotation intervals and steps
 │   │
 │   ├── 📁 infrastructure/
@@ -135,6 +136,7 @@ banking-microservices/
 | JWT Design | `docs/security/jwt-design.md` | Tokens, refresh, revocation, 2FA (ADR-012) |
 | Authorization Design | `docs/security/authorization-design.md` | Roles, permission matrix, ownership and attribute rules, break-glass (ADR-013) |
 | Rate Limiting | `docs/security/rate-limiting.md` | Token bucket, limits per IP and user, login lock, 429 response, Redis keys |
+| Audit Logging | `docs/security/audit-logging.md` | Audit event, what must be audited, who can't change it, storage and retention |
 | Secret Rotation | `docs/security/secret-rotation.md` | Rotation intervals and steps |
 
 ### 🏭 Infrastructure
@@ -347,5 +349,5 @@ docs/testing/testing-strategy.md
 | **Handle service failures** | `circuit-breaker.md`, `saga-pattern.md` |
 | **Process external payments** | `payment/overview.md` |
 | **Send notifications** | `notification/overview.md` |
-| **Meet compliance requirements** | `audit/overview.md`, `security-overview.md` |
+| **Meet compliance requirements** | `audit-logging.md`, `audit/overview.md`, `security-overview.md` |
 

@@ -25,7 +25,7 @@ Event-driven architecture (EDA) is the backbone of our banking system's asynchro
 |----------|---------|--------|
 | Balance check before transfer | gRPC | Need immediate answer |
 | Send notification after transfer | Kafka | Can be async, retry-safe |
-| Log audit event | Kafka | Fire-and-forget, must persist |
+| Log audit event | Outbox → Kafka | Must never be lost, so never fire-and-forget (`docs/security/audit-logging.md`) |
 | User authentication | gRPC | Need immediate response |
 | Fraud detection scoring | Kafka | Can be processed async |
 | Account creation | Kafka | Downstream services can react |
@@ -92,7 +92,7 @@ Event-driven architecture (EDA) is the backbone of our banking system's asynchro
 │  └── banking.dlq.notification.events  # Failed notifications                │
 │                                                                              │
 │  Internal Topics                                                            │
-│  ├── banking.audit.events             # Audit log (high retention)          │
+│  ├── banking.audit.events             # Staff reads, refused/failed actions │
 │  └── banking.metrics.events           # Business metrics                    │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -496,6 +496,14 @@ message EventMetadata {
   }
 }
 ```
+
+### Audit Events (banking.audit.events)
+
+For actions where **nothing changed**, so no domain event exists: staff reads of customer data, and refused or failed actions. Only
+the Audit Service reads this topic. An action that changed something is **not** sent here: Audit takes it from the domain topic.
+
+The fields, the full list of events and the exceptions are in [`docs/security/audit-logging.md`](../security/audit-logging.md). For
+audited events, that doc wins over the older examples on this page: `event_id` is a plain UUID, there is no `user_agent`, and some names change.
 
 ---
 
