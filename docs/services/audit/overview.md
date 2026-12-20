@@ -10,7 +10,6 @@ The Audit Service is the compliance backbone of the banking system. It captures 
 > - Complex reporting and aggregation queries
 > - Integration with compliance tools and regulators
 > - Rich data processing capabilities
-> - TimescaleDB integration for time-series data
 > - Strong ORM support for complex analytics
 
 ---
@@ -38,7 +37,7 @@ The Audit Service is the compliance backbone of the banking system. It captures 
 |-----------|------------|
 | **Language** | Java 21+ |
 | **Framework** | Spring Boot 3.2+ |
-| **Database** | PostgreSQL 15 + TimescaleDB |
+| **Database** | PostgreSQL 15, monthly partitions (TimescaleDB: advanced pass) |
 | **Search** | Elasticsearch 8 |
 | **Queue** | Apache Kafka |
 | **Cache** | Redis |
@@ -70,7 +69,7 @@ The Audit Service is the compliance backbone of the banking system. It captures 
 │     │                               │                               │      │
 │     ▼                               ▼                               ▼      │
 │  ┌─────────────┐           ┌─────────────────┐           ┌─────────────┐  │
-│  │ TimescaleDB │           │  Elasticsearch  │           │   Alerting  │  │
+│  │ PostgreSQL  │           │  Elasticsearch  │           │   Alerting  │  │
 │  │             │           │                 │           │             │  │
 │  │ • Raw logs  │           │ • Full-text     │           │ • Pattern   │  │
 │  │ • Aggregates│           │   search        │           │   detection │  │
@@ -88,6 +87,10 @@ The Audit Service is the compliance backbone of the banking system. It captures 
 ---
 
 ## Database Schema
+
+> **[`docs/security/audit-logging.md`](../../security/audit-logging.md) wins** where this SQL is different: the event fields, the rights
+> (two roles, no `UPDATE` on evidence), normal monthly partitions instead of TimescaleDB, no `login_attempts` table, and the retention
+> times. The SQL is rewritten when the service is built; the list is in that doc, "Docs still to align".
 
 ```sql
 -- Enable TimescaleDB extension
@@ -1125,6 +1128,9 @@ audit-service/
 
 ## Data Retention
 
+> **[`docs/security/audit-logging.md`](../../security/audit-logging.md#storage-and-retention) wins.** It has the times, the reason for each, and
+> who removes the data. The table below is the old plan.
+
 | Data Type | Retention Period | Archive | Regulatory Requirement |
 |-----------|------------------|---------|------------------------|
 | Audit Events | 7 years | S3 Glacier | SOX, BSA/AML |
@@ -1138,7 +1144,7 @@ audit-service/
 ## Compliance Checklist
 
 ### BSA/AML
-- [x] CTR for cash transactions ≥ $10,000
+- [x] CTR for **cash** of **more than** $10,000 in one business day, several transactions added together
 - [x] SAR filing capability
 - [x] Transaction pattern monitoring
 - [x] Customer risk profiling

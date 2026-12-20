@@ -43,7 +43,7 @@ All service interfaces are designed and documented before implementation.
 | **Transaction Service** | Transactions | 8004 | PostgreSQL | Spring Data JPA | Money movement orchestration |
 | **Payment Service** | Payments | 8005 | PostgreSQL | Spring Data JPA | External payment processing |
 | **Notification Service** | Communications | 8006 | Redis + PostgreSQL | Spring Data JPA | Push, email, SMS notifications |
-| **Audit Service** | Compliance | 8007 | PostgreSQL + TimescaleDB | Spring Data JPA | Audit logs, compliance reporting |
+| **Audit Service** | Compliance | 8007 | PostgreSQL | Spring Data JPA | Audit logs, compliance reporting |
 
 Data access styles differ on purpose — see ADR-010 in `DECISION.md`.
 
@@ -131,7 +131,7 @@ Data access styles differ on purpose — see ADR-010 in `DECISION.md`.
 │ • Payment Rails   │         │ • Preferences     │         │ • Analytics       │
 │                   │         │                   │         │                   │
 │ ┌───────────────┐ │         │ ┌───────────────┐ │         │ ┌───────────────┐ │
-│ │  PostgreSQL   │ │         │ │Redis + Postgres│ │        │ │  TimescaleDB  │ │
+│ │  PostgreSQL   │ │         │ │Redis + Postgres│ │        │ │  PostgreSQL   │ │
 │ │  payments_db  │ │         │ │notifications_db│ │        │ │   audit_db    │ │
 │ └───────────────┘ │         │ └───────────────┘ │         │ └───────────────┘ │
 └───────────────────┘         └───────────────────┘         └───────────────────┘

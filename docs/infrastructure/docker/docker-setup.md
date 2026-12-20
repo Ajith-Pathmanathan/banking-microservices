@@ -432,7 +432,6 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 \c audit_db
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
 ```
 
 ---

@@ -3,7 +3,8 @@
 What the bank records about every important action, so that "who did this, when, and why?" always has an answer.
 
 Sections: [The audit event](#the-audit-event) · [What must be audited](#what-must-be-audited) ·
-[Nobody can change it](#nobody-can-change-it)
+[Nobody can change it](#nobody-can-change-it) · [Storage and retention](#storage-and-retention) ·
+[Docs still to align](#docs-still-to-align)
 
 ---
 
@@ -226,7 +227,7 @@ No longer needed:
 | Column | Why |
 |---|---|
 | `actor_email` | Personal data. `actor_id` is enough |
-| `actor_user_agent`, `actor_device_id`, `actor_location` | More personal data than "who did this?" needs. `login_attempts` has its own copies for fraud checks |
+| `actor_user_agent`, `actor_device_id`, `actor_location` | More personal data than "who did this?" needs. For fraud checks, IAM has its own table, `login_audit` |
 | `event_action` | The second half of `event_type` |
 | `id` | `event_id` already identifies the row. How it stays unique on a hypertable is KAN-256 |
 | `request_id` | `trace_id` does the same job |
@@ -234,9 +235,27 @@ No longer needed:
 | `reviewed_at`, `reviewed_by`, `review_notes` | They need an `UPDATE`. A review is a new event, like `break_glass.reviewed` |
 | `source_version` | Nobody sends it, and no question needs it |
 
+### How it maps to `data_access_log`
+
 Successful **reads** by staff go to `data_access_log`, as decided in
-[authorization-design.md](authorization-design.md#what-the-audit-entry-contains). Refused reads go to `audit_events`, because
-`data_access_log` has no column for the result.
+[authorization-design.md](authorization-design.md#what-the-audit-entry-contains). Everything else goes to `audit_events`: also *refused* reads,
+because `data_access_log` has no column for the result, and `audit.viewed`, because there the resource is the log and not a customer.
+
+| Column | From the event |
+|---|---|
+| `event_id`, `access_time` | `event_id`, `timestamp`. `access_time` loses `DEFAULT NOW()`, like `event_time` |
+| `accessor_type`, `accessor_id`, `ip_address` | `actor.type` (always `staff`), `actor.id`, `actor.ip` |
+| `data_type`, `resource_id` | `resource.type` (`user`, `account`, `transfer`, …), `resource.id` |
+| `data_owner_id` | `resource.owner_id`, or each ID in `details.owner_ids` |
+| `data_fields` | `details.fields`: names of fields, never values |
+| `access_reason`, `ticket_reference` | `reason`, `ticket`. For break-glass: `'break_glass'` and the ticket from the token |
+| `grant_id` | `details.grant_id`, only for break-glass |
+| `trace_id` (new, instead of `request_id`) | `metadata.trace_id` |
+
+- `accessor_role` goes away: the service doesn't know the role, and the permission already says that it is `staff`.
+- **A list with several customers** (compliance opens the held transfers) is still one event. `resource.owner_id` is `null`, and `details.owner_ids`
+  has each customer on that page. Audit writes **one row per customer**, so "who read customer X?" finds this read too.
+- So `event_id` alone isn't unique here. The unique key is `event_id`, `data_owner_id` and `access_time` (the partition column).
 
 ---
 
@@ -326,6 +345,7 @@ A rejected or expired review is itself the end of the transfer. There is no seco
 | Notification | Device added or removed | `notification.device_added`, `.device_removed` | S, D | No. Never the push token | audit |
 | Audit | **Somebody searched, read or exported the audit log** | `audit.viewed`, `audit.exported` | S, D | No. `details` has the filters and the number of results | none: written directly |
 | Audit | Status of a compliance report or an investigation changed (designed with CTR and SAR, advanced pass) | `compliance.status_changed` | S, D, F | Yes | none: written directly |
+| Audit | A month moved to cold storage, or old CTR/SAR records removed ([how](#how-a-month-leaves-the-database)) | `audit.month_archived`, `audit.records_removed` | S, F | No. `details` has the table, the month or the IDs, and the checksum | none: written directly |
 | The service that was wrong | An earlier event was wrong ([how](#when-an-audit-event-is-wrong)) | `audit.corrected` | S | Yes: the wrong and the right values | audit |
 | Gateway | Valid token, but not the permission for this route (`403`) | `route.refused` | D | No. `details` has the method and the route pattern | audit |
 
@@ -338,7 +358,8 @@ A rejected or expired review is itself the end of the transfer. There is no seco
   the largest part of the log, and would hide the rest.
 - **A refused read is always recorded, for customers too.** One is a mistyped link. Five in a minute is somebody trying IDs.
 
-One request is one event, also when it returns a list. Then `resource.id` is `null` and `resource.owner_id` says whose list it was.
+One request is one event, also when it returns a list. Then `resource.id` is `null` and `resource.owner_id` says whose list it was
+([several customers](#how-it-maps-to-data_access_log): `details.owner_ids`).
 
 ### What is not audited
 
@@ -446,7 +467,7 @@ Two goals that are easy to mix up:
 
 | Table | `SELECT` | `INSERT` | `UPDATE` | `DELETE` | `TRUNCATE` |
 |---|---|---|---|---|---|
-| `audit_events`, `data_access_log`, `login_attempts` (**evidence**) | ✅ | ✅ | — | — | — |
+| `audit_events`, `data_access_log` (**evidence**) | ✅ | ✅ | — | — | — |
 | `compliance_events`, `suspicious_activities`, `generated_reports` (**work**: their status changes) | ✅ | ✅ | ✅ | — | — |
 | `report_definitions`, `retention_policies` (settings, changed by a migration) | ✅ | — | — | — | — |
 
@@ -464,7 +485,7 @@ In a migration, as `audit_owner`:
 
 ```sql
 GRANT USAGE ON SCHEMA public TO audit_app;
-GRANT SELECT, INSERT ON audit_events, data_access_log, login_attempts TO audit_app;
+GRANT SELECT, INSERT ON audit_events, data_access_log TO audit_app;
 GRANT SELECT, INSERT, UPDATE ON compliance_events, suspicious_activities, generated_reports TO audit_app;
 GRANT SELECT ON report_definitions, retention_policies TO audit_app;
 ```
@@ -530,3 +551,123 @@ own actions.
 **One case can't be solved like this**: something that should never have been in the log, such as a password. A new event doesn't
 remove it. A secret is changed at once, so that the logged value is worthless. Removing personal data is part of GDPR erasure
 (Day 63 and the advanced pass). The real protection is the [allow-list](#before-and-after) that keeps it out.
+
+---
+
+## Storage and retention
+
+### Where an event is kept
+
+**Two places, not three.** The roadmap moves data from PostgreSQL to TimescaleDB after 90 days. But TimescaleDB is an extension *of*
+PostgreSQL, so that would move data from a database to itself.
+
+| Place | What | How long | Who can read it |
+|---|---|---|---|
+| **Hot**: `audit_db`, normal PostgreSQL tables with one partition per month | Every new event | **13 full months** after the end of its month | The Audit Service, in seconds |
+| **Cold**: object storage (S3 or compatible), one encrypted file per table and month | Months that left the database | Until the total time in the next table is over | Nobody directly. A month is loaded into a separate table when somebody asks |
+
+- **Why 13 months?** PCI DSS wants 12 months in total and the latest 3 at once. With 13, a whole year is always searchable, also
+  in the middle of a month. One rule covers both.
+- **Why no TimescaleDB in v1?** Monthly partitions are part of PostgreSQL, and our image (`postgres:15-alpine`) doesn't have the extension.
+  Compression and automatic statistics are for the advanced pass.
+- **Elasticsearch isn't a place to keep evidence.** If it comes later, it is a copy for searching, with the same end date.
+- **Kafka isn't either.** A topic only has to keep events until Audit has read them.
+
+### How long
+
+The time counts from the action, except where the table says otherwise.
+
+| Record type | Table | In the database | In total | Reason | Law or choice? |
+|---|---|---|---|---|---|
+| **Money**: transfers, payments, journal entries, holds | `audit_events` | 13 months | **7 years** | US bank records: 5 years (BSA, 31 CFR 1010.430(d)). The 2 extra years: see below | 5 years **law**, 7 **our choice** |
+| **Security**: logins, locks, sessions, passwords, roles | `audit_events` | 13 months | **7 years** | At least 12 months, the latest 3 at once (PCI DSS 10.5.1). Longer, because a disputed transfer needs the login that belongs to it (`session_id`) | 12 months **standard**, 7 years **our choice** |
+| **Break-glass**: the grant, from request to review | `audit_events` | 13 months | **7 years** | It explains the reads below, so it must never be gone before them | **Our choice** |
+| **Use of the audit log**, and corrections | `audit_events` | 13 months | **7 years** | Same table | **Our choice** |
+| **Staff reads** of customer data, also during break-glass | `data_access_log` | 13 months | **5 years** | Complaints about a nosy employee can come late. But it is also a log about employees and customers, so not longer than needed. PCI DSS 10.5.1 if card data is involved | 12 months **standard**, 5 years **our choice** |
+| **CTR** records | `compliance_events`, `generated_reports` | The whole time | **7 years from the report** | 5 years from the date of the report (31 CFR 1010.306(a)(2)) | 5 years **law**, 7 **our choice** |
+| **SAR** records with their supporting documents, also a decision *not* to file | `compliance_events`, `suspicious_activities`, `generated_reports` | The whole time | **7 years from filing**, or from the decision | 5 years from the date of *filing* (31 CFR 1020.320(d)) | 5 years **law** for a filed SAR, the rest **our choice** |
+
+- **Why 7 years for events, if the law says 5?** The documents behind a SAR must be kept for 5 years from the *filing*, not from the
+  action. A SAR filed 18 months after a transfer needs that transfer's event for 6½ years. With 7 years there is room for 2.
+  If the activity is older than that, the case needs its own copy (legal hold, advanced pass).
+- **One table, one time.** Whole months are removed, so all events in `audit_events` live equally long.
+- **CTR and SAR records stay in the database**: there are few, their status changes, and a deadline may be running.
+- **"7 years because of SOX" is not our reason.** The 7 years in 17 CFR 210.2-06 are for the *external accountant's* audit papers. Many
+  banks still choose 7.
+- **"For ever, to be safe" is not allowed either.** GDPR Article 5(1)(e): personal data not longer than needed. IDs and IP addresses are personal data.
+
+**Checked**: the four US rules, in the text published by Cornell LII (December 2026). **Only from secondary sources**: PCI DSS 10.5.1.
+**Not checked**: the rules of other countries. A lawyer decides the final numbers, not this doc.
+
+### How a month leaves the database
+
+`audit_app` may not delete, and that stays so. A separate scheduled job, `audit-service/retention-job`, does it as **`audit_owner`**. It
+isn't part of the running service and gets the password only when it starts.
+
+Once a month, for each partition that is older than 13 full months:
+
+1. **Export** the month to one encrypted file, with the number of rows and a SHA-256 checksum.
+2. **Read the file back** and compare both. If they differ, stop and raise an alert. Nothing is removed.
+3. **In one transaction**: save the event `audit.month_archived` (table, month, rows, checksum, end date of the file) and drop the partition.
+   Never a `DELETE` of single rows. `lock_timeout` is **5 seconds**: if the lock isn't free, the job gives up and tries again an hour later.
+
+Other rules:
+
+- **Why the `lock_timeout`?** Dropping a partition locks the whole table. While the job waits behind a long search, every new `INSERT` waits behind
+  the job. Tried out: without the timeout, an `INSERT` into another month hung; with it, the `INSERT` worked at once.
+- **The end**: the storage removes the file by itself on its end date (a lifecycle rule per table). `audit.month_archived` still says what was
+  in it and why it is gone.
+- **CTR and SAR records**: the same job deletes the ones whose time is over, and saves `audit.records_removed` with their IDs in the same transaction.
+- **The job's storage account** may add files, but not delete them or remove old versions (versioning is on). Without Object Lock, the
+  administrator of the storage still can: the same open point as in [What stops it?](#what-stops-it).
+- **The same job creates the partitions for the next 3 months.** Without a partition, PostgreSQL refuses the `INSERT`, and no event could be
+  stored. An alert fires if next month's partition is missing.
+- **If the job doesn't run, nothing is lost.** Data stays longer than planned. An alert fires after 7 days.
+- **During an investigation or a court case**, compliance asks for the job and the lifecycle rule to be switched off. A real legal hold for
+  one customer is in the advanced pass.
+
+The roadmap (Day 63) says "archive, never delete". That is right for the step from hot to cold. At the end of the total time, we do remove.
+
+### An auditor asks
+
+| Question | Where | How fast |
+|---|---|---|
+| "Show me a login from **4 months** ago" | `audit_db`, `audit_events`: `user.logged_in`, by `resource_owner_id` and `event_time` | **Seconds**, with a normal search |
+| "… from **3 years** ago" | The file of that month | **One working day** (our target, not tested): load the month into a separate table, compare the checksum, search |
+| "… from **8 years** ago" | Gone, on purpose | At once: this table is the answer, and `audit.month_archived` was itself kept for 7 years |
+
+---
+
+## Docs still to align
+
+Done on Day 15: `docs/services/audit/overview.md` says that this doc wins and has the right CTR rule. `docs/architecture/event-driven-architecture.md`
+says what `banking.audit.events` is for. Left for the days that build each part:
+
+**Day 61 — tables and consumer** (`docs/services/audit/overview.md`, `learning/ENTERPRISE_ROADMAP.md`):
+
+- `audit_events`: the changes in [How it maps](#how-it-maps-to-audit_events). `event_time` without a default, the new lists for `actor_type` and
+  `outcome`, and the columns that go away. `reviewed_at`, `reviewed_by` and `review_notes` are among them, because they need an `UPDATE`.
+- `event_id` stays unique on a partitioned table: KAN-256. It is the same problem with normal partitions as with TimescaleDB.
+- `data_access_log`: the changes in [the second mapping](#how-it-maps-to-data_access_log), and monthly partitions too.
+- No `login_attempts` table. No TimescaleDB: monthly partitions instead of `create_hypertable`, a normal query instead of the continuous aggregate.
+- **Two roles**: `infrastructure/docker/init-scripts/postgres/01-create-databases.sh`, `compose.yml`, `.env.example` and Vault have only `audit_user`, who
+  **owns** `audit_db`. It becomes `audit_owner` and `audit_app`. The same in `docker-setup.md` and `step-by-step-guide.md`.
+- The roadmap's `REVOKE UPDATE, DELETE … FROM audit_user` isn't enough while `audit_user` is the owner ([tried out](#tried-out)), and its two
+  `DO INSTEAD NOTHING` rules go away. Its table `audit_log` is our `audit_events`.
+- The consumer's `topicPattern` `banking\..*\.events` also matches `banking.dlq.user.events`: Audit would read its own failed events again. Use a
+  list of the seven topics.
+- A dead letter topic for Audit, with an alert.
+
+**Day 62 — hash chain**: the signed daily hash goes to a store that `audit_owner` can't write to. The chain must survive a dropped month: the
+last hash of the month goes into `audit.month_archived`.
+
+**Day 63 — reports and retention**:
+
+- `retention_policies`: the numbers from [How long](#how-long) instead of 7, 1 and 5 years, and the two places.
+- The retention job, its alerts and the bucket with its lifecycle rules.
+- CTR: only for **cash**, **more than** 10,000 USD, all deposits (or all withdrawals) of one business day added together. `RiskScorer` uses `>= 10000` for every
+  transaction. That is a risk signal, not a CTR, and the constant needs another name.
+
+**IAM days**: `login_audit` keeps the device and the email for fraud checks. It needs its own, short time (proposal: 90 days).
+
+**Other tickets**: reasons for normal staff reads (KAN-257).
