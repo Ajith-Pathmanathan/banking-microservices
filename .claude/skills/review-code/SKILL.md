@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
+description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, folder structure, naming, annotations over boilerplate, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
 argument-hint: "[day-number | ticket-key | path | commit-range]  (omit to review uncommitted changes)"
 ---
 
@@ -112,20 +112,124 @@ standards when a finding depends on them — never guess.
   global `@RestControllerAdvice` → RFC 7807 `ProblemDetail`.
 - Validation with Bean Validation (`@Valid`, `@NotNull`, `@Positive`, `@Digits`) at the boundary.
 - Null-safety, resource handling, no magic numbers/strings, no dead or commented-out code.
-- Performance: N+1 queries, missing indexes, unbounded queries (paginate), connection pool sizing.
+- Performance and efficiency: review every hot path (per request, per message, per row) for wasted
+  time and memory, and explain the cost so the junior learns to see it:
+  - Database: N+1 queries, missing indexes or a query that can't use one (`upper(email)` against a
+    `lower(email)` index), unbounded queries (paginate), row-by-row inserts that should be a batch,
+    `SELECT *` into entities where a projection is enough, connection pool sizing.
+  - Repeated work: objects that are costly to build created per call instead of once
+    (`new BCryptPasswordEncoder(12)`, `Pattern.compile`, `ObjectMapper`, HTTP or gRPC clients),
+    the same lookup done twice in one request, string concatenation in loops, logging that builds
+    big strings when the level is off.
+  - Algorithms and memory: nested loops or `List.contains` inside a loop (O(n²)) where a `Set`/`Map`
+    fits, loading a whole table or file into memory instead of streaming or paging, unbounded
+    caches or queues, boxing in tight loops.
+  - Waiting: remote calls or slow work inside a DB transaction (holds the connection and the row
+    locks), sequential remote calls that could run in parallel, missing timeouts, blocking calls in
+    reactive code (the gateway).
+  - Don't over-optimise: some slowness is required (BCrypt cost 12 is slow on purpose; it is the
+    defence). Flag micro-optimisations that hurt readability without a measured gain. If the cost
+    is unclear, say how to measure it (a timing in the Verify step, a test, JFR, `EXPLAIN ANALYZE`)
+    rather than guessing; give the expected order of magnitude when it is known.
+- Generics and reuse: look for classes or methods that repeat the same code for different
+  types (enum `AttributeConverter`s, validators, mappers, test helpers) and could be one generic
+  class with bounded types (`<E extends Enum<E>>`), plus raw types and unchecked casts. Suggest a
+  generic only when it removes real repetition today (two or more copies), and teach the reason:
+  type erasure, bounds, `Class<T>` tokens. Flag the opposite too: speculative generic layers
+  (`BaseService<T, ID>`, `Result<T>` instead of exceptions, a response envelope `ApiResponse<T>`
+  that breaks `api-standards.md`). In the review, show the generic signature, not the full body.
 
-### D. Naming conventions & project structure
-- Packages: `com.<org>.banking.<service>.<layer>` (e.g. `...account.domain`, `.application`,
-  `.infrastructure`, `.api`); consistent across services.
-- Classes: `AccountService`, `AccountController`, `JdbcLedgerEntryRepository`,
-  `AccountCreatedEvent`, `CreateAccountRequest`/`AccountResponse`, `InsufficientFundsException`.
-  Methods verb-first, booleans `is/has/can`, constants `UPPER_SNAKE_CASE`.
-- REST: plural kebab-case nouns, versioned (`/api/v1/accounts/{accountId}/holds`), no verbs in paths
-  (except justified actions like `:freeze`), camelCase JSON.
-- DB: `snake_case`, plural tables, `pk_/fk_/uk_/idx_/ck_` constraint names, Flyway `V{n}__{description}.sql`.
-- Kafka: `banking.<domain>.events`, event types past tense (`AccountOpened`).
-- Proto: `PascalCase` messages, `snake_case` fields, package with version (`banking.ledger.v1`).
-- Infra: service/container names, env vars `UPPER_SNAKE`, config file layout, Maven `groupId/artifactId`.
+- **Annotations instead of boilerplate**: look for hand-written code that a standard annotation already
+  does, and for the same check or wrapper repeated around methods. Pick the first option that fits:
+  1. **Plain Java**: a `record` for DTOs, events and value objects (no getters, `equals`, `toString` by hand).
+  2. **An existing annotation**: Bean Validation (`@NotBlank`, `@Email`, `@Past`, `@AssertTrue`) instead of `if`
+     checks; `@CreationTimestamp`/`@UpdateTimestamp`, `@GeneratedValue`, `@Version`; `@Converter(autoApply = true)`;
+     `@ConfigurationProperties`; `@RestControllerAdvice` instead of try/catch per controller; `@Transactional`;
+     Resilience4j `@CircuitBreaker`/`@Retry`; `@ParameterizedTest` instead of copied tests.
+  3. **A composed annotation** (one annotation made of others, no logic) when the same group of annotations stands
+     in two or more places, e.g. a `@PostgresIntegrationTest` for test classes.
+  4. **A custom annotation with logic** when the same rule is really repeated or the plan asks for it: a
+     Bean Validation constraint (`@StrongPassword` + `ConstraintValidator`) or an aspect for a cross-cutting
+     concern (audit, idempotency). Check `@Target`, `@Retention(RUNTIME)`, for constraints also
+     `message`/`groups`/`payload`, a clear name, Javadoc and a test.
+  Show the annotation and one use of it in the review, not the full code, and name the lines it removes.
+  Flag the opposite too:
+  - a custom annotation used once (unless the plan asks for it), or one that hides important behaviour. Money
+    rules, ledger postings and state changes stay visible as normal code;
+  - **proxy traps**: `@Transactional`, `@Retry` and custom aspects do nothing on a call inside the same class or on a
+    `private` method; the order of aspects matters (idempotency and transaction);
+  - an annotation without its trigger: constraints on a DTO, but no `@Valid` on the parameter;
+  - Lombok where a record or a few getters are enough. It is an extra dependency, so suggest it only when the
+    service's pom has it. Never `@Data`, `@Setter` or `@ToString` on a JPA entity: they open the invariants, break
+    `equals`/`hashCode` and can put a password hash or personal data in a log.
+  Severity: a requirement of the plan or a trap that causes a fault is fix now. A cleaner annotation for code that
+  works is fix now 🟡 only if the repetition (two or more copies) is in the reviewed files; otherwise advanced 🔵.
+
+### D. Folder structure & naming (check every new or changed file, in every review)
+Look at the tree first (`find services/<service>/src -type f`, `git status --porcelain -uall`), then
+at each name in the code. When this list and the project docs differ, the docs win:
+`docs/api/api-standards.md` (API), `docs/patterns/database-migrations.md` (database), the day's plan (paths).
+
+**Folder structure**
+- Java root package is `com.banking.<service>` (`com.banking.iam`). `com.yourbank...` in older docs is a
+  placeholder: never ask for it.
+- **Package by feature**: `user`, `registration`, `notification`, plus `common` (shared web/error code) and
+  `config` (Spring configuration). Flag packages by technical layer (`entity`, `service`, `dto`) in a
+  service that is packaged by feature, and any mix of the two styles.
+- The root package holds only `<Service>Application`. Each class sits in the package of its feature and in
+  the path the plan names; the `package` line matches the folder.
+- No dumping grounds (`util`, `helper`, `misc`) and no package made for one future class. Classes used
+  only inside their package are package-private.
+- Tests mirror the package of the class they test: `src/test/java/...`, `<Class>Test`, `<Class>IT` for
+  integration tests. Resources: `application.yml`, `db/migration/`.
+- Repo level: `services/<name>-service/`, `shared/`, `infrastructure/`, `docs/`, `learning/`. No build
+  output, IDE files or stray files at the root.
+
+**Naming conventions (the form)**
+- Classes `PascalCase` nouns with the role as suffix: `RegistrationController`, `RegistrationService`,
+  `UserRepository`, `RegisterRequest`/`RegisterResponse`, `UserStatusConverter`,
+  `InsufficientFundsException`, `JdbcLedgerEntryRepository`. Entities have no suffix (`User`). No `I`
+  prefix or `Impl` suffix: name the implementation by what is special (`LoggingEmailSender`).
+- Methods and fields `camelCase`, methods start with a verb, constants and enum values
+  `UPPER_SNAKE_CASE`, packages lower case without `_`.
+- **Variables** (fields, parameters, locals, lambda parameters), checked one by one:
+  - `camelCase`, a noun for a value (`user`, `passwordHash`), plural for a collection (`users`), key and
+    value for a map (`statusByDbValue`). No type in the name (`userList`, `strEmail`), no `_` or `m_` prefix.
+  - Acronyms as words: `userId`, `ibanCode`, `httpClient`, not `userID` or `HTTPClient`.
+  - The wider the scope, the clearer the name. One letter is fine for a loop index or a one-line lambda
+    (`u -> u.getEmail()`), not for a field, a parameter or a longer method.
+  - Constants are `static final` and `UPPER_SNAKE_CASE` with the unit: `MAX_PASSWORD_BYTES = 72`. The
+    logger is `log`. Generic types: `T`, `E`, `ID`.
+  - No variable reused for a second meaning, no `user1`/`user2` when `sender`/`recipient` says it.
+- REST: `/v1/...` without `/api`, plural kebab-case nouns, path variables, query parameters and JSON fields
+  in `snake_case`, state changes as sub-resources (`/status-changes`), no verbs except under `/v1/auth/**`.
+- DB: `snake_case`, plural tables, `pk_/uq_/fk_/ck_/idx_` + table + column, Flyway `V001__description.sql`
+  (three digits). Applied migrations are never renamed, so an old `uk_` name stays.
+- Kafka: `banking.<domain>.events`, event types in the past tense, spelled as in the event docs.
+- Proto: `PascalCase` messages, `snake_case` fields, versioned package (`banking.ledger.v1`).
+- Infra: env vars `UPPER_SNAKE_CASE`, service names kebab-case, Maven `com.banking:<name>-service`.
+- Git: branch `feature/KAN-42-short-name`, commits as in `CLAUDE.md`.
+
+**Appropriate names (the meaning)**
+- The name says what it is or does, in the bank's language, with **one word per concept** everywhere: code,
+  column, JSON and docs (`kycLevel`, not `kycStatus` in one place and `kycLevel` in another).
+- The name tells the truth: `findX` changes nothing, `existsByX` returns a boolean, `getX` isn't a remote call.
+- Booleans read as a statement: `emailVerified`, `isLocked()`, `hasHold`. No negative names (`notActive`).
+- Include the unit or meaning where a mistake costs money or security: `timeoutSeconds`, `passwordHash`
+  (not `password`), `availableBalance` (not `balance`).
+- No unclear abbreviations (`usr`, `amt`, `tmp`) and no empty words (`data`, `info`, `Manager`, `process()`).
+  Well-known ones are fine: `id`, `url`, `kyc`, `iban`.
+- **Spelling**: read every identifier letter by letter. In an entity, a typo is a wrong column
+  (`emailVarified` → `email_varified`); in a DTO it becomes a wrong JSON field in the public contract.
+
+**How to report it**
+- Fill in the "Structure & naming" table of the review file: one row per problem with current → proposed name
+  or path, and the rule. Group them in **one** finding; make a separate one only if the name breaks something.
+- Fix now: breaks the build, start-up or contract; differs from the path or name in the plan; breaks a written project
+  convention; misleading or misspelled. Severity 🟡, or higher if it causes a real fault.
+- Personal taste is not a finding. If the current name is clear and follows the rules, leave it.
+- Explain once how to rename safely: IntelliJ Shift+F6 (rename) and F6 (move), never find-and-replace. Say so
+  when a rename changes a contract (column, JSON field, topic, proto field) and needs a migration or a new version.
 
 ### E. Tests (code is not done without them)
 - Unit tests for domain logic and every branch of money/state rules.
@@ -336,6 +440,11 @@ was built; otherwise advanced: before service X is built / before go-live).
 ## Missing tests
 Table: test class → test case name → scenario → why it's needed. Unless the plan asked for these
 tests, the table is an advanced ticket (say its key here) and not part of "What you have to correct".
+
+## Structure & naming
+The current tree of the files in scope, and the proposed tree if it differs. Then:
+| Where | Now | Better | Rule / why |
+If everything is right, say so in one line and leave out the table.
 
 ## What you have to correct
 Numbered, fix-now items only (in the plan's scope).
