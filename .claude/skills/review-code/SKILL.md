@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, naming, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
+description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, folder structure, naming, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
 argument-hint: "[day-number | ticket-key | path | commit-range]  (omit to review uncommitted changes)"
 ---
 
@@ -139,18 +139,62 @@ standards when a finding depends on them — never guess.
   (`BaseService<T, ID>`, `Result<T>` instead of exceptions, a response envelope `ApiResponse<T>`
   that breaks `api-standards.md`). In the review, show the generic signature, not the full body.
 
-### D. Naming conventions & project structure
-- Packages: `com.<org>.banking.<service>.<layer>` (e.g. `...account.domain`, `.application`,
-  `.infrastructure`, `.api`); consistent across services.
-- Classes: `AccountService`, `AccountController`, `JdbcLedgerEntryRepository`,
-  `AccountCreatedEvent`, `CreateAccountRequest`/`AccountResponse`, `InsufficientFundsException`.
-  Methods verb-first, booleans `is/has/can`, constants `UPPER_SNAKE_CASE`.
-- REST: plural kebab-case nouns, versioned (`/api/v1/accounts/{accountId}/holds`), no verbs in paths
-  (except justified actions like `:freeze`), camelCase JSON.
-- DB: `snake_case`, plural tables, `pk_/fk_/uk_/idx_/ck_` constraint names, Flyway `V{n}__{description}.sql`.
-- Kafka: `banking.<domain>.events`, event types past tense (`AccountOpened`).
-- Proto: `PascalCase` messages, `snake_case` fields, package with version (`banking.ledger.v1`).
-- Infra: service/container names, env vars `UPPER_SNAKE`, config file layout, Maven `groupId/artifactId`.
+### D. Folder structure & naming (check every new or changed file, in every review)
+Look at the tree first (`find services/<service>/src -type f`, `git status --porcelain -uall`), then
+at each name in the code. When this list and the project docs differ, the docs win:
+`docs/api/api-standards.md` (API), `docs/patterns/database-migrations.md` (database), the day's plan (paths).
+
+**Folder structure**
+- Java root package is `com.banking.<service>` (`com.banking.iam`). `com.yourbank...` in older docs is a
+  placeholder: never ask for it.
+- **Package by feature**: `user`, `registration`, `notification`, plus `common` (shared web/error code) and
+  `config` (Spring configuration). Flag packages by technical layer (`entity`, `service`, `dto`) in a
+  service that is packaged by feature, and any mix of the two styles.
+- The root package holds only `<Service>Application`. Each class sits in the package of its feature and in
+  the path the plan names; the `package` line matches the folder.
+- No dumping grounds (`util`, `helper`, `misc`) and no package made for one future class. Classes used
+  only inside their package are package-private.
+- Tests mirror the package of the class they test: `src/test/java/...`, `<Class>Test`, `<Class>IT` for
+  integration tests. Resources: `application.yml`, `db/migration/`.
+- Repo level: `services/<name>-service/`, `shared/`, `infrastructure/`, `docs/`, `learning/`. No build
+  output, IDE files or stray files at the root.
+
+**Naming conventions (the form)**
+- Classes `PascalCase` nouns with the role as suffix: `RegistrationController`, `RegistrationService`,
+  `UserRepository`, `RegisterRequest`/`RegisterResponse`, `UserStatusConverter`,
+  `InsufficientFundsException`, `JdbcLedgerEntryRepository`. Entities have no suffix (`User`). No `I`
+  prefix or `Impl` suffix: name the implementation by what is special (`LoggingEmailSender`).
+- Methods and fields `camelCase`, methods start with a verb, constants and enum values
+  `UPPER_SNAKE_CASE`, packages lower case without `_`.
+- REST: `/v1/...` without `/api`, plural kebab-case nouns, path variables, query parameters and JSON fields
+  in `snake_case`, state changes as sub-resources (`/status-changes`), no verbs except under `/v1/auth/**`.
+- DB: `snake_case`, plural tables, `pk_/uq_/fk_/ck_/idx_` + table + column, Flyway `V001__description.sql`
+  (three digits). Applied migrations are never renamed, so an old `uk_` name stays.
+- Kafka: `banking.<domain>.events`, event types in the past tense, spelled as in the event docs.
+- Proto: `PascalCase` messages, `snake_case` fields, versioned package (`banking.ledger.v1`).
+- Infra: env vars `UPPER_SNAKE_CASE`, service names kebab-case, Maven `com.banking:<name>-service`.
+- Git: branch `feature/KAN-42-short-name`, commits as in `CLAUDE.md`.
+
+**Appropriate names (the meaning)**
+- The name says what it is or does, in the bank's language, with **one word per concept** everywhere: code,
+  column, JSON and docs (`kycLevel`, not `kycStatus` in one place and `kycLevel` in another).
+- The name tells the truth: `findX` changes nothing, `existsByX` returns a boolean, `getX` isn't a remote call.
+- Booleans read as a statement: `emailVerified`, `isLocked()`, `hasHold`. No negative names (`notActive`).
+- Include the unit or meaning where a mistake costs money or security: `timeoutSeconds`, `passwordHash`
+  (not `password`), `availableBalance` (not `balance`).
+- No unclear abbreviations (`usr`, `amt`, `tmp`) and no empty words (`data`, `info`, `Manager`, `process()`).
+  Well-known ones are fine: `id`, `url`, `kyc`, `iban`.
+- **Spelling**: read every identifier letter by letter. In an entity, a typo is a wrong column
+  (`emailVarified` → `email_varified`); in a DTO it becomes a wrong JSON field in the public contract.
+
+**How to report it**
+- Fill in the "Structure & naming" table of the review file: one row per problem with current → proposed name
+  or path, and the rule. Group them in **one** finding; make a separate one only if the name breaks something.
+- Fix now: breaks the build, start-up or contract; differs from the path or name in the plan; breaks a written project
+  convention; misleading or misspelled. Severity 🟡, or higher if it causes a real fault.
+- Personal taste is not a finding. If the current name is clear and follows the rules, leave it.
+- Explain once how to rename safely: IntelliJ Shift+F6 (rename) and F6 (move), never find-and-replace. Say so
+  when a rename changes a contract (column, JSON field, topic, proto field) and needs a migration or a new version.
 
 ### E. Tests (code is not done without them)
 - Unit tests for domain logic and every branch of money/state rules.
@@ -361,6 +405,11 @@ was built; otherwise advanced: before service X is built / before go-live).
 ## Missing tests
 Table: test class → test case name → scenario → why it's needed. Unless the plan asked for these
 tests, the table is an advanced ticket (say its key here) and not part of "What you have to correct".
+
+## Structure & naming
+The current tree of the files in scope, and the proposed tree if it differs. Then:
+| Where | Now | Better | Rule / why |
+If everything is right, say so in one line and leave out the table.
 
 ## What you have to correct
 Numbered, fix-now items only (in the plan's scope).
