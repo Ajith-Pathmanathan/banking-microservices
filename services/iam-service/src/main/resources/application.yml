@@ -1,0 +1,17 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: 8001
+
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5433/iam_db
+    username: iam_user
+    password: ${IAM_DB_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
