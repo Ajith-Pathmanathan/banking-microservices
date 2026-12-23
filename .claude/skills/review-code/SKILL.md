@@ -112,7 +112,32 @@ standards when a finding depends on them — never guess.
   global `@RestControllerAdvice` → RFC 7807 `ProblemDetail`.
 - Validation with Bean Validation (`@Valid`, `@NotNull`, `@Positive`, `@Digits`) at the boundary.
 - Null-safety, resource handling, no magic numbers/strings, no dead or commented-out code.
-- Performance: N+1 queries, missing indexes, unbounded queries (paginate), connection pool sizing.
+- Performance and efficiency: review every hot path (per request, per message, per row) for wasted
+  time and memory, and explain the cost so the junior learns to see it:
+  - Database: N+1 queries, missing indexes or a query that can't use one (`upper(email)` against a
+    `lower(email)` index), unbounded queries (paginate), row-by-row inserts that should be a batch,
+    `SELECT *` into entities where a projection is enough, connection pool sizing.
+  - Repeated work: objects that are costly to build created per call instead of once
+    (`new BCryptPasswordEncoder(12)`, `Pattern.compile`, `ObjectMapper`, HTTP or gRPC clients),
+    the same lookup done twice in one request, string concatenation in loops, logging that builds
+    big strings when the level is off.
+  - Algorithms and memory: nested loops or `List.contains` inside a loop (O(n²)) where a `Set`/`Map`
+    fits, loading a whole table or file into memory instead of streaming or paging, unbounded
+    caches or queues, boxing in tight loops.
+  - Waiting: remote calls or slow work inside a DB transaction (holds the connection and the row
+    locks), sequential remote calls that could run in parallel, missing timeouts, blocking calls in
+    reactive code (the gateway).
+  - Don't over-optimise: some slowness is required (BCrypt cost 12 is slow on purpose; it is the
+    defence). Flag micro-optimisations that hurt readability without a measured gain. If the cost
+    is unclear, say how to measure it (a timing in the Verify step, a test, JFR, `EXPLAIN ANALYZE`)
+    rather than guessing; give the expected order of magnitude when it is known.
+- Generics and reuse: look for classes or methods that repeat the same code for different
+  types (enum `AttributeConverter`s, validators, mappers, test helpers) and could be one generic
+  class with bounded types (`<E extends Enum<E>>`), plus raw types and unchecked casts. Suggest a
+  generic only when it removes real repetition today (two or more copies), and teach the reason:
+  type erasure, bounds, `Class<T>` tokens. Flag the opposite too: speculative generic layers
+  (`BaseService<T, ID>`, `Result<T>` instead of exceptions, a response envelope `ApiResponse<T>`
+  that breaks `api-standards.md`). In the review, show the generic signature, not the full body.
 
 ### D. Naming conventions & project structure
 - Packages: `com.<org>.banking.<service>.<layer>` (e.g. `...account.domain`, `.application`,
