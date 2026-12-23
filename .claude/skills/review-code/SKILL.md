@@ -1,6 +1,6 @@
 ---
 name: review-code
-description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, folder structure, naming, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
+description: Production-grade review of code AND infrastructure in the banking-microservices project, done as a fintech architect + Java tech lead mentoring a junior developer. Checks banking invariants, best practices, design patterns, folder structure, naming, annotations over boilerplate, tests, security, infra and collaboration hygiene, writes the review to a Markdown file in learning/reviews/, and creates Jira tickets only for advanced (out-of-scope) findings. Use when the user asks to "review my code", "review day N", "review KAN-161" / "review this sub-task", "review the infra", or "check my work".
 argument-hint: "[day-number | ticket-key | path | commit-range]  (omit to review uncommitted changes)"
 ---
 
@@ -139,6 +139,32 @@ standards when a finding depends on them — never guess.
   (`BaseService<T, ID>`, `Result<T>` instead of exceptions, a response envelope `ApiResponse<T>`
   that breaks `api-standards.md`). In the review, show the generic signature, not the full body.
 
+- **Annotations instead of boilerplate**: look for hand-written code that a standard annotation already
+  does, and for the same check or wrapper repeated around methods. Pick the first option that fits:
+  1. **Plain Java**: a `record` for DTOs, events and value objects (no getters, `equals`, `toString` by hand).
+  2. **An existing annotation**: Bean Validation (`@NotBlank`, `@Email`, `@Past`, `@AssertTrue`) instead of `if`
+     checks; `@CreationTimestamp`/`@UpdateTimestamp`, `@GeneratedValue`, `@Version`; `@Converter(autoApply = true)`;
+     `@ConfigurationProperties`; `@RestControllerAdvice` instead of try/catch per controller; `@Transactional`;
+     Resilience4j `@CircuitBreaker`/`@Retry`; `@ParameterizedTest` instead of copied tests.
+  3. **A composed annotation** (one annotation made of others, no logic) when the same group of annotations stands
+     in two or more places, e.g. a `@PostgresIntegrationTest` for test classes.
+  4. **A custom annotation with logic** when the same rule is really repeated or the plan asks for it: a
+     Bean Validation constraint (`@StrongPassword` + `ConstraintValidator`) or an aspect for a cross-cutting
+     concern (audit, idempotency). Check `@Target`, `@Retention(RUNTIME)`, for constraints also
+     `message`/`groups`/`payload`, a clear name, Javadoc and a test.
+  Show the annotation and one use of it in the review, not the full code, and name the lines it removes.
+  Flag the opposite too:
+  - a custom annotation used once (unless the plan asks for it), or one that hides important behaviour. Money
+    rules, ledger postings and state changes stay visible as normal code;
+  - **proxy traps**: `@Transactional`, `@Retry` and custom aspects do nothing on a call inside the same class or on a
+    `private` method; the order of aspects matters (idempotency and transaction);
+  - an annotation without its trigger: constraints on a DTO, but no `@Valid` on the parameter;
+  - Lombok where a record or a few getters are enough. It is an extra dependency, so suggest it only when the
+    service's pom has it. Never `@Data`, `@Setter` or `@ToString` on a JPA entity: they open the invariants, break
+    `equals`/`hashCode` and can put a password hash or personal data in a log.
+  Severity: a requirement of the plan or a trap that causes a fault is fix now. A cleaner annotation for code that
+  works is fix now 🟡 only if the repetition (two or more copies) is in the reviewed files; otherwise advanced 🔵.
+
 ### D. Folder structure & naming (check every new or changed file, in every review)
 Look at the tree first (`find services/<service>/src -type f`, `git status --porcelain -uall`), then
 at each name in the code. When this list and the project docs differ, the docs win:
@@ -166,6 +192,15 @@ at each name in the code. When this list and the project docs differ, the docs w
   prefix or `Impl` suffix: name the implementation by what is special (`LoggingEmailSender`).
 - Methods and fields `camelCase`, methods start with a verb, constants and enum values
   `UPPER_SNAKE_CASE`, packages lower case without `_`.
+- **Variables** (fields, parameters, locals, lambda parameters), checked one by one:
+  - `camelCase`, a noun for a value (`user`, `passwordHash`), plural for a collection (`users`), key and
+    value for a map (`statusByDbValue`). No type in the name (`userList`, `strEmail`), no `_` or `m_` prefix.
+  - Acronyms as words: `userId`, `ibanCode`, `httpClient`, not `userID` or `HTTPClient`.
+  - The wider the scope, the clearer the name. One letter is fine for a loop index or a one-line lambda
+    (`u -> u.getEmail()`), not for a field, a parameter or a longer method.
+  - Constants are `static final` and `UPPER_SNAKE_CASE` with the unit: `MAX_PASSWORD_BYTES = 72`. The
+    logger is `log`. Generic types: `T`, `E`, `ID`.
+  - No variable reused for a second meaning, no `user1`/`user2` when `sender`/`recipient` says it.
 - REST: `/v1/...` without `/api`, plural kebab-case nouns, path variables, query parameters and JSON fields
   in `snake_case`, state changes as sub-resources (`/status-changes`), no verbs except under `/v1/auth/**`.
 - DB: `snake_case`, plural tables, `pk_/uq_/fk_/ck_/idx_` + table + column, Flyway `V001__description.sql`
