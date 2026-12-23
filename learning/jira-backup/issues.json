@@ -5298,5 +5298,43 @@
     "resolved": null,
     "description": "h2. An attacker can register a victim's email first (account pre-hijacking)\n\n*Severity*: minor today, must be decided before go-live · *Category*: Architecture (system) · *From*: Day 16 review, F5\n\n*Where*: {{docs/api/core-endpoints.md}} (endpoint 1), KAN-283 (\"known email: change nothing\"), and the Day 17 verification flow in {{learning/ENTERPRISE_ROADMAP.md}}\n\n*What's wrong*\nThe password is chosen before anyone has proved that they own the email. The link later proves only the email, not that the same person chose the password.\n\n*Why it matters*\n# An attacker registers maria@example.com with a password of their own.\n# Maria gets a real \"verify your email\" from her bank and clicks it.\n# The user becomes {{active}}, with the attacker's password. If Maria goes on to use it, the attacker can log in too.\n\nThere is a second effect: if Maria doesn't click and registers herself, the address is \"known\". Nothing changes, and she is told that someone tried to register, with no way forward.\n\n*How to fix* (needs a decision, so write an ADR)\n|| Option || Good || Bad ||\n| A. Choose the password after the email link | The owner of the email always chooses the password | Changes the contract of endpoint 1 |\n| B. Ask for the password again on the verification page | Contract of endpoint 1 stays | The real owner doesn't know the attacker's password, so needs a \"this wasn't me\" path that deletes the pending user |\n| C. Only delete unverified users after some time | Simple | Doesn't stop the attack, only shortens it |\n\nRecommended: A, plus C for cleaning up. Whatever is chosen, a second registration for a user that is still {{pending_verification}} should send a new link, with the same answer to the caller.\n\nADR outline. Context: email ownership and password choice are separate proofs. Decision: no password is stored before the email is confirmed. Consequences: endpoint 1 and the Day 17 endpoint change, and the BCrypt work moves to the second step.\n\n*Verify*\nTest: register with password X, confirm through the email of the owner, then log in with X. It must fail unless the owner chose X.\n\n*Learn more*: \"Pre-hijacked accounts\" (Sudhodanan and Paverd, USENIX Security 2022); OWASP Authentication Cheat Sheet",
     "comments": []
+  },
+  {
+    "key": "KAN-289",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Align the User entity example in the IAM overview with V001",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Align the User entity example in the IAM overview with V001\n\n*Severity*: minor · *Category*: Docs / Architecture (system) · *From*: Day 16 T2 review, F6\n\n*Where*: {{docs/services/iam/overview.md}}, \"User\" entity example (about line 1095)\n\n*What's wrong*\nThe example doesn't fit the table that V001 creates:\n* {{@Enumerated(EnumType.STRING)}} writes {{PENDING_VERIFICATION}}, but the CHECK constraints allow only lower case.\n* It maps {{kyc_status}}. The column is {{kyc_level}}.\n* It has no {{version}} field, so no optimistic locking.\n* {{@Setter}} on the class lets any code change the status or the password hash.\n\n*Why it matters*\nDevelopers copy examples from the design docs. Tried against PostgreSQL 15: with {{EnumType.STRING}} the service starts without an error, and the first insert fails on a CHECK constraint. So the mistake shows up at the first registration, not at start-up.\n\n*How to fix*\nReplace the example with a link to the real {{User.java}} once T2 (KAN-281) is done, or copy the mapping from there. One source, the other links to it.\n\n*Verify*\n{{grep -n 'EnumType.STRING\\|kyc_status' docs/services/iam/overview.md}} finds nothing for the users table.",
+    "comments": []
+  },
+  {
+    "key": "KAN-290",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Keep customer data out of database error logs",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Failed inserts write customer data and the password hash to the log\n\n*Severity*: minor today, must be fixed before go-live · *Category*: Security · *From*: Day 16 T2 re-review, F7\n\n*Where*: {{services/iam-service/src/main/resources/application.yml}}, {{spring.datasource.url}}\n\n*What's wrong*\nWhen an insert into {{users}} fails, PostgreSQL adds a \"Detail\" with the data. The JDBC driver puts it into the exception text, and Hibernate logs it, even if the code catches the exception:\n* NOT NULL or CHECK violation: the whole row, with email, name, phone, birth date and *password hash*\n* Unique violation: {{Key (lower(email::text))=(...)}}, the email. In T4 this happens on every registration race.\n\n*Why it matters*\nLogs are copied to a central system and read by far more people than the database. Personal data and password hashes there are a data breach under GDPR, and they stay as long as the logs do.\n\n*How to fix*\nAdd the driver setting to the URL:\n{code}\njdbc:postgresql://localhost:5433/iam_db?logServerErrorDetail=false\n{code}\nTried with PostgreSQL 15 and the driver from Spring Boot 4.1.4: 4 log lines with row data before, 0 after. The constraint name stays in the message, so T4 can still recognise {{uq_users_email}}.\nThe setting must also be in the URL of every other environment, and in each other service with personal data.\n\n*Verify*\nCause a constraint violation, then search the log for \"Failing row contains\" and for the email: nothing.\n\n*Learn more*: OWASP Logging Cheat Sheet (data to exclude); pgJDBC documentation, {{logServerErrorDetail}}; KAN-224",
+    "comments": []
   }
 ]
