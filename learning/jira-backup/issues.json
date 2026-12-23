@@ -552,8 +552,8 @@
     "key": "KAN-31",
     "type": "Story",
     "summary": "Day 15: Audit Logging Design",
-    "status": "In Review",
-    "statusCategory": "indeterminate",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [
       "day-15",
@@ -566,7 +566,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-23T00:35:09.818+0530",
     "description": "*Goal*: Decide what the bank records about every important action, how nobody can change that record afterwards, and how long it is kept, written down in one doc ({{docs/security/audit-logging.md}}).\n*Why a bank cares*: When money goes missing or a regulator asks \"who did this?\", the audit log is the evidence. A log with gaps, or one that an administrator can edit, proves nothing.\n*Prerequisites*: ✅ outbox rule \"no audit entry, no access\" and the break-glass audit columns ({{docs/security/authorization-design.md}}) · ✅ {{trace_id}}, {{sid}} and {{sub}} ({{docs/security/jwt-design.md}}) · ✅ event envelope ({{docs/architecture/event-driven-architecture.md}}) · ✅ {{audit_db}} in the Postgres init script · ⚠️ the Day 14 branch is not in {{develop}} yet: merge it first, or start today's branch from it · ⚠️ the old docs disagree: the roadmap stores audit logs in three places, {{audit/overview.md}} in one; that overview also has columns that need an {{UPDATE}}. T1, T5 and T6 settle it\n*Time*: ~2h (6 sub-tasks, 120 min). Design and docs, plus one small Postgres exercise. The Audit Service itself is built from Day 61.\n*Advanced version*: run {{/day-task 15 advanced}} after the project is done.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Audit event*: one fact about one action: who, did what, to which thing, when, with what result. It is never changed. A correction is a new event.\n* *Actor*: who did it. A customer, a staff member, a service or a scheduled job. \"system\" without a name is not an answer.\n* *Before and after*: the changed values, old and new. Without them you know _that_ a limit changed, not from what to what.\n* *{{trace_id}}*: the ID shared by all logs of one request. It connects the audit event with the technical logs of 4 services.\n* *Append-only*: rows can be added and read, never changed or removed. In a database this comes from *permissions*, not from good intentions in the code.\n* *WORM* (write once, read many): storage that refuses to delete or overwrite until a date has passed, even for an administrator. S3 Object Lock is one example.\n* *Outbox*: the event is saved in the same database transaction as the change. So there is never a change without its event, even when Kafka is down.\n* *Hot and cold storage*: recent data in a fast database, old data in cheap storage that is slower to read.\n* *Retention*: how long a record is kept. Too short breaks the law; too long is a privacy risk.\n\n*Research questions*\n* _Audit logs vs application logs?_ Application logs help developers find bugs: free text, may be sampled, gone after weeks. Audit logs are evidence: fixed structure, complete, protected, kept for years. Losing a debug line is annoying; losing an audit event is a finding.\n* _What is a CTR?_ A Currency Transaction Report. A US bank files one for *cash* of *more than* 10,000 USD in one business day for one person, several deposits added together. It is due within 15 days.\n* _What is a SAR?_ A Suspicious Activity Report, filed when the bank suspects a crime. Due within 30 days after the bank first detects it (up to 60 if no suspect is known). Its existence is confidential: the customer must never learn of it.\n* _How do banks detect money laundering in logs?_ With rules over many events: several deposits just under 10,000 (_structuring_), money that arrives and leaves at once, or activity that doesn't fit the customer. A hit is only a lead; a person decides.\n\n*Resources*\n* [OWASP Logging Cheat Sheet|https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html] (which events to log, and what must never be in a log)\n* [PostgreSQL: privileges|https://www.postgresql.org/docs/15/ddl-priv.html] (read what an owner can always do)\n* [S3 Object Lock|https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html] (governance and compliance mode)\n* [31 CFR 1010.430|https://www.ecfr.gov/current/title-31/subtitle-B/chapter-X/part-1010/subpart-D/section-1010.430] (the 5-year rule for bank records in the US)\n\nh2. Part 3 — DONE WHEN\n\n* The audit event schema includes actor, action, resource, before/after and {{trace_id}} (T1)\n* The list of must-audit events is agreed and written down (T2)\n* The immutability approach is chosen (DB rules / WORM) (T3, tried out in T4)\n* Retention is documented per record type (T5)\n\nh2. Part 4 — Pitfalls\n\n* *{{REVOKE}} from the table's owner.* It looks protected, but an owner can give itself the right back, and {{TRUNCATE}} is a separate right. The application must not own the table. T4 shows it.\n* *Auditing only what worked.* Refused and failed actions are often the important ones: five refused reads of other people's accounts are an attack.\n* *The time of arrival instead of the time of the action.* If Kafka is down for an hour, every event would be an hour wrong. The producer sets the time.\n* *Putting everything into before/after.* Whole objects bring passwords, tokens and names into a log that is kept for years and can't be edited.\n* *CTR for every large transfer.* A CTR is about cash, and about _more than_ 10,000. The overview says \"≥ 10,000\".\n\nh2. Deferred to the advanced pass (after the project)\n\nHash chain and external proof of integrity (basics on Day 61) · S3 Object Lock setup and restore test · pseudonymisation and GDPR erasure (basics on Day 63) · legal hold · TimescaleDB partitions, compression and continuous aggregates · event deduplication on the hypertable (KAN-256) · reasons for normal staff reads (KAN-257) · search with Elasticsearch · CTR and SAR workflow, case management and SAR confidentiality · transaction monitoring rules · completeness checks (produced vs stored events) · alerts when auditing stops · database-level auditing of administrators (pgAudit, Oracle Unified Auditing) · SIEM export · data residency · tests · ADR for the audit design · regulation in depth (PCI DSS 10, SOX, BSA, GDPR)",
     "comments": []
   },
@@ -589,7 +589,7 @@
       "Sprint 3"
     ],
     "resolved": null,
-    "description": "h2. Goal\nImplement secure user registration with validation\n\nh2. Tasks (2 hours)\n# Set up Spring Boot project structure\n# Create {{User}} entity with fields:\n#* id, email, password_hash (NEVER store plain passwords)\n#* email_verified, phone_verified\n#* kyc_level (none, basic, verified)\n#* status (pending, active, suspended, closed)\n#* created_at, updated_at\n# Implement POST {{/v1/auth/register}} endpoint:\n#* Validate email format\n#* Check email uniqueness\n#* Hash password with bcrypt (work factor 12-14)\n#* Store user with status='pending'\n#* Generate email verification token\n#* Send verification email (stub for now)\n# Implement input validation:\n#* Email: RFC 5322 compliant\n#* Password: Minimum 12 chars, at least 1 uppercase, 1 lowercase, 1 number, 1 special char\n\nh2. Done when\n* {{POST /v1/auth/register}} returns 201 and creates a user with {{status='pending'}}\n* The stored value is a bcrypt hash at cost 12 — confirmed by reading the row\n* Registering an existing email returns the *same* response as a new one (no enumeration)\n* A weak password is rejected with 422 and an RFC 7807 body\n\n_Source: roadmap Day 16 in {{learning/ENTERPRISE_ROADMAP.md}}._",
+    "description": "*Goal*: {{POST /v1/auth/register}} runs in a real Spring Boot service: it checks the input, stores a new customer with a BCrypt hash, and never reveals whether an email is already registered.\n*Why a bank cares*: Registration is the first door that anyone on the internet can knock on. If it leaks which emails are customers, or stores passwords badly, the attacker already has a list for the next attack.\n*Prerequisites*: ✅ {{users}} table ({{services/iam-service/.../V001__create_users.sql}}) · ✅ {{iam_db}} and {{iam_user}} in the Postgres init script · ✅ endpoint contract ({{docs/api/core-endpoints.md}}, endpoint 1) · ✅ error format ({{docs/api/api-standards.md}}) · ❌ no Java code in {{iam-service}} yet: T1 starts it · ⚠️ the Day 14 and Day 15 branches are not in {{develop}} yet: merge them first, or start today's branch from Day 15\n*Time*: ~2h (7 sub-tasks, 120 min)\n*Advanced version*: run {{/day-task 16 advanced}} after the project is done.\n\nh2. Decisions for today\n\nThe roadmap is older than the API design from Day 11. Where they differ, the API design wins:\n\n||Topic||Roadmap||Today||Why||\n|Success status|201|*200*|There is nothing the caller can address yet: no user ID, no {{Location}}|\n|Weak password|422|*400* {{/problems/validation-error}}|It can be judged from the request alone|\n|Status in the database|pending|*pending_verification*|The CHECK in V001 allows only this name. The response says {{verification_pending}}, as in the contract|\n|Verification token|today|*Day 17*|Day 17 creates its table. Today the email is a stub|\n\n*Spring Boot 4.1.4*: the docs say \"3.2+\", but free support for 3.5, the last 3.x line, ended in June 2026. The plan's setup was tried with 4.1.4 and V001: it starts and stores a user.\n\nh2. Part 1 — Learn (≤15 min)\n\n* *Hash, not encryption*: a hash can't be turned back. At login the bank hashes the typed password and compares.\n* *Salt*: random bytes mixed into every hash, so two people with the same password get different hashes. BCrypt creates it and stores it inside the hash.\n* *Reading a BCrypt hash*: {{$2a$12$...}} means version 2a, cost 12, then salt and hash.\n* *Email enumeration*: finding out who is a customer by comparing answers. Status, body and *response time* can all give it away.\n* *DTO and entity*: the request is one class, the database row another. Otherwise a caller could send {{\"status\": \"active\"}} and set it.\n* *Bean Validation*: rules as annotations on the request ({{@NotBlank}}, {{@Email}}). They run only if the controller parameter has {{@Valid}}.\n* *Problem Details*: the standard JSON error body (RFC 7807). Spring has the class {{ProblemDetail}} for it.\n* *Check-then-insert race*: two requests can both see \"email is free\" and both insert. Only the unique index in the database stops the second one.\n\n*Research questions*\n* _Why BCrypt instead of SHA-256?_ SHA-256 is built to be fast, so an attacker with a stolen table can try billions of guesses per second. BCrypt is slow on purpose and has a salt built in.\n* _What is the work factor?_ The exponent of the number of rounds: cost 12 is 2^12 = 4,096 rounds. One step more doubles the time, for you and for the attacker.\n* _How do you prevent email enumeration?_ Same status, same body and about the same time in both cases. Tell the real owner by email instead.\n* _What does OWASP say about passwords?_ Long passwords, a check against common ones, and no silent cutting. For new systems it prefers Argon2id. This project uses BCrypt at cost 12 (CLAUDE.md), which has a limit of *72 bytes*.\n\n*Resources*\n* [OWASP Password Storage|https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html] (BCrypt section)\n* [OWASP Authentication|https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html] (error messages and account creation)\n* [Spring: error responses|https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-ann-rest-exceptions.html] ({{ProblemDetail}})\n* [Spring Boot 4 migration guide|https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide] (the new starter names; most tutorials still show the old ones)\n\nh2. Part 3 — DONE WHEN\n\n* {{POST /v1/auth/register}} returns *200* and creates a user with status {{pending_verification}} (T4; roadmap: 201 and pending, see Decisions)\n* The stored value is a BCrypt hash at cost 12, confirmed by reading the row (T4)\n* Registering an existing email returns the *same* response as a new one (T4)\n* A weak password is rejected with *400* and an RFC 7807 body (T3; roadmap: 422, see Decisions)\n\nh2. Part 4 — Pitfalls\n\n* *Hashing only for new emails.* The hash is the slow part. If you skip it for a known email, that answer comes back much faster, and the clock reveals the customer.\n* *{{EnumType.STRING}} with normal Java enum names.* It writes {{PENDING_VERIFICATION}}, and the CHECK in V001 allows only lower case.\n* *A password over 72 bytes.* Spring's encoder throws an exception, and the caller gets a 500. Check it in T3. Bytes, not characters: \"é\" has two.\n* *Adding {{spring-boot-starter-security}} today.* It locks every endpoint at once, and your {{curl}} gets 401. You only need {{spring-security-crypto}}; the rest comes with login on Day 18.\n* *Passwords in the log.* A Java record prints all its fields in {{toString()}}. Never log the request object.\n\nh2. Deferred to the advanced pass (after the project)\n\n{{user.created}} through an outbox · Testcontainers tests for the endpoint and the race · measured timing test · NIST-style password rules and a check against leaked passwords · Argon2id and rehashing at login · password history · storing which terms were accepted, and when · minimum age · real tracing for {{trace_id}} · secrets from Vault · separate database users for migration and runtime · container image · metrics · bot protection · ADR for the Spring Boot version",
     "comments": []
   },
   {
@@ -5122,6 +5122,181 @@
     "sprints": [],
     "resolved": null,
     "description": "*Where*: {{docs/security/audit-logging.md}} · *Category*: Tests · Severity 🟡 · Day 15 review F7 ({{learning/reviews/day-15-review.md}})\n\nBuild these with the Audit Service (Days 61-65). Use Testcontainers with the same PostgreSQL image as {{compose.yml}}.\n\n||Test||Scenario||Why||\n|{{auditApp_whenUpdatingEvidence_thenPermissionDenied}}|UPDATE, DELETE, TRUNCATE, DROP as {{audit_app}}, on the table and on one partition|The main promise of the design|\n|{{sameEventTwice_thenOneRow}}|Deliver one event two times|The outbox delivers at least once|\n|{{eventWithoutTimestamp_thenDeadLetter}}|{{timestamp}} is missing|No arrival time as a replacement|\n|{{userCreated_thenNoEmailInLog}}|Domain event with email and name|Only known fields are copied|\n|{{staffRead_whenOutboxFails_then503AndNoData}}|The outbox insert fails|No event, no access|\n|{{staffListOfThreeCustomers_thenThreeRows}}|One list with three customers|\"Who read customer X?\" must find it|\n|{{archive_whenChecksumDiffers_thenPartitionStays}}|Damage the file before it is read back|Never remove the only copy|\n|{{archive_whenLongSearchRuns_thenInsertsContinue}}|Open a long search, start the job|The job must not block the log|\n|{{nextPartitionMissing_thenAlert}}|No partition for next month|Otherwise no event can be stored|",
+    "comments": []
+  },
+  {
+    "key": "KAN-279",
+    "type": "Subtask",
+    "summary": "T0. Create the branch and start Postgres (~5 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-23T19:15:36.036+0530",
+    "description": "*Create/modify*: nothing in the repo. A new branch and a running database.\n\n*Requirements*\n* Branch {{feature/KAN-32-day-16-user-registration}}, from {{develop}} if Days 14 and 15 are merged, otherwise from the Day 15 branch.\n* Only Postgres is running. Kafka, Oracle and Vault are not needed today.\n* You know whether V001 is already applied in your {{iam_db}}.\n\n*Hint*\n* The service is called {{pg_db_primary}} in {{compose.yml}}, its container {{bank_db_pg}}. The port on your machine is *5433*, not 5432.\n* An empty {{iam_db}} is fine: the application applies V001 in T1.\n\n*Verify*\n{code:bash}\ncd infrastructure/docker && docker compose up -d pg_db_primary\ndocker exec bank_db_pg psql -U admin -d iam_db -c '\\dt'\n{code}\nThe second command connects. Use your own {{POSTGRES_USER}} if it isn't {{admin}}. It shows {{users}} and {{flyway_schema_history}}, or no tables yet.",
+    "comments": []
+  },
+  {
+    "key": "KAN-280",
+    "type": "Subtask",
+    "summary": "T1. Turn iam-service into a running Spring Boot application (~20 min)",
+    "status": "Done",
+    "statusCategory": "done",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": "2026-12-23T22:53:27.028+0530",
+    "description": "*Create/modify*: {{services/iam-service/pom.xml}}, {{src/main/java/com/banking/iam/IamServiceApplication.java}}, {{src/main/resources/application.yml}}\n\n*Requirements*\n* The pom gets the parent {{spring-boot-starter-parent}} 4.1.4. Keep the Flyway plugin that is there.\n* Dependencies: {{spring-boot-starter-webmvc}}, {{-data-jpa}}, {{-validation}}, {{-flyway}}, {{-actuator}}, and {{-test}} (scope test); plus {{flyway-database-postgresql}}, {{postgresql}} (scope runtime) and {{spring-security-crypto}}. The parent sets their versions.\n* The build plugin {{spring-boot-maven-plugin}}.\n* Settings: port 8001, reachable only from your machine, database on port 5433 as {{iam_user}}, password from the environment with no default value, {{ddl-auto: validate}}, {{open-in-view: false}}, JSON names in snake_case.\n\n*Hint*\n* Boot 4 renamed starters: {{webmvc}} instead of {{web}}, and Flyway needs its own starter. With only {{flyway-core}}, no migration runs.\n* These two keys are easy to miss:\n{code:yaml}\nserver.address: ${SERVER_ADDRESS:127.0.0.1}\nspring.jackson.property-naming-strategy: SNAKE_CASE\n{code}\n\n*Verify*\n{code:bash}\n# from the repo root\nset -a; source infrastructure/docker/.env; set +a\ncd services/iam-service && mvn spring-boot:run\n# second terminal\ncurl -s localhost:8001/actuator/health\n{code}\nThe answer contains {{\"status\":\"UP\"}}, and the log has a Flyway line with version 001.",
+    "comments": []
+  },
+  {
+    "key": "KAN-281",
+    "type": "Subtask",
+    "summary": "T2. Map the users table with a User entity (~20 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/iam-service/src/main/java/com/banking/iam/user/}}: {{User.java}}, {{UserStatus.java}}, {{KycLevel.java}}, {{UserRepository.java}}\n\n*Requirements*\n* {{User}} maps the columns that registration needs: id, email, email_verified, password_hash, first and last name, phone_number, phone_verified, date_of_birth, status, kyc_level, version, created_at, updated_at. Leave out the login columns; Day 18 needs them.\n* A new user always starts with {{pending_verification}}, KYC level {{none}} and both \"verified\" fields false. The caller of the constructor can't choose this.\n* {{version}} has {{@Version}} (optimistic locking).\n* The repository extends {{JpaRepository}} and can answer: does this email exist, whatever its upper and lower case?\n\n*Hint*\n* The database has lower-case values such as {{pending_verification}}. An {{AttributeConverter}} per enum translates them.\n* The index in V001 is on {{lower(email)}}. {{existsByEmailIgnoreCase}} may use {{upper()}}, and then the index doesn't help. Write a short {{@Query}} with {{lower(u.email)}}.\n* V001 is already applied, so never edit it. A changed column would be a V002.\n\n*Verify*\n* The application starts. {{ddl-auto: validate}} compares your entity with the table and stops the start if a column is missing or has the wrong type.\n* Try it: rename one field for a moment, start, and read the error. Then change it back.",
+    "comments": []
+  },
+  {
+    "key": "KAN-282",
+    "type": "Subtask",
+    "summary": "T3. Validate the request and return Problem Details (~30 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{com/banking/iam/registration/RegisterRequest.java}}, {{RegistrationController.java}}, {{StrongPassword.java}} with its validator, {{com/banking/iam/common/ApiExceptionHandler.java}}\n\n*Requirements*\n* {{RegisterRequest}} is a record with the 7 fields of endpoint 1 in {{docs/api/core-endpoints.md}}. All are required.\n* Rules: valid email with at most 254 characters; phone like {{+14155550123}} (E.164); date of birth in the past; {{accept_terms}} must be {{true}}; names not blank and not longer than their column.\n* Password: at least 12 characters, at most *72 bytes* in UTF-8, with an upper-case letter, a lower-case letter, a digit and a special character.\n* Bad input gives {{400}} with {{application/problem+json}}: {{type}} {{/problems/validation-error}}, {{title}}, {{status}}, {{detail}}, {{instance}}, {{trace_id}} and {{errors}}, one entry per field.\n* Broken JSON gives the same {{type}}, without Java class names in the text.\n* The controller may return a fixed answer for now. T4 fills it.\n\n*Hint*\n* Extend {{ResponseEntityExceptionHandler}} and override the methods for {{MethodArgumentNotValidException}} and {{HttpMessageNotReadableException}}.\n* Spring reports the Java name {{firstName}}; the client sent {{first_name}}. Convert it.\n* Tracing comes later. Until then, a random 32-character hex value is enough for {{trace_id}}, if you also write it to the log.\n* {{errors}} never repeats the password.\n\n*Verify*\n{code:bash}\ncurl -si localhost:8001/v1/auth/register -H 'Content-Type: application/json' \\\n  -d '{\"email\":\"maria@example.com\",\"password\":\"short\",\"first_name\":\"\",\"last_name\":\"Lopez\",\"phone_number\":\"+14155550123\",\"date_of_birth\":\"1991-04-23\",\"accept_terms\":true}'\n{code}\nStatus 400, and {{errors}} has {{password}} and {{first_name}}. Then send only {{ {bad }} as the body: again 400 in the same format.",
+    "comments": []
+  },
+  {
+    "key": "KAN-283",
+    "type": "Subtask",
+    "summary": "T4. Register users without revealing known emails (~25 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{com/banking/iam/registration/RegistrationService.java}}, {{RegisterResponse.java}}, {{com/banking/iam/config/PasswordConfig.java}}, {{com/banking/iam/notification/EmailSender.java}} with {{LoggingEmailSender.java}}\n\n*Requirements*\n* One {{PasswordEncoder}} bean: BCrypt with cost 12.\n* The order: *hash first*, then look up the email, then save or not. So both cases pay for the slow hash.\n* New email: save the user with the email in lower case, then call the \"verify your email\" stub.\n* Known email: change nothing, call the \"someone tried to register with your address\" stub.\n* Both cases: {{200}} with {{ {\"email\": ..., \"status\": \"verification_pending\"} }}. The email is the one the caller sent.\n* Two requests with the same new email at the same moment: one row, and both get the same {{200}}.\n* The stub logs the kind of email and the user ID. No email address, no password.\n\n*Hint*\n* The race ends in a {{DataIntegrityViolationException}} from {{uq_users_email}}. Catch it *outside* the transaction: after such an error, the transaction can only be rolled back. {{saveAndFlush}} brings the error at once.\n* Treat only a clash on {{uq_users_email}} as \"known email\". Any other violation is a real bug and must stay a 500.\n* {{@Transactional}} does nothing when a method calls another one in the same class. Without the annotation, {{saveAndFlush}} opens its own transaction, and that is enough today.\n\n*Verify*\n{code:bash}\nBODY='{\"email\":\"maria@example.com\",\"password\":\"Correct-Horse-42\",\"first_name\":\"Maria\",\"last_name\":\"Lopez\",\"phone_number\":\"+14155550123\",\"date_of_birth\":\"1991-04-23\",\"accept_terms\":true}'\nfor i in 1 2 3; do curl -s -w ' %{http_code} %{time_total}s\\n' localhost:8001/v1/auth/register -H 'Content-Type: application/json' -d \"$BODY\"; done\ndocker exec bank_db_pg psql -U admin -d iam_db -c \"select email, status, left(password_hash, 7) from users\"\n{code}\n* Three equal bodies with 200, and similar times (the very first call may be slower, because Java is warming up).\n* One row: {{pending_verification}}, and the hash starts with {{$2a$12$}}.\n* For the race: use a new email and end the {{curl}} line with {{&}}, so that they run together. Still one row, and never a 500.",
+    "comments": []
+  },
+  {
+    "key": "KAN-284",
+    "type": "Subtask",
+    "summary": "T5. Test the password rules (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{services/iam-service/src/test/java/com/banking/iam/registration/StrongPasswordValidatorTest.java}}\n\n*Requirements*\n* A plain unit test, without Spring and without a database, so it runs in milliseconds.\n* Accepted: a good password with exactly 12 characters, and one with exactly 72 bytes.\n* Rejected: 11 characters; 73 bytes; and one case each without an upper-case letter, a lower-case letter, a digit and a special character.\n* One case with fewer than 72 characters but more than 72 bytes, for example with many \"é\".\n\n*Hint*\n* {{@ParameterizedTest}} with {{@ValueSource}} or {{@MethodSource}} keeps this to two or three short methods.\n* Each rejected password breaks *one* rule only. Otherwise the test passes for the wrong reason.\n\n*Verify*\n{code:bash}\ncd services/iam-service && mvn test\n{code}\nAll green. Then change 12 to 11 in the validator: exactly one case must fail. Change it back.",
+    "comments": []
+  },
+  {
+    "key": "KAN-285",
+    "type": "Subtask",
+    "summary": "T6. Align the IAM docs (~10 min)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [],
+    "parent": "KAN-32",
+    "fixVersions": [],
+    "sprints": [
+      "Sprint 3"
+    ],
+    "resolved": null,
+    "description": "*Create/modify*: {{docs/services/iam/overview.md}}, {{docs/api/core-endpoints.md}}\n\n*Requirements*\n* IAM overview, {{POST /auth/register}}: replace the old request, {{201}} answer and error table ({{409 EMAIL_EXISTS}} reveals customers) with a link to endpoint 1 in {{core-endpoints.md}}.\n* IAM overview, password policy: the maximum is 72 bytes, not 128 characters. The encoder is BCrypt with cost 12, not Argon2.\n* IAM overview, tech stack: BCrypt, and the Spring Boot version you use.\n* {{core-endpoints.md}}, endpoints 1 and 2: the example password {{correct-horse-battery-staple-42}} has no upper-case letter, so your own service would refuse it. Use one that passes, and write the password rules next to the errors of endpoint 1.\n\n*Hint*\n* One place has the contract, the others link to it. Two copies are how the overview became wrong.\n\n*Verify*\n{code:bash}\ngrep -nE 'EMAIL_EXISTS|Argon2|maxLength = 128' docs/services/iam/overview.md\ngrep -n 'correct-horse-battery-staple-42' docs/api/core-endpoints.md\n{code}\nBoth find nothing.",
+    "comments": []
+  },
+  {
+    "key": "KAN-286",
+    "type": "Task",
+    "summary": "Day 16 (advanced): IAM - User Registration",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "Advanced pass for Day 16 (story KAN-32). Waits in the backlog until the 120 days are done; run {{/day-task 16 advanced}} to turn it into a full plan.\n\nh2. Deferred from the basic plan\n\n* {{user.created}} through an outbox, in the same transaction as the user. {{docs/security/audit-logging.md}} demands \"no event, no change\", so this is needed before go-live\n* Audit event for a registration with a known email\n* Testcontainers tests: endpoint, race between two registrations, migration\n* Timing test: measure that new and known emails can't be told apart\n* Password rules as in NIST SP 800-63B-4: length and a list of leaked passwords instead of character classes\n* Argon2id, and rehashing at login when the cost changes\n* Password history\n* Storing which version of the terms was accepted, and when\n* Minimum age for customers\n* Real tracing: {{trace_id}} from OpenTelemetry instead of a random value\n* Database password from Vault\n* Separate database users for migrations and for the running service\n* Container image: pinned, non-root\n* Metrics for registrations, rejected input and hash time\n* Bot protection, and a limit on how many hashes run at once (BCrypt as a CPU attack)\n* Cleaning up users who never verify their email\n* ADR for the Spring Boot version, and \"3.2+\" in the docs",
+    "comments": []
+  },
+  {
+    "key": "KAN-287",
+    "type": "Task",
+    "summary": "Day 16 (advanced): One Flyway version for the Maven plugin and the service",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. One Flyway version for the build plugin and the running service\n\n*Severity*: suggestion · *Category*: Code quality / Database · *From*: Day 16 review, F4\n\n*Where*: {{services/iam-service/pom.xml}}, property {{flyway-plugin.version}} (13.13.0), used by the plugin and its PostgreSQL dependency. Spring Boot 4.1.4 brings Flyway 12.4.0 for the running service.\n\n*What's wrong*\nTwo Flyway versions work on the same {{flyway_schema_history}} table: {{mvn flyway:migrate}} uses 13.13.0, the application uses 12.4.0.\n\n*Why it matters*\nThe history table and the checksums are a contract between them. Today it works: V001 applied with 13.13.0 was accepted by the application with 12.4.0 in a throwaway PostgreSQL 15. But nothing guarantees it for later versions. If a newer plugin writes something the older library doesn't accept, the service refuses to start during a deployment, although the migration \"worked\" on the laptop.\n\n*How to fix*\n* Recommended: delete {{flyway-plugin.version}} and use {{${flyway.version}}}, the property from the Spring Boot parent, in both places. A Boot upgrade then moves both together.\n* Alternative: override {{flyway.version}} with the newer version. Then you test a combination that Spring Boot didn't.\n* Do the same in each other service when it gets the Spring Boot parent. Ledger and Account have only the plugin today.\n\n*Verify*\n{{mvn flyway:info}} and the start-up of the service both accept the existing history.\n\n*Learn more*: Maven dependency management and BOMs; {{docs/patterns/database-migrations.md}}",
+    "comments": []
+  },
+  {
+    "key": "KAN-288",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Registering a victim's email first (account pre-hijacking)",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. An attacker can register a victim's email first (account pre-hijacking)\n\n*Severity*: minor today, must be decided before go-live · *Category*: Architecture (system) · *From*: Day 16 review, F5\n\n*Where*: {{docs/api/core-endpoints.md}} (endpoint 1), KAN-283 (\"known email: change nothing\"), and the Day 17 verification flow in {{learning/ENTERPRISE_ROADMAP.md}}\n\n*What's wrong*\nThe password is chosen before anyone has proved that they own the email. The link later proves only the email, not that the same person chose the password.\n\n*Why it matters*\n# An attacker registers maria@example.com with a password of their own.\n# Maria gets a real \"verify your email\" from her bank and clicks it.\n# The user becomes {{active}}, with the attacker's password. If Maria goes on to use it, the attacker can log in too.\n\nThere is a second effect: if Maria doesn't click and registers herself, the address is \"known\". Nothing changes, and she is told that someone tried to register, with no way forward.\n\n*How to fix* (needs a decision, so write an ADR)\n|| Option || Good || Bad ||\n| A. Choose the password after the email link | The owner of the email always chooses the password | Changes the contract of endpoint 1 |\n| B. Ask for the password again on the verification page | Contract of endpoint 1 stays | The real owner doesn't know the attacker's password, so needs a \"this wasn't me\" path that deletes the pending user |\n| C. Only delete unverified users after some time | Simple | Doesn't stop the attack, only shortens it |\n\nRecommended: A, plus C for cleaning up. Whatever is chosen, a second registration for a user that is still {{pending_verification}} should send a new link, with the same answer to the caller.\n\nADR outline. Context: email ownership and password choice are separate proofs. Decision: no password is stored before the email is confirmed. Consequences: endpoint 1 and the Day 17 endpoint change, and the BCrypt work moves to the second step.\n\n*Verify*\nTest: register with password X, confirm through the email of the owner, then log in with X. It must fail unless the owner chose X.\n\n*Learn more*: \"Pre-hijacked accounts\" (Sudhodanan and Paverd, USENIX Security 2022); OWASP Authentication Cheat Sheet",
     "comments": []
   }
 ]
