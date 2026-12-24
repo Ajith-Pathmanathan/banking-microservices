@@ -5162,8 +5162,8 @@
     "key": "KAN-281",
     "type": "Subtask",
     "summary": "T2. Map the users table with a User entity (~20 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-32",
@@ -5171,7 +5171,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-24T02:12:37.890+0530",
     "description": "*Create/modify*: {{services/iam-service/src/main/java/com/banking/iam/user/}}: {{User.java}}, {{UserStatus.java}}, {{KycLevel.java}}, {{UserRepository.java}}\n\n*Requirements*\n* {{User}} maps the columns that registration needs: id, email, email_verified, password_hash, first and last name, phone_number, phone_verified, date_of_birth, status, kyc_level, version, created_at, updated_at. Leave out the login columns; Day 18 needs them.\n* A new user always starts with {{pending_verification}}, KYC level {{none}} and both \"verified\" fields false. The caller of the constructor can't choose this.\n* {{version}} has {{@Version}} (optimistic locking).\n* The repository extends {{JpaRepository}} and can answer: does this email exist, whatever its upper and lower case?\n\n*Hint*\n* The database has lower-case values such as {{pending_verification}}. An {{AttributeConverter}} per enum translates them.\n* The index in V001 is on {{lower(email)}}. {{existsByEmailIgnoreCase}} may use {{upper()}}, and then the index doesn't help. Write a short {{@Query}} with {{lower(u.email)}}.\n* V001 is already applied, so never edit it. A changed column would be a V002.\n\n*Verify*\n* The application starts. {{ddl-auto: validate}} compares your entity with the table and stops the start if a column is missing or has the wrong type.\n* Try it: rename one field for a moment, start, and read the error. Then change it back.",
     "comments": []
   },
@@ -5335,6 +5335,101 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. Failed inserts write customer data and the password hash to the log\n\n*Severity*: minor today, must be fixed before go-live · *Category*: Security · *From*: Day 16 T2 re-review, F7\n\n*Where*: {{services/iam-service/src/main/resources/application.yml}}, {{spring.datasource.url}}\n\n*What's wrong*\nWhen an insert into {{users}} fails, PostgreSQL adds a \"Detail\" with the data. The JDBC driver puts it into the exception text, and Hibernate logs it, even if the code catches the exception:\n* NOT NULL or CHECK violation: the whole row, with email, name, phone, birth date and *password hash*\n* Unique violation: {{Key (lower(email::text))=(...)}}, the email. In T4 this happens on every registration race.\n\n*Why it matters*\nLogs are copied to a central system and read by far more people than the database. Personal data and password hashes there are a data breach under GDPR, and they stay as long as the logs do.\n\n*How to fix*\nAdd the driver setting to the URL:\n{code}\njdbc:postgresql://localhost:5433/iam_db?logServerErrorDetail=false\n{code}\nTried with PostgreSQL 15 and the driver from Spring Boot 4.1.4: 4 log lines with row data before, 0 after. The constraint name stays in the message, so T4 can still recognise {{uq_users_email}}.\nThe setting must also be in the URL of every other environment, and in each other service with personal data.\n\n*Verify*\nCause a constraint violation, then search the log for \"Failing row contains\" and for the email: nothing.\n\n*Learn more*: OWASP Logging Cheat Sheet (data to exclude); pgJDBC documentation, {{logServerErrorDetail}}; KAN-224",
+    "comments": []
+  },
+  {
+    "key": "KAN-291",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Problem Details for every error, 500 included",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Every error answer must use the project's Problem Details format\n\n*Severity*: minor · *Category*: Architecture / API · *From*: Day 16 T3 review, F5\n\n*Where*: {{services/iam-service/src/main/java/com/banking/iam/common/ApiExceptionHandler.java}}\n\n*What's wrong*\nOnly the two validation errors have our format. Tried on the running service:\n* 404, 405 and 415: Problem Details from Spring, but without {{type}} and {{trace_id}}\n* 500 (unexpected exception): plain {{application/json}} with {{timestamp}}, {{status}}, {{error}}, {{path}}. No Problem Details at all\n{{docs/api/api-standards.md}} (Errors) says: every 4xx and 5xx has this body, {{type}} and {{trace_id}} are always present.\n\n*Why it matters*\nA client reads {{type}} to decide what to do, and support searches the log by {{trace_id}}. With a 500, exactly when support needs it most, the customer has no number to give.\n\n*How to fix*\n* Override {{handleExceptionInternal}}: every exception that Spring's base class handles passes through it. Set {{type}}, {{instance}} and {{trace_id}} there.\n* Add one {{@ExceptionHandler(Exception.class)}} as the last safety net: log the exception with the trace ID, answer {{/problems/internal-error}} with a fixed text.\n* 405 and 415 have no row in the catalogue and the status table of {{api-standards.md}}. Decide the types and add them there first.\n* Later, move the class to a shared library when the second service needs it.\n\n*Verify*\nSend GET, {{text/plain}} and an unknown path, and throw a test exception: each answer has {{type}} and {{trace_id}}, and the 500 shows no internal text.\n\n*Learn more*: Spring reference, \"Error Responses\"; RFC 9457",
+    "comments": []
+  },
+  {
+    "key": "KAN-292",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Refuse wrong JSON types instead of converting them",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Refuse JSON values of the wrong type instead of converting them\n\n*Severity*: minor · *Category*: Security / API · *From*: Day 16 T3 review, F6\n\n*Where*: {{services/iam-service/src/main/resources/application.yml}} and {{RegisterRequest.dateOfBirth}}\n\n*What's wrong*\nJackson converts wrong types silently. Tried on the running service, all answered 200:\n* {{\"date_of_birth\": 12345}} (read as days since 1970: a date in 2003)\n* {{\"date_of_birth\": [1991,4,23]}} and {{\"1991-04-23T10:00:00\"}}\n* {{\"accept_terms\": \"true\"}} and {{\"accept_terms\": 1}}\n\n*Why it matters*\nA client with a bug gets 200, and the bank stores a wrong birth date. KYC checks then fail for a real person. Accepting the terms is legal evidence, so it should be a clear {{true}}. For amounts the standard already demands strings, so the same strictness is needed in the money services.\n\n*How to fix*\n* {{spring.jackson.mapper.allow-coercion-of-scalars: false}}: refuses {{\"true\"}} and {{1}}.\n* {{@JsonFormat(pattern = \"uuuu-MM-dd\", lenient = OptBoolean.FALSE)}} on the date: refuses the number and the date with time.\n* Both were tried with Spring Boot 4.1.4 and work. The array form was still accepted, so it needs a small custom deserializer for {{LocalDate}} that takes only strings.\n* Decide about unknown fields too. Today {{\"status\": \"active\"}} is ignored, which is safe, but a misspelled field is ignored as well.\n\n*Verify*\nEach value above gives 400 with the right field in {{errors}}.\n\n*Learn more*: Jackson coercion configuration; OWASP Input Validation Cheat Sheet",
+    "comments": []
+  },
+  {
+    "key": "KAN-293",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Web tests for the registration validation",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Web tests for the validation of POST /v1/auth/register\n\n*Severity*: minor · *Category*: Tests · *From*: Day 16 T3 review, F7\n\n*Where*: {{services/iam-service/src/test/java}}. T5 (KAN-284) tests the password rules only. The database and race tests are in KAN-286.\n\n*Why it matters*\nIn the T3 review, three missing rules and two wrong limits were found by hand. A test finds them in seconds, and again after every change.\n\n*What to add*: {{RegistrationControllerTest}} with {{@WebMvcTest}}, no database\n|| Test || Scenario ||\n| {{register_whenRequestIsValid_thenReturns200}} | the example from {{core-endpoints.md}} |\n| {{register_whenFieldIsMissing_thenNamesTheField}} | parameterized: each of the 7 fields left out |\n| {{register_whenValueIsAtLimit_thenAccepts}} | email 254, names 255 characters |\n| {{register_whenValueIsOverLimit_thenReturns400}} | email 255, names 256 characters |\n| {{register_whenBirthDateIsNotInThePast_thenReturns400}} | today and tomorrow |\n| {{register_whenPhoneIsNotE164_thenReturns400}} | no plus, spaces, 16 digits |\n| {{register_whenTermsAreNotAccepted_thenReturns400}} | {{false}}, {{null}} |\n| {{register_whenJsonIsBroken_thenHidesInternals}} | no Java class name in the body |\n| {{register_whenPasswordIsWeak_thenNeverRepeatsIt}} | password in neither the body nor the log |\nAlso check {{type}}, {{title}}, {{instance}}, a {{trace_id}} of 32 hex characters, and the content type.\n\n*Verify*\nRemove one annotation from {{RegisterRequest}}: exactly the matching test must fail.\n\n*Learn more*: Spring Boot reference, \"Testing\"; boundary value analysis; {{docs/testing/testing-strategy.md}}",
+    "comments": []
+  },
+  {
+    "key": "KAN-294",
+    "type": "Task",
+    "summary": "Day 16 (advanced): No default account before the email is verified",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Don't open an account before the email is verified\n\n*Severity*: minor today, decide before the Account service consumes events · *Category*: Architecture (system) · *From*: Day 16 T3 review, F8\n\n*Where*: {{docs/architecture/system-overview.md}} (User Registration Flow, step 6) and {{docs/architecture/event-driven-architecture.md}} (Account consumer: {{user.created}} → create default account)\n\n*What's wrong*\nThe documents open an account as soon as {{user.created}} arrives. At that moment nobody has proved that the email is real, and the KYC level is {{none}}. The API design has {{POST /v1/accounts}}, where the customer asks for an account.\n\n*Why it matters*\n# Registration is public. A script registers 10,000 invented emails.\n# The Account service opens 10,000 accounts, each with ledger entries to maintain.\n# The bank now has accounts without a known owner. Anti-money-laundering rules require identifying the customer first.\n\n*How to fix* (needs an ADR)\n|| Option || Good || Bad ||\n| A. No automatic account, only {{POST /v1/accounts}} | One way to open an account, KYC is checked there | One more step for the customer |\n| B. Open it on an event for the finished KYC check | Comfortable | A second way in, with the same checks twice |\n| C. Open it on {{user.created}} (today's documents) | Simple | The problem above |\nRecommended: A.\n\nADR outline. Context: registration is public and unverified. Decision: {{user.created}} never opens an account. Consequences: both documents change, the Account service doesn't consume {{user.created}} for this.\n\n*Verify*\n{{grep -rniE 'default account' docs}} finds nothing.\n\n*Learn more*: Customer due diligence (FATF Recommendation 10); event-carried commands versus facts",
+    "comments": []
+  },
+  {
+    "key": "KAN-295",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Keep rejected passwords out of Spring's DEBUG log",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Spring writes the rejected password to the log at DEBUG level\n\n*Severity*: minor · *Category*: Security · *From*: Day 16 T3 re-review, F3\n\n*Where*: {{services/iam-service/src/main/resources/application.yml}} (no {{logging}} section yet)\n\n*What's wrong*\nWith {{logging.level.org.springframework.web=DEBUG}}, Spring logs \"Resolved [MethodArgumentNotValidException ... rejected value [...]]\". For a password that is refused, this is the password in clear text. Hiding it in {{RegisterRequest.toString()}} doesn't help, because Spring prints the single field value. At the normal level (INFO) nothing is logged.\n\n*Why it matters*\nDEBUG is switched on when something is broken in production, exactly when nobody thinks about passwords. A refused password is often almost the right one, or the customer's password somewhere else.\n\n*How to fix*\n{code}\nlogging:\n  level:\n    org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: INFO\n{code}\nThe more specific logger wins, so this holds even if {{org.springframework.web}} is set to DEBUG. Tried together with the {{toString()}} fix: no password in the log. Each service with secrets in a request needs it.\n\n*Verify*\nStart with {{--logging.level.org.springframework.web=DEBUG}}, send a weak password, and search the log for it: nothing.\n\n*Learn more*: OWASP Logging Cheat Sheet, \"Data to exclude\"; KAN-290 (same topic, database errors)",
     "comments": []
   }
 ]
