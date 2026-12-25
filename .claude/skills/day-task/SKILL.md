@@ -66,13 +66,14 @@ below, then publish it as described in section 4.
 6–10 bullets: only the concepts needed to do today's tasks, each defined in plain words.
 The roadmap's research questions (answer in 2–3 lines each). 3–4 resource links, official docs first.
 
+## API contract
+One block per endpoint built or changed today, complete (section 3c, part 3). Leave the
+section out when the day has no endpoint.
+
 ## Part 2 — Build
 Tasks T0, T1, … each 5–30 min, estimates summing to ≤ 120 min. Each task:
 ### T1. <verb-first title>  (~20 min)
-- **Create/modify**: `exact/path`
-- **Requirements**: the concrete outcome, 2–5 bullets
-- **Hint**: the one or two non-obvious things
-- **Verify**: a command or URL that proves it works
+The task specification from section 3c, with the parts for the day's help level (section 3d).
 
 ## Part 3 — DONE WHEN
 The roadmap checklist (trim items that belong to deferred work and say so).
@@ -85,6 +86,9 @@ One line listing the skipped topics (hardening, extra tests, regulation, runbook
 ```
 
 Basic-mode rules:
+- **A short day, not a short spec.** The 2-hour limit cuts the number of tasks, never the detail of
+  a requirement. What the user has to work out alone is decided by the help level (section 3d), not
+  by lack of time. `/review-code` checks the code against the same ticket.
 - **Fit in 2 hours.** Add up the estimates before writing; if over 120 min, cut scope (move it
   to Deferred) rather than squeezing estimates.
 - Keep the baseline habits that cost nothing: exact image tags (no `latest`), secrets from
@@ -97,6 +101,74 @@ Basic-mode rules:
   `learning/tasks/ADVANCED_BACKLOG.md` for Day 6 and later.
 - Finish with a short chat summary: day, story key, sub-task count and total minutes, what was
   deferred, missing prerequisites.
+
+## 3c. The task specification (complete form)
+
+The user codes from the sub-task and the review checks against it. So everything a review could
+later demand as "fix now" must already be written there. Write these parts in this order; leave out
+a part that doesn't apply (a docs task has no API contract), never leave it half filled.
+
+1. **Goal**: one sentence, what works afterwards that didn't before.
+2. **Files**: table of exact path, new or change, and what goes in. Check paths against the repo:
+   a test sits in the same package as the class it tests.
+3. **API contract** (the task touches an endpoint). `docs/api/core-endpoints.md` and
+   `docs/api/api-standards.md` are the source: copy from them, name the section, and if they are
+   missing something or wrong, say so and make the correction part of a task.
+   - Method, path, who may call it, headers (idempotency key: required, or why not)
+   - Request: JSON example, and a table: field, type, required, rule with exact limits, error message
+   - Success: status, headers, JSON example, and where each value comes from
+   - **Errors**: a table with **every** status this endpoint can return: status, `type`, `title`, when,
+     what the caller must not learn. One complete JSON error example. Mark the errors that another
+     task or the gateway delivers.
+4. **Data contract** (the task touches a table, event, proto or cache): columns with type, nullability,
+   default and constraint names; event type, topic, key and fields; what is written in one transaction.
+5. **Requirements**: a numbered list **R1, R2, …**. Each is one testable statement with exact values
+   ("BCrypt cost 12", not "a secure hash"). Cover, where they apply:
+   - normal case, and the order of the steps when it matters
+   - every rejected case and what happens to the data then
+   - limits: minimum, maximum, empty, null, upper and lower case, bytes or characters
+   - repeated and simultaneous requests
+   - transaction boundary: what is inside, what must be outside
+   - security: what is never returned and never logged
+   - logging: level, exact fields, one example line
+6. **Names**: the classes and public method signatures other tasks or the review rely on, with return
+   types. Signatures only, no bodies.
+7. **Examples to check against**: a table: input or situation → expected response → expected row or
+   log line. At least one row for each R. Values must be real; try them out when possible.
+8. **Not in this task**: what is left out on purpose, and which task, day or advanced ticket has it.
+9. **Hint**: the one or two non-obvious things. No full solution.
+10. **Verify**: copy-and-paste commands with the expected output, and which R each one proves.
+11. **Ready for review**: a checklist with one line per R, plus "names and paths as above", "no unused
+    code or imports", "commit message starts with the ticket key".
+
+**Check before publishing** (level 1 and advanced mode; section 3d): could somebody who has only this ticket write the code, without asking
+a question or guessing a name, a limit, a status or a message? If not, add what is missing.
+Two requirements that look alike but differ (a database value and an API value) get a sentence saying so.
+
+The story holds the complete API contract. A sub-task repeats the part that it builds, so that nobody
+has to switch tickets while coding.
+
+## 3d. How much help the ticket gives (basic mode)
+
+The user is training for real work, where tickets are incomplete. So the help goes down with the
+roadmap day. Section 3c describes level 1; the higher levels leave parts out **on purpose**.
+
+| Level | Days | The ticket contains | The user writes |
+|---|---|---|---|
+| 1 | up to 30 | All parts of section 3c | Code |
+| 2 | 31–60 | Goal, files, API and data contract, requirements, not in this task, verify | Names, examples and test cases |
+| 3 | 61–90 | Goal, business rules, API contract, not in this task | Files, data contract, requirements R1…, names, examples, verify |
+| 4 | 91–120 | A short request as from a product owner: who needs what, why, and DONE WHEN | Everything else, API contract included |
+
+- Put the level in the story header: `Help level: 2 of 4`.
+- From level 2, each sub-task ends with **"Your part"**: the parts the user has to write before coding,
+  as empty headings to fill in on the ticket. Don't fill them in, and don't publish the answers elsewhere.
+- **Never leave out silently** what can cause money loss, a security hole or a broken project rule
+  (`CLAUDE.md`, ADRs). At levels 3 and 4, ask it as a question: "What happens if this request arrives twice?"
+- When the user asks to check their part ("check my requirements for KAN-x"), review it before they code:
+  name what is missing as questions first, and give the answer only if they ask for it.
+- Time to write "Your part" counts towards the 120 minutes.
+- If the user asks for more or less help, use that level for the day and say so in the header.
 
 ## 3b. Advanced mode — write the plan
 
@@ -179,11 +251,8 @@ Ordered tasks, 15–30 min each. **Core path** first (≈2h, meets DONE WHEN), t
 **Production hardening** tasks. Each task:
 
 ### T1. <verb-first title>  (~20 min) [Core | Hardening]
-- **Create/modify**: `exact/path`
-- **Requirements**: concrete outcome, names, constraints, edge cases to handle
+The full task specification from section 3c, plus:
 - **Production bar**: what makes this production-grade, not demo-grade
-- **Hints**: non-obvious parts, no full solution
-- **Verify**: command whose output proves it works
 
 Hardening tasks must cover, where applicable:
 - **Testing**: unit, integration with Testcontainers (Postgres/Oracle/Kafka), contract tests,
@@ -233,11 +302,11 @@ Use `.claude/skills/jira/jira.sh`; follow the conventions and privacy rules in
 2. If the story already has sub-tasks, a plan was published before: ask before replacing it,
    and never delete sub-tasks that are In Progress or Done.
 3. Story description (`jira.sh update <KEY> --desc-file <file>`), converted to wiki text:
-   the header lines (Goal, Why a bank cares, Prerequisites, Time), Part 1 Learn, Part 3 DONE
+   the header lines (Goal, Why a bank cares, Prerequisites, Time), Part 1 Learn, the API contract, Part 3 DONE
    WHEN, Part 4 Pitfalls, and the Deferred list.
 4. One sub-task per task T0…Tn (`jira.sh create --type <subtask type> --parent <KEY>`):
-   summary `T1. <verb-first title> (~20 min)`; description holds Create/modify, Requirements,
-   Hint and Verify.
+   summary `T1. <verb-first title> (~20 min)`; description holds the
+   task specification (sections 3c and 3d) as wiki text: `||head||` tables, `{code:json}` for bodies.
 5. Remind the user of the workflow: move a sub-task to In Progress when starting it and to
    Done when its Verify step passes, and write commit messages as
    `<ticket key> <type>(<scope>): <what>`, for example `KAN-42 feat(vault): add seed script`.

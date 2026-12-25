@@ -35,12 +35,12 @@ The IAM Service is the central authority for user identity, authentication, and 
 | Component | Technology |
 |-----------|------------|
 | **Language** | Java 21+ |
-| **Framework** | Spring Boot 3.2+ |
+| **Framework** | Spring Boot 4.1.4 |
 | **Security** | Spring Security 6 |
 | **Database** | PostgreSQL 15 |
 | **ORM** | Spring Data JPA / Hibernate |
 | **Cache** | Redis 7 (Spring Data Redis) |
-| **Password Hashing** | BCrypt / Argon2 |
+| **Password Hashing** | BCrypt (cost 12) |
 | **JWT** | jjwt / nimbus-jose-jwt |
 | **2FA** | GoogleAuth (TOTP) |
 | **Validation** | Jakarta Validation |
@@ -232,44 +232,7 @@ https://api.yourbank.com/v1
 ### Authentication Endpoints
 
 #### POST /auth/register
-Create a new user account.
-
-**Request:**
-```json
-{
-  "email": "user@example.com",
-  "password": "SecureP@ssw0rd!",
-  "first_name": "John",
-  "last_name": "Doe",
-  "phone_number": "+1234567890",
-  "date_of_birth": "1990-01-15",
-  "accept_terms": true
-}
-```
-
-**Response (201 Created):**
-```json
-{
-  "data": {
-    "user_id": "usr_123456789",
-    "email": "user@example.com",
-    "status": "pending_verification",
-    "created_at": "2024-01-15T10:30:00Z"
-  },
-  "meta": {
-    "request_id": "req_abc123",
-    "message": "Verification email sent"
-  }
-}
-```
-
-**Error Responses:**
-| Status | Code | Description |
-|--------|------|-------------|
-| 400 | INVALID_EMAIL | Email format is invalid |
-| 400 | WEAK_PASSWORD | Password doesn't meet requirements |
-| 409 | EMAIL_EXISTS | Email already registered |
-| 422 | TERMS_NOT_ACCEPTED | Must accept terms |
+Create a new user account. The request, field rules, response and errors are in [Core Endpoints, endpoint 1](../../api/core-endpoints.md#1-post-v1authregister).
 
 ---
 
@@ -827,6 +790,8 @@ Access and refresh token lifetimes, and why, are in `jwt-design.md` ("Lifetimes"
 
 ## Password Policy
 
+The maximum is 72 **bytes** in UTF-8, not 72 characters: "é" has two bytes. BCrypt can't use more than 72 bytes, so a longer password is rejected and never cut silently.
+
 ```java
 // PasswordPolicy.java
 package com.yourbank.iam.config;
@@ -840,7 +805,7 @@ import org.springframework.stereotype.Component;
 @ConfigurationProperties(prefix = "password.policy")
 public class PasswordPolicy {
     private int minLength = 12;
-    private int maxLength = 128;
+    private int maxBytes = 72;  // UTF-8 bytes, not characters: BCrypt can't use more
     private boolean requireUppercase = true;
     private boolean requireLowercase = true;
     private boolean requireNumber = true;
@@ -858,6 +823,7 @@ import com.yourbank.iam.config.PasswordPolicy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -874,8 +840,8 @@ public class PasswordValidator {
         if (password.length() < policy.getMinLength()) {
             errors.add("Password must be at least " + policy.getMinLength() + " characters");
         }
-        if (password.length() > policy.getMaxLength()) {
-            errors.add("Password must be at most " + policy.getMaxLength() + " characters");
+        if (password.getBytes(StandardCharsets.UTF_8).length > policy.getMaxBytes()) {
+            errors.add("Password must be at most " + policy.getMaxBytes() + " bytes");
         }
 
         if (policy.isRequireUppercase() && !password.chars().anyMatch(Character::isUpperCase)) {
@@ -942,7 +908,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 
@@ -952,15 +918,8 @@ public class SecurityConfig {
 
     @Bean
     public PasswordEncoder passwordEncoder() {
-        // Argon2 is recommended for new systems
-        return Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+        return new BCryptPasswordEncoder(12);
     }
-
-    // Alternative: BCrypt (still very secure)
-    // @Bean
-    // public PasswordEncoder passwordEncoder() {
-    //     return new BCryptPasswordEncoder(12);
-    // }
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -1290,7 +1249,7 @@ public class AuthService {
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
-    <version>3.2.0</version>
+    <version>4.1.4</version>
   </parent>
 
   <groupId>com.yourbank</groupId>
