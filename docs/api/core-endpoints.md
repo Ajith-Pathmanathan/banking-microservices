@@ -84,7 +84,7 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 ```json
 {
   "email": "maria.lopez@example.com",
-  "password": "correct-horse-battery-staple-42",
+  "password": "Correct-Horse-42",
   "first_name": "Maria",
   "last_name": "Lopez",
   "phone_number": "+14155550123",
@@ -92,6 +92,17 @@ Each endpoint below lists only its own problem types. In addition, these apply:
   "accept_terms": true
 }
 ```
+
+All fields are required.
+
+| Field | Type | Rule |
+|---|---|---|
+| `email` | string | Valid address, at most 254 characters. Saved in lower case, returned as sent |
+| `password` | string | At least 12 characters, at most 72 **bytes** in UTF-8, with an upper-case letter, a lower-case letter, a digit and a special character. A space is not a special character |
+| `first_name`, `last_name` | string | Not blank, at most 254 characters |
+| `phone_number` | string | E.164: a plus sign and 7 to 15 digits, the first one not 0 |
+| `date_of_birth` | string | `YYYY-MM-DD`, in the past |
+| `accept_terms` | boolean | Must be `true` |
 
 **Success**: `200 OK`
 
@@ -109,7 +120,26 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 
 | Status | Type | When |
 |---|---|---|
-| `400` | `/problems/validation-error` | Bad email format, password too weak, `date_of_birth` not a date, `accept_terms` not `true`, phone not E.164 |
+| `400` | `/problems/validation-error` | A field breaks a rule from the table above: `errors` has one entry for each invalid field. Or the body is missing or isn't valid JSON: `errors` is empty |
+
+**Error example**: `400 Bad Request`, `Content-Type: application/problem+json`
+
+```json
+{
+  "type": "/problems/validation-error",
+  "title": "Request validation failed",
+  "status": 400,
+  "detail": "1 field is invalid.",
+  "instance": "/v1/auth/register",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "errors": [
+    {
+      "field": "password",
+      "message": "must have at least 12 characters, at most 72 bytes, and an upper-case letter, a lower-case letter, a digit and a special character"
+    }
+  ]
+}
+```
 
 ---
 
@@ -126,7 +156,7 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 ```json
 {
   "email": "maria.lopez@example.com",
-  "password": "correct-horse-battery-staple-42"
+  "password": "Correct-Horse-42"
 }
 ```
 
@@ -578,7 +608,7 @@ A failed transfer has `"status": "failed"` and a client-safe `failure_reason` co
 ## Follow-ups for the service docs (T6)
 
 - **Gateway routes**: `/v1/accounts/*/transactions` needs its own route to the Transaction Service, placed before the `/v1/accounts/**` route. The `/v1/balances/**` route to the Ledger has no endpoint any more (balances are served by the Account Service).
-- **IAM overview**: register returns `200` with the same body for new and existing emails (not `409 EMAIL_EXISTS`); login has no `202` 2FA response (2FA is `200` + `mfa_required`, then endpoint 2a); no `data`/`meta` envelope.
+- **IAM overview**: login has no `202` 2FA response (2FA is `200` + `mfa_required`, then endpoint 2a); no `data`/`meta` envelope.
 - **Account overview**: no `balance` inside the account resource; `INVALID_ACCOUNT_TYPE` is `422`, not `400`.
 - **Transaction overview**: no `202`, no `balance_after`, `403 ACCOUNT_NOT_OWNED` becomes `404`, `ACCOUNT_FROZEN` becomes `409`.
 - **Payment overview**: `/payments/ach`, `/wire`, `/card/charge` become `POST /v1/payments` with `method`; destination details come from the beneficiary.
