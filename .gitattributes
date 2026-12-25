@@ -1,3 +1,4 @@
-# Collapse these files in GitHub pull requests
-learning/jira-backup/** linguist-generated=true
-learning/reviews/**     linguist-generated=true
+# Keep these files in pull requests, but without line diffs or line counts.
+# To see their changes locally: git diff --text
+learning/jira-backup/** -diff linguist-generated=true
+learning/reviews/**     -diff linguist-generated=true
