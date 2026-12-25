@@ -35,7 +35,7 @@ From `$ARGUMENTS`:
   - **Sub-task** → a *sub-task review*. Load the parent story the same way: its `day-NN` label
     gives the day, its description gives DONE WHEN and the Deferred list. Scope is the
     sub-task's own work only:
-    1. the files named in its **Create/modify** line;
+    1. the files named in its **Files** table (older tickets: **Create/modify** line);
     2. every commit whose message starts with the key (`git log --stat --grep='^KAN-161'`);
     3. uncommitted or untracked changes to those files (`git status --porcelain`, `git diff HEAD -- <files>`).
     If a file it should create doesn't exist yet and nothing is committed, say the sub-task
@@ -291,6 +291,12 @@ image as `compose.yml`, removed afterwards; never the dev containers or their vo
 INSERTs that must succeed and must fail. A requirement the code meets in a different way is
 "met" if it's equivalent; say why. A requirement that is itself wrong for a bank is a finding
 against the plan, not the author.
+If the ticket has numbered requirements (R1, R2, …), use these numbers in the checklist and name the
+number in each fix-now finding. Also check its API contract, error table and examples line by line.
+Something you would demand as fix-now but that no requirement, contract or written project rule
+mentions is a gap in the ticket: say so in the finding, so that the next ticket is better.
+Exception: from help level 2 (`Help level` in the story header, `/day-task` section 3d), the ticket leaves
+parts to the user on purpose ("Your part"). Then review that part too, and teach how to find what is missing.
 
 ### K. Whole-application architecture (always run, regardless of scope)
 Step back and review the system as a fintech architect would at a design review:
