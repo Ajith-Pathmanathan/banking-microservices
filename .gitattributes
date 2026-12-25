@@ -1,0 +1,4 @@
+# Keep these files in pull requests, but without line diffs or line counts.
+# To see their changes locally: git diff --text
+learning/jira-backup/** -diff linguist-generated=true
+learning/reviews/**     -diff linguist-generated=true
