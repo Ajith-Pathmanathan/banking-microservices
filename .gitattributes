@@ -1,0 +1,3 @@
+# Collapse these files in GitHub pull requests
+learning/jira-backup/** linguist-generated=true
+learning/reviews/**     linguist-generated=true
