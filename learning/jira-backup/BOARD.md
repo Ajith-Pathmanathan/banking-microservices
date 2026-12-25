@@ -5,10 +5,10 @@ Jira is the source of truth; this copy exists so the plan and history survive if
 
 | | Tickets |
 |---|---|
-| Done | 94 |
+| Done | 95 |
 | In progress | 0 |
-| To do | 190 |
-| **Total** | 284 |
+| To do | 191 |
+| **Total** | 286 |
 
 **Roadmap days done**: 21 / 128
 

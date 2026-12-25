@@ -5179,8 +5179,8 @@
     "key": "KAN-282",
     "type": "Subtask",
     "summary": "T3. Validate the request and return Problem Details (~30 min)",
-    "status": "To Do",
-    "statusCategory": "new",
+    "status": "Done",
+    "statusCategory": "done",
     "priority": "Medium",
     "labels": [],
     "parent": "KAN-32",
@@ -5188,7 +5188,7 @@
     "sprints": [
       "Sprint 3"
     ],
-    "resolved": null,
+    "resolved": "2026-12-25T01:26:49.109+0530",
     "description": "*Create/modify*: {{com/banking/iam/registration/RegisterRequest.java}}, {{RegistrationController.java}}, {{StrongPassword.java}} with its validator, {{com/banking/iam/common/ApiExceptionHandler.java}}\n\n*Requirements*\n* {{RegisterRequest}} is a record with the 7 fields of endpoint 1 in {{docs/api/core-endpoints.md}}. All are required.\n* Rules: valid email with at most 254 characters; phone like {{+14155550123}} (E.164); date of birth in the past; {{accept_terms}} must be {{true}}; names not blank and not longer than their column.\n* Password: at least 12 characters, at most *72 bytes* in UTF-8, with an upper-case letter, a lower-case letter, a digit and a special character.\n* Bad input gives {{400}} with {{application/problem+json}}: {{type}} {{/problems/validation-error}}, {{title}}, {{status}}, {{detail}}, {{instance}}, {{trace_id}} and {{errors}}, one entry per field.\n* Broken JSON gives the same {{type}}, without Java class names in the text.\n* The controller may return a fixed answer for now. T4 fills it.\n\n*Hint*\n* Extend {{ResponseEntityExceptionHandler}} and override the methods for {{MethodArgumentNotValidException}} and {{HttpMessageNotReadableException}}.\n* Spring reports the Java name {{firstName}}; the client sent {{first_name}}. Convert it.\n* Tracing comes later. Until then, a random 32-character hex value is enough for {{trace_id}}, if you also write it to the log.\n* {{errors}} never repeats the password.\n\n*Verify*\n{code:bash}\ncurl -si localhost:8001/v1/auth/register -H 'Content-Type: application/json' \\\n  -d '{\"email\":\"maria@example.com\",\"password\":\"short\",\"first_name\":\"\",\"last_name\":\"Lopez\",\"phone_number\":\"+14155550123\",\"date_of_birth\":\"1991-04-23\",\"accept_terms\":true}'\n{code}\nStatus 400, and {{errors}} has {{password}} and {{first_name}}. Then send only {{ {bad }} as the body: again 400 in the same format.",
     "comments": []
   },
@@ -5430,6 +5430,44 @@
     "sprints": [],
     "resolved": null,
     "description": "h2. Spring writes the rejected password to the log at DEBUG level\n\n*Severity*: minor · *Category*: Security · *From*: Day 16 T3 re-review, F3\n\n*Where*: {{services/iam-service/src/main/resources/application.yml}} (no {{logging}} section yet)\n\n*What's wrong*\nWith {{logging.level.org.springframework.web=DEBUG}}, Spring logs \"Resolved [MethodArgumentNotValidException ... rejected value [...]]\". For a password that is refused, this is the password in clear text. Hiding it in {{RegisterRequest.toString()}} doesn't help, because Spring prints the single field value. At the normal level (INFO) nothing is logged.\n\n*Why it matters*\nDEBUG is switched on when something is broken in production, exactly when nobody thinks about passwords. A refused password is often almost the right one, or the customer's password somewhere else.\n\n*How to fix*\n{code}\nlogging:\n  level:\n    org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExceptionResolver: INFO\n{code}\nThe more specific logger wins, so this holds even if {{org.springframework.web}} is set to DEBUG. Tried together with the {{toString()}} fix: no password in the log. Each service with secrets in a request needs it.\n\n*Verify*\nStart with {{--logging.level.org.springframework.web=DEBUG}}, send a weak password, and search the log for it: nothing.\n\n*Learn more*: OWASP Logging Cheat Sheet, \"Data to exclude\"; KAN-290 (same topic, database errors)",
+    "comments": []
+  },
+  {
+    "key": "KAN-296",
+    "type": "Task",
+    "summary": "Day 16 (advanced): An event for the two registration emails",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. The two registration emails have no event\n\n*Severity*: minor today, decide before the Notification service is built · *Category*: Architecture (system) · *From*: Day 16 T4 review, F8\n\n*Where*: {{docs/services/notification/overview.md}} (Kafka Events Consumed), {{docs/architecture/event-driven-architecture.md}} (User Events), {{docs/security/audit-logging.md}} (How events reach Audit), {{com/banking/iam/notification/EmailSender.java}}\n\n*What's wrong*\nRegistration needs two emails: \"verify your email\" for a new address, and \"someone tried to register with your address\" for a known one. In the documents, {{user.created}} leads only to a welcome email. A registration with a known email changes nothing, so its event goes to {{banking.audit.events}}, which only Audit reads. So nobody is told to send the second email.\n\n*Why it matters*\n# The stub is replaced, and only {{user.created}} is published.\n# Maria registers again because she forgot that she has an account. She gets the normal 200 and waits for an email that never comes.\n# If an attacker used her address, she isn't warned. The answer hides the known email, so this email is the only way she can find out.\n\n*How to fix* (needs a decision, so write an ADR)\n|| Option || Good || Bad ||\n| A. IAM publishes {{notification.requested}} for both emails, through its outbox | One path for all emails; retries are in one place | The verification token must not be readable in Kafka: encrypt it, or send only a reference |\n| B. IAM sends these emails itself | The token stays inside IAM | A second email system with its own retries and templates |\nRecommended: A. Sending must happen outside the request. A slow mail server in one of the two cases would change the response time and reveal the customer.\n\nADR outline. Context: two registration emails, one of them without a domain event. Decision: {{notification.requested}} through the outbox. Consequences: new templates, a rule for tokens in events, a limit on emails per address so that nobody can flood a customer.\n\n*Verify*\nRegister a new and a known address: exactly one email request each, with the right template, and no token in plain text in the topic.\n\n*Learn more*: transactional outbox; event notification versus command; KAN-286, KAN-288",
+    "comments": []
+  },
+  {
+    "key": "KAN-297",
+    "type": "Task",
+    "summary": "Day 16 (advanced): Unit tests for RegistrationService",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-16",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. Unit tests for RegistrationService\n\n*Severity*: minor, the plan asks for none · *Category*: Tests · *From*: Day 16 T4 review\n\n*Where*: {{services/iam-service/src/test/java/com/banking/iam/registration/RegistrationServiceTest.java}} (new). Tests with a real database, the race and the timing are in KAN-286, web tests in KAN-293.\n\n*Why it matters*\nThe T4 review found six wrong behaviours by hand. Four of them can be caught by tests without a database, in milliseconds.\n\n*What to add* (JUnit 5, Mockito, AssertJ)\n|| Test || Scenario ||\n| {{register_whenEmailIsNew_thenSavesLowerCaseEmailAndSendsVerification}} | mixed-case email; saved in lower case, the answer keeps the caller's spelling |\n| {{register_whenEmailIsKnown_thenSavesNothingAndNotifiesOwner}} | known email in other letters |\n| {{register_whenEmailIsKnown_thenHashesAnyway}} | {{encode}} is called once in both cases, before the lookup |\n| {{register_whenEmailIsNewOrKnown_thenReturnsSameBody}} | status is {{verification_pending}} |\n| {{register_whenInsertLosesRace_thenReturnsSameBodyAndNotifiesOwner}} | {{saveAndFlush}} throws a violation of {{uq_users_email}} |\n| {{register_whenOtherConstraintFails_thenRethrows}} | another constraint name |\n| {{passwordEncoder_usesCost12}} | hash starts with {{$2a$12$}} |\n\nThese tests can't find the 500 in the race: a mock has no real transaction. That needs the database test in KAN-286.\n\n*Verify*\nMove the hash below the lookup, or change 12 to 10: exactly the matching test must fail.\n\n*Learn more*: {{docs/testing/testing-strategy.md}}; Mockito {{verify}} and {{InOrder}}; what a mock can't prove",
     "comments": []
   }
 ]
