@@ -5652,5 +5652,24 @@
     "resolved": null,
     "description": "From the review of KAN-302 (Day 17 T4), finding F5. Severity: suggestion. Category: Observability. This is a gap in the ticket's plan, not a mistake of the author.\n\n*Where*: {{services/iam-service/src/main/java/com/banking/iam/verification/EmailVerificationService.java}}, method {{verify}}\n\nh3. What's wrong\nR9 of KAN-302 asks for the line {{Email verified user_id=...}} \"after success\". Written inside the {{@Transactional}} method, it appears before the commit. Hibernate sends the UPDATE of the user only at the commit, so that is also where a version conflict shows up.\n\nh3. Why it matters\nSupport changes the user at the same moment. The commit fails, everything is rolled back, and the customer gets a 500. The log still says that the email was verified. Whoever investigates the complaint trusts the log and looks in the wrong place.\n\nh3. How to fix\n* Option 1: write the line after the transactional method has returned, in the caller. Simple, but every caller must remember it.\n* Option 2: publish an application event and log it in a listener that runs after the commit ({{@TransactionalEventListener}}, phase AFTER_COMMIT). Recommended as soon as there is more than one reaction to a verified email.\n* The log line is still no audit record. That needs the outbox (KAN-305).\n\nh3. Verify\nForce a version conflict in a Testcontainers test: no \"Email verified\" line, the token is still unused.\n\nh3. Learn more\n* Spring reference: \"Transaction-bound Events\"\n* When Hibernate flushes: before the commit, not at the setter",
     "comments": []
+  },
+  {
+    "key": "KAN-308",
+    "type": "Task",
+    "summary": "Day 17 (advanced): Error handler without imports from the features",
+    "status": "To Do",
+    "statusCategory": "new",
+    "priority": "Medium",
+    "labels": [
+      "adv-day-17",
+      "advanced",
+      "review"
+    ],
+    "parent": "KAN-145",
+    "fixVersions": [],
+    "sprints": [],
+    "resolved": null,
+    "description": "h2. The shared error handler must not know the features\n\n*Severity*: suggestion · *Category*: Architecture · *From*: review of KAN-303 (Day 17 T5), F8. The ticket asked for this place, so it is not a mistake of the author.\n\n*Where*: {{services/iam-service/src/main/java/com/banking/iam/common/ApiExceptionHandler.java}}, import of {{com.banking.iam.verification.InvalidVerificationTokenException}}\n\nh3. What's wrong\n{{verification}} uses {{common}} ({{SecureTokens}}, {{ServiceException}}), and since T5 {{common}} uses {{verification}}. The two packages depend on each other. Every new business error (login, refresh token, password reset) adds one more import and one more method to the handler.\n\nh3. Why it matters\n* KAN-291 plans to move the handler to a shared library when the second service needs it. A library can't import a class of the IAM service, so the move is blocked.\n* The type, title and status of one error stand far away from the code that throws it. Somebody adds an exception, forgets the handler, and the customer gets a 500.\n\nh3. How to fix\n* Option 1 (recommended): one abstract exception in {{common}} that carries status, type, title and the safe text for the customer. Each feature extends it. The handler has one method for the base class and knows no feature.\n* Option 2: each feature has its own small {{@RestControllerAdvice}} that uses the shared builder. More classes, and their order matters.\n* The reason for the log ({{used}}, {{expired}}, {{unknown}}) must stay separate from the text for the customer, or it leaks into the response.\n* Do it when the second or third business error arrives (Day 18 or 19), not for one exception alone.\n\nh3. Verify\n* No {{import com.banking.iam.<feature>}} in the package {{common}}\n* All error answers are the same as before\n\nh3. Learn more\n* Acyclic Dependencies Principle\n* ArchUnit: a test that forbids package cycles\n* Spring reference, \"Error Responses\" ({{ErrorResponseException}})",
+    "comments": []
   }
 ]
