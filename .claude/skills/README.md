@@ -8,7 +8,7 @@ Jira tickets. Days 1–5 keep their plan files in `learning/tasks/` as history.
 | Skill | What it does | Output |
 |-------|--------------|--------|
 | `/jira` | Acts as the project manager: creates tickets, sprints and releases, reports progress and risks | Jira board + `learning/jira-backup/` |
-| `/day-task` | Builds a learning + task plan for a roadmap day | The day's Jira story and its sub-tasks |
+| `/day-task` | Builds a learning + task plan for a roadmap day | The day's Jira story: one complete ticket |
 | `/review-code` | Reviews your code, infra and the whole architecture as a fintech architect / Java tech lead | Jira tickets linked to the day's story |
 
 Skills live in `.claude/skills/<name>/SKILL.md`. Claude Code loads them automatically when you
@@ -20,8 +20,9 @@ start it from this repo's root folder.
 
 ```text
 1. /jira                → stand-up: sprint status, what is next, risks
-2. /day-task            → the day's story gets its plan and sub-tasks (T0, T1, …)
-3. Write the code       → move each sub-task to In Progress, then Done when its Verify passes;
+2. /day-task            → one ticket with the requirements and API contract;
+                          the contract is also in docs/api/core-endpoints.md
+3. Write the code       → move the story to In Progress and build the whole day;
                           commit as: KAN-42 feat(vault): add seed script
 4. /review-code N       → story moves to In Review; findings become tickets linked to it.
                           Findings on topics the plan deferred go to the day's advanced
@@ -83,7 +84,7 @@ Plain words also work: "check Jira", "plan the sprint", "what's the status?".
 | Release | A roadmap phase (`v0.1 Foundation` … `v1.0 Production Ready`) |
 | Epic | A roadmap group (Foundation, IAM Service, Ledger Service, …) |
 | Story `Day N: …` | One roadmap day, labelled `day-NN` |
-| Sub-task `T1. …` | One task of the day's plan |
+| Sub-task `T1. …` | One task of the day's plan (Days 6–17 only; later days have one ticket) |
 | Ticket labelled `review` | An older review finding (before review findings moved to the chat); closed as they are fixed |
 | Ticket labelled `advanced` | Post-project work for a day, kept in the backlog |
 | Sprint | One week: 4 new roadmap days + 1 review and catch-up day |
@@ -112,7 +113,8 @@ You can also ask in plain words: "plan day 7", "what should I do next?".
 
 A plan that fits in **2 hours**. The story description holds a short Learn section (key
 concepts, research questions, a few links), DONE WHEN, a few pitfalls and a one-line list of
-what was deferred. Each Build task is a sub-task; the estimates add up to ≤ 120 min.
+what was deferred. It also holds the whole specification: flow, API contract, numbered
+requirements, examples and verify commands. There are no sub-tasks.
 The deferred list is also saved on a backlog ticket, `Day N (advanced): <title>`.
 
 ### Advanced mode — a separate ticket in the backlog

@@ -43,7 +43,7 @@ which is outside the repo.
 | Release (fix version) | One per roadmap phase: `v0.1 Foundation` (Days 1–15), `v0.2 Core Services` (16–45), `v0.3 External Integrations` (46–65), `v0.4 Advanced Features` (66–90), `v1.0 Production Ready` (91–120) |
 | Epic | One per roadmap group. Phase 1 is one epic (`Foundation & Infrastructure`); later ones follow the `## Day A-B: <name>` headings in `learning/ENTERPRISE_ROADMAP.md` (IAM Service, Account Service, Ledger Service, Transaction Service, Payment Service, Notification & Audit Services, Security Hardening, Performance & Scaling, Monitoring & Alerting, Kubernetes Deployment, Disaster Recovery, Documentation & Handoff). Label `epic-<slug>`. |
 | Roadmap day | One story, summary `Day N: <roadmap title>`, labels `roadmap` and `day-NN` (zero-padded to two digits, three for 100+), parent = its epic, fix version = its phase |
-| Day task | Sub-task under the day's story, summary `T1. <verb-first title> (~20 min)` |
+| Day plan | On the story itself: requirements, API contract, verify. **No sub-tasks from Day 18**; the `T1. …` sub-tasks of Days 6–17 stay as history |
 | Advanced work | One `Task` per day, summary `Day N (advanced): <title>`, labels `advanced` and `adv-day-NN`, parent = epic `Advanced Pass` (label `epic-advanced-pass`), linked to the day's story, no fix version, **never in a sprint** until all 120 roadmap days are Done or the user asks (see `/day-task` section 4a) |
 | Review finding | Fix-now findings: **no ticket**, they live in the review file `learning/reviews/day-NN-*.md`. Advanced (out-of-scope) findings: one `Task` each, summary `Day N (advanced): <title>`, labels `advanced`, `adv-day-NN`, `review`, parent epic `Advanced Pass`, linked to the day's advanced ticket, never in a sprint. Older `review`/`review-arch` tickets (before this rule) are worked off and closed, never added to |
 | Blocking work | 🔴/🟠 fix-now findings in the latest review file of the day that a re-review hasn't confirmed fixed, plus any older open `review` ticket with priority Highest/High. These come before new roadmap days |
@@ -79,7 +79,7 @@ run twice.
 3. Fix what is missing:
    - no active sprint → do `plan`;
    - the active sprint ended → do `close`, then `plan`;
-   - the current day's story has no sub-tasks → tell the user to run `/day-task` (Day 6 and
+   - the current day's story has no plan (no Requirements section in its description, and no sub-tasks) → tell the user to run `/day-task` (Day 6 and
      later only: Days 1–5 keep their plan in `learning/tasks/day-NN.md`, and their stories
      only track status);
    - every story of a phase is Done and its release is unreleased → do `release`.

@@ -101,7 +101,7 @@ Over any of these → `429` `/problems/rate-limit-exceeded`.
 |---|---|---|---|---|---|---|
 | `ip-login` | IP | `POST /v1/auth/login` | 10 | 10 | 20 | A person needs one or two tries. Every try costs us a BCrypt hash |
 | `ip-register` | IP | `POST /v1/auth/register`, and later every public endpoint that sends an email (resend verification, forgot password) | 5 | 5 | 10 | Nobody registers often, and each call can send an email to a stranger |
-| `ip-auth` | IP | Every other `/v1/auth/**`: `mfa-verifications`, `refresh`, `logout`, `logout-all` | 600 | 120 | 720 | A mobile network puts thousands of phones behind one IP, and each app refreshes every 15 min: this is enough for about 9,000. A refresh token can't be guessed, and 2FA codes have their own limit of 5, so this limit only stops floods |
+| `ip-auth` | IP | Every other `/v1/auth/**`: `verify-email`, `mfa-verifications`, `refresh`, `logout`, `logout-all` | 600 | 120 | 720 | A mobile network puts thousands of phones behind one IP, and each app refreshes every 15 min: this is enough for about 9,000. A refresh token can't be guessed, and 2FA codes have their own limit of 5, so this limit only stops floods |
 | `ip-all` | IP | Everything, the three above included | 3,000 | 600 | 3,600 | Wide on purpose: an office or mobile network shares one IP. It only stops floods |
 | `user-default` | `sub` | Every authenticated endpoint not in `user-financial` | 100 | 30 | 130 | Opening the app takes about 5–10 calls. Scraping takes thousands |
 | `user-financial` | `sub` | `POST /v1/transfers`, `POST /v1/payments`, counted together | 10 | 5 | 15 | Nobody types more than a few transfers a minute |

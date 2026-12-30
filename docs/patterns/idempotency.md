@@ -399,6 +399,7 @@ Per-operation TTLs are kept only as a future idea (deferred to the advanced pass
 | Endpoint | Why no key |
 |---|---|
 | `POST /v1/auth/register` | No JWT to scope the key to. Idempotent by its data: `email` is unique, and the response is the same for a new or existing address |
+| `POST /v1/auth/verify-email` | No JWT. The token works once |
 | `POST /v1/auth/login` | No JWT. Changes no business state; a retry just issues a fresh token pair |
 | `POST /v1/auth/mfa-verifications` | No JWT. The `mfa_token` is single-use, so a retry can't log in twice |
 | `POST /v1/auth/refresh` | No JWT (the access token may have expired). The refresh token is single-use; a cached response would hand out a refresh token twice |

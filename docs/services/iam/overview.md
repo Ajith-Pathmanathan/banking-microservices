@@ -190,18 +190,20 @@ CREATE TABLE role_permissions (
     PRIMARY KEY (role_id, permission_id)
 );
 
--- Email verification tokens
-CREATE TABLE verification_tokens (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash VARCHAR(255) NOT NULL,
-    type VARCHAR(20) NOT NULL, -- email, phone, password_reset
-    expires_at TIMESTAMP NOT NULL,
-    used_at TIMESTAMP,
-    created_at TIMESTAMP DEFAULT NOW()
+-- Email verification tokens: one row per issued link (V002)
+CREATE TABLE email_verification_tokens (
+    id UUID NOT NULL DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL,
+    token_hash CHAR(64) NOT NULL, -- SHA-256 in hex, never the token itself
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ, -- NULL = not used yet
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pk_email_verification_tokens PRIMARY KEY (id),
+    CONSTRAINT fk_email_verification_tokens_user_id FOREIGN KEY (user_id) REFERENCES users(id),
+    CONSTRAINT uq_email_verification_tokens_token_hash UNIQUE (token_hash)
 );
 
-CREATE INDEX idx_verification_tokens_hash ON verification_tokens(token_hash);
+CREATE INDEX idx_email_verification_tokens_user_id ON email_verification_tokens(user_id);
 
 -- Login audit
 CREATE TABLE login_audit (
@@ -627,24 +629,7 @@ Revoke a specific session.
 ### Email/Phone Verification
 
 #### POST /auth/verify-email
-Verify email with token.
-
-**Request:**
-```json
-{
-  "token": "verification_token_from_email"
-}
-```
-
-**Response (200 OK):**
-```json
-{
-  "data": {
-    "email_verified": true,
-    "message": "Email verified successfully"
-  }
-}
-```
+Confirm the email address with the token from the verification email. The request, field rules, response and errors are in [Core Endpoints, endpoint 1a](../../api/core-endpoints.md#1a-post-v1authverify-email).
 
 ---
 

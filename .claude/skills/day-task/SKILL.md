@@ -1,6 +1,6 @@
 ---
 name: day-task
-description: Generate a task and learning plan for a roadmap day of the banking-microservices project and put it on the day's Jira story (sub-tasks included). Default is a focused 2-hour BASIC plan (core concepts + tasks that meet DONE WHEN); "advanced" gives the full enterprise-depth plan (regulation, hardening, failure modes). Use when the user asks for "today's task", "plan day N", "generate tasks for day N", or "what should I do next".
+description: Generate a task and learning plan for a roadmap day of the banking-microservices project and put it on the day's Jira story as one complete ticket (requirements and API contract, no sub-tasks). Default is a focused 2-hour BASIC plan (core concepts + tasks that meet DONE WHEN); "advanced" gives the full enterprise-depth plan (regulation, hardening, failure modes). Use when the user asks for "today's task", "plan day N", "generate tasks for day N", or "what should I do next".
 argument-hint: "[day-number] [advanced]  (omit the day to use the next roadmap day that is not Done in Jira)"
 ---
 
@@ -66,14 +66,11 @@ below, then publish it as described in section 4.
 6–10 bullets: only the concepts needed to do today's tasks, each defined in plain words.
 The roadmap's research questions (answer in 2–3 lines each). 3–4 resource links, official docs first.
 
-## API contract
-One block per endpoint built or changed today, complete (section 3c, part 3). Leave the
-section out when the day has no endpoint.
-
 ## Part 2 — Build
-Tasks T0, T1, … each 5–30 min, estimates summing to ≤ 120 min. Each task:
-### T1. <verb-first title>  (~20 min)
-The task specification from section 3c, with the parts for the day's help level (section 3d).
+**One specification for the whole day** (section 3c), with the parts for the day's help level
+(section 3d). The API contract is one part of it. Not split into tasks.
+Then **Suggested order**: 3–6 one-line steps with minutes, summing to ≤ 120 min. It is only a
+route through the work: no requirement, name or limit may appear there and nowhere else.
 
 ## Part 3 — DONE WHEN
 The roadmap checklist (trim items that belong to deferred work and say so).
@@ -86,7 +83,10 @@ One line listing the skipped topics (hardening, extra tests, regulation, runbook
 ```
 
 Basic-mode rules:
-- **A short day, not a short spec.** The 2-hour limit cuts the number of tasks, never the detail of
+- **One ticket per day, no sub-tasks** (from Day 18, the user's choice). Split into small tickets,
+  the day felt like a puzzle: the user saw pieces, not the feature. Now they read the whole
+  requirement, build the whole feature, then get one review and learn from their own mistakes.
+- **A short day, not a short spec.** The 2-hour limit cuts the number of requirements, never the detail of
   a requirement. What the user has to work out alone is decided by the help level (section 3d), not
   by lack of time. `/review-code` checks the code against the same ticket.
 - **Fit in 2 hours.** Add up the estimates before writing; if over 120 min, cut scope (move it
@@ -99,12 +99,13 @@ Basic-mode rules:
 - Deferred items go on the story as a final "Deferred to the advanced pass" section **and**
   onto the day's advanced backlog ticket (section 4a). Do not add rows to
   `learning/tasks/ADVANCED_BACKLOG.md` for Day 6 and later.
-- Finish with a short chat summary: day, story key, sub-task count and total minutes, what was
+- Finish with a short chat summary: day, story key, requirement count and total minutes, where the contract is, what was
   deferred, missing prerequisites.
 
-## 3c. The task specification (complete form)
+## 3c. The specification (complete form)
 
-The user codes from the sub-task and the review checks against it. So everything a review could
+In basic mode there is one specification for the day, on the story. In advanced mode there is one
+per task. The user codes from the ticket and the review checks against it. So everything a review could
 later demand as "fix now" must already be written there. Write these parts in this order; leave out
 a part that doesn't apply (a docs task has no API contract), never leave it half filled.
 
@@ -113,13 +114,17 @@ a part that doesn't apply (a docs task has no API contract), never leave it half
    a test sits in the same package as the class it tests.
 3. **API contract** (the task touches an endpoint). `docs/api/core-endpoints.md` and
    `docs/api/api-standards.md` are the source: copy from them, name the section, and if they are
-   missing something or wrong, say so and make the correction part of a task.
+   missing something or wrong, say so and correct them.
+   In basic mode at levels 1–3, **the contract doc comes first**: write or correct the endpoint in
+   `core-endpoints.md` (and new problem types in `api-standards.md`) before publishing the ticket,
+   and tell the user what changed. The ticket names the section and holds the same contract. If the
+   two ever differ, the doc wins. At level 4 the user writes the doc.
    - Method, path, who may call it, headers (idempotency key: required, or why not)
    - Request: JSON example, and a table: field, type, required, rule with exact limits, error message
    - Success: status, headers, JSON example, and where each value comes from
    - **Errors**: a table with **every** status this endpoint can return: status, `type`, `title`, when,
      what the caller must not learn. One complete JSON error example. Mark the errors that another
-     task or the gateway delivers.
+     day or the gateway delivers.
 4. **Data contract** (the task touches a table, event, proto or cache): columns with type, nullability,
    default and constraint names; event type, topic, key and fields; what is written in one transaction.
 5. **Requirements**: a numbered list **R1, R2, …**. Each is one testable statement with exact values
@@ -135,7 +140,7 @@ a part that doesn't apply (a docs task has no API contract), never leave it half
    types. Signatures only, no bodies.
 7. **Examples to check against**: a table: input or situation → expected response → expected row or
    log line. At least one row for each R. Values must be real; try them out when possible.
-8. **Not in this task**: what is left out on purpose, and which task, day or advanced ticket has it.
+8. **Not in this task**: what is left out on purpose, and which day or advanced ticket has it.
 9. **Hint**: the one or two non-obvious things. No full solution.
 10. **Verify**: copy-and-paste commands with the expected output, and which R each one proves.
 11. **Ready for review**: a checklist with one line per R, plus "names and paths as above", "no unused
@@ -145,8 +150,8 @@ a part that doesn't apply (a docs task has no API contract), never leave it half
 a question or guessing a name, a limit, a status or a message? If not, add what is missing.
 Two requirements that look alike but differ (a database value and an API value) get a sentence saying so.
 
-The story holds the complete API contract. A sub-task repeats the part that it builds, so that nobody
-has to switch tickets while coding.
+Say each thing once. Before the requirements, describe the whole flow in 5–10 numbered steps, from
+the request to the response, so the user sees how the parts fit together.
 
 ## 3d. How much help the ticket gives (basic mode)
 
@@ -161,7 +166,7 @@ roadmap day. Section 3c describes level 1; the higher levels leave parts out **o
 | 4 | 91–120 | A short request as from a product owner: who needs what, why, and DONE WHEN | Everything else, API contract included |
 
 - Put the level in the story header: `Help level: 2 of 4`.
-- From level 2, each sub-task ends with **"Your part"**: the parts the user has to write before coding,
+- From level 2, the ticket ends with **"Your part"**: the parts the user has to write before coding,
   as empty headings to fill in on the ticket. Don't fill them in, and don't publish the answers elsewhere.
 - **Never leave out silently** what can cause money loss, a security hole or a broken project rule
   (`CLAUDE.md`, ADRs). At levels 3 and 4, ask it as a question: "What happens if this request arrives twice?"
@@ -174,7 +179,7 @@ roadmap day. Section 3c describes level 1; the higher levels leave parts out **o
 
 Publish to the day's **advanced backlog ticket** (section 4a), not to the day's story: Parts
 1–2 and 4–9 become that ticket's description, and each Part 3 task becomes a sub-task of it
-labelled `advanced`. The day's story and its basic sub-tasks are left untouched. Nothing is
+labelled `advanced`. The day's story is left untouched. Nothing is
 written to `learning/tasks/advanced/`.
 The user wants **enterprise fintech experience** here: teach the topic the way a senior
 engineer at a bank or payments company knows it — domain, regulation, failure modes,
@@ -299,17 +304,18 @@ Use `.claude/skills/jira/jira.sh`; follow the conventions and privacy rules in
 
 1. Find the day's story: `jira.sh search 'project = <KEY> AND labels = "day-NN"'`.
    If it is missing, create it the way `/jira setup` would (label, epic, release).
-2. If the story already has sub-tasks, a plan was published before: ask before replacing it,
-   and never delete sub-tasks that are In Progress or Done.
+2. If the story already has a plan (a Requirements section, or sub-tasks on days up to 17), ask
+   before replacing it, and never delete sub-tasks that are In Progress or Done.
 3. Story description (`jira.sh update <KEY> --desc-file <file>`), converted to wiki text:
-   the header lines (Goal, Why a bank cares, Prerequisites, Time), Part 1 Learn, the API contract, Part 3 DONE
-   WHEN, Part 4 Pitfalls, and the Deferred list.
-4. One sub-task per task T0…Tn (`jira.sh create --type <subtask type> --parent <KEY>`):
-   summary `T1. <verb-first title> (~20 min)`; description holds the
-   task specification (sections 3c and 3d) as wiki text: `||head||` tables, `{code:json}` for bodies.
-5. Remind the user of the workflow: move a sub-task to In Progress when starting it and to
-   Done when its Verify step passes, and write commit messages as
-   `<ticket key> <type>(<scope>): <what>`, for example `KAN-42 feat(vault): add seed script`.
+   the header lines (Goal, Why a bank cares, Prerequisites, Time, Help level), Part 1 Learn, Part 2 Build
+   (the full specification and the suggested order), Part 3 DONE WHEN, Part 4 Pitfalls, and the
+   Deferred list. Use `||head||` tables and `{code:json}` for bodies.
+   Jira limits a description to 32,767 characters: if it is longer, shorten Learn first, never the
+   requirements or the contract.
+4. **Create no sub-tasks** in basic mode.
+5. Remind the user of the workflow: move the story to In Progress, build the whole day, run its
+   Verify commands, then `/review-code N` once. Several small commits are still good; all of them
+   start with the story key, for example `KAN-34 feat(iam): add login endpoint`.
 6. Run `jira.sh export` so the repo backup includes the new plan.
 
 ## 4a. The advanced backlog ticket
