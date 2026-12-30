@@ -24,8 +24,9 @@ Don't modify the reviewed files. Only write the review file and advanced tickets
 
 From `$ARGUMENTS`:
 - **number** → day N: read its section in `learning/ENTERPRISE_ROADMAP.md` (incl. DONE WHEN) and
-  the day's plan (the Jira story labelled `day-NN` and its sub-tasks, via
-  `.claude/skills/jira/jira.sh search`; for Days 1–5, `learning/tasks/day-NN.md`); review the files that day produced (recent `git log --stat`
+  the day's plan (the Jira story labelled `day-NN`, plus its sub-tasks on days up to 17, via
+  `.claude/skills/jira/jira.sh search`; from Day 18 the story alone holds all requirements, so
+  read its full description with the `raw GET` below and check it with section J2; for Days 1–5, `learning/tasks/day-NN.md`); review the files that day produced (recent `git log --stat`
   plus uncommitted changes). Also load the day's **Deferred list**: the story's "Deferred to
   the advanced pass" section and the `adv-day-NN` ticket (for Days 1–5, the day's row in
   `learning/tasks/ADVANCED_BACKLOG.md`). Section 3 uses it to decide what blocks the day.
@@ -283,8 +284,8 @@ Each item: **met / not met / can't verify**, with evidence (`file:line` or comma
 Run safe read-only checks where useful (`docker compose config`, `mvn -q -DskipTests compile`,
 `mvn -q test`, `grep`). Ask before starting long-running services or anything that changes state.
 
-### J2. Sub-task requirements (when a sub-task is in scope)
-Turn every bullet of the sub-task's **Requirements** and **Verify** into a checklist item:
+### J2. Ticket requirements (when a day story or a sub-task is in scope)
+Turn every bullet of the ticket's **Requirements** and **Verify** into a checklist item:
 **met / not met / can't verify**, with evidence. Where possible, prove behaviour instead of
 reading it: e.g. apply a migration to a throwaway container (`docker run --rm` of the same
 image as `compose.yml`, removed afterwards; never the dev containers or their volumes) and run
