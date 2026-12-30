@@ -46,6 +46,12 @@ public class User {
     protected User() {
 
     }
+    public void verifyEmail(){
+        this.emailVerified = true;
+        if (this.status == UserStatus.PENDING_VERIFICATION){
+            this.status = UserStatus.ACTIVE;
+        }
+    }
 
     public KycLevel getKycLevel() {
         return kycLevel;
