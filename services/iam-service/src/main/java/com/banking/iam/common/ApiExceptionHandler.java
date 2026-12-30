@@ -1,11 +1,13 @@
 package com.banking.iam.common;
 
+import com.banking.iam.verification.InvalidVerificationTokenException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.*;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
@@ -60,18 +62,39 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 List.of(), headers, request);
     }
 
+    @ExceptionHandler(InvalidVerificationTokenException.class)
+    protected ResponseEntity<Object> handleInvalidVerificationTokenException(InvalidVerificationTokenException exception, WebRequest request) {
+        return invalidVerificationLink(request, exception.getReason());
+    }
+
     private ResponseEntity<Object> badRequest(String detail, List<FieldProblem> errors, HttpHeaders headers, WebRequest request) {
-        String path = ((ServletWebRequest) request).getRequest().getRequestURI();
-        String traceId = UUID.randomUUID().toString().replace("-", "");
-        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
-        problemDetail.setType(URI.create("/problems/validation-error"));
-        problemDetail.setTitle("Request validation failed");
-        problemDetail.setInstance(URI.create(path));
-        problemDetail.setProperty("trace_id", traceId);
+        ProblemDetail problemDetail = problem(HttpStatus.BAD_REQUEST, detail,
+                "/problems/validation-error", "Request validation failed", request);
         problemDetail.setProperty("errors", errors);
-        log.info("Validation failed trace_id={} path={} fields={}", traceId, path,
+        log.info("Validation failed trace_id={} path={} fields={}",
+                problemDetail.getProperties().get("trace_id"), problemDetail.getInstance(),
                 errors.stream().map(FieldProblem::field).toList());
         return ResponseEntity.badRequest().headers(headers).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problemDetail);
+    }
+
+    private ResponseEntity<Object> invalidVerificationLink(WebRequest request, InvalidVerificationTokenException.Reason reason) {
+        ProblemDetail problemDetail = problem(HttpStatus.UNPROCESSABLE_CONTENT,
+                "The verification link is invalid, expired or already used.",
+                "/problems/verification-link-invalid", "Verification link is not valid", request);
+        log.info("Email verification failed trace_id={} reason={}",
+                problemDetail.getProperties().get("trace_id"), toSnakeCase(reason.name()));
+        return ResponseEntity.unprocessableContent().contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problemDetail);
+    }
+
+    private ProblemDetail problem(HttpStatus httpStatus, String detail, String type, String title, WebRequest request) {
+        String traceId = UUID.randomUUID().toString().replace("-", "");
+        String path = ((ServletWebRequest) request).getRequest().getRequestURI();
+        ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(httpStatus, detail);
+        problemDetail.setType(URI.create(type));
+        problemDetail.setTitle(title);
+        problemDetail.setInstance(URI.create(path));
+        problemDetail.setProperty("trace_id", traceId);
+        return problemDetail;
     }
 
     private static String toSnakeCase(String javaName) {
