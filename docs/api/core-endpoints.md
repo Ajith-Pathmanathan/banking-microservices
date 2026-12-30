@@ -1,10 +1,11 @@
 # Core Endpoints (v1)
 
-The 10 client-facing endpoints (plus 2a, the second step of a 2FA login) that the first releases build, designed against `docs/api/api-standards.md` (paths, verbs, status codes, Problem Details errors, cursor pagination). When a service overview shows a different shape for one of these endpoints, this file wins and the service doc gets fixed.
+The 10 client-facing endpoints (plus 1a, the email confirmation after registration, and 2a, the second step of a 2FA login) that the first releases build, designed against `docs/api/api-standards.md` (paths, verbs, status codes, Problem Details errors, cursor pagination). When a service overview shows a different shape for one of these endpoints, this file wins and the service doc gets fixed.
 
 | # | Endpoint | Owner | Tier |
 |---|---|---|---|
 | 1 | `POST /v1/auth/register` | IAM | public |
+| 1a | `POST /v1/auth/verify-email` | IAM | public |
 | 2 | `POST /v1/auth/login` | IAM | public |
 | 2a | `POST /v1/auth/mfa-verifications` | IAM | public |
 | 3 | `POST /v1/accounts` | Account | default |
@@ -38,10 +39,11 @@ One wide limit per IP (3,000/min) applies to every request on top. Only the `POS
 - **Mutations** (`POST`): `X-Idempotency-Key: <uuid v4>` and `Content-Type: application/json`.
 - **Optional on every request**: `X-Request-ID`.
 
-**Exception: `/v1/auth/register`, `/v1/auth/login` and `/v1/auth/mfa-verifications` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these calls have no JWT yet. They are safe to retry without one (the full list of auth endpoints without a key, refresh and logout included, is in `idempotency.md`, "Endpoints without an idempotency key"):
+**Exception: `/v1/auth/register`, `/v1/auth/verify-email`, `/v1/auth/login` and `/v1/auth/mfa-verifications` take no `X-Idempotency-Key`.** Keys are scoped to `(user_id, key)`, with `user_id` from the JWT (`docs/patterns/idempotency.md`), and these calls have no JWT yet. They are safe to retry without one (the full list of auth endpoints without a key, refresh and logout included, is in `idempotency.md`, "Endpoints without an idempotency key"):
 - login changes no business state; a retry just issues a fresh token pair (`idempotency.md`: "Login: no idempotency key").
 - mfa-verifications is single-use by design: the `mfa_token` works once, so a retry can't log in twice.
 - register is idempotent by its data: `email` is unique, and the response is the same whether the address was new or already registered (see endpoint 1), so a retry can't create a second user.
+- verify-email is single-use by design: the token works once, so a retry changes nothing. If the first answer got lost, the retry gets `422`, although the email is verified.
 
 ### Authentication level (`acr`)
 
@@ -62,7 +64,7 @@ Each endpoint below lists only its own problem types. In addition, these apply:
 |---|---|
 | **All endpoints** | `429` `/problems/rate-limit-exceeded` · `500` `/problems/internal-error` · `503` `/problems/service-unavailable` |
 | **Authenticated** (3–10) | `401` `/problems/authentication-required` |
-| **Mutations with a body** (1, 2, 3, 8, 10) | `400` `/problems/validation-error` |
+| **Mutations with a body** (1, 1a, 2, 3, 8, 10) | `400` `/problems/validation-error` |
 | **Idempotent mutations** (3, 8, 10) | `400` `/problems/idempotency-key-missing` · `409` `/problems/idempotency-request-in-progress` · `422` `/problems/idempotency-key-reused` |
 
 ### What is never returned
@@ -138,6 +140,65 @@ All fields are required.
       "message": "must have at least 12 characters, at most 72 bytes, and an upper-case letter, a lower-case letter, a digit and a special character"
     }
   ]
+}
+```
+
+---
+
+## 1a. `POST /v1/auth/verify-email`
+
+**Owner**: IAM Service · **Tier**: public
+
+**Purpose**: Confirm that the email address belongs to the customer, with the single-use token from the verification email. The token is valid for 24 hours.
+
+**Headers**: `Content-Type: application/json`. No `Authorization`, no `X-Idempotency-Key` (see [Headers](#headers)).
+
+**Request**
+
+```json
+{
+  "token": "NGaFp0069nBrDxGfKc4fBIZu7PSOnUnit7ga0afJgj4"
+}
+```
+
+| Field | Type | Required | Rule | Message |
+|---|---|---|---|---|
+| `token` | string | yes | Present | `is required` |
+| `token` | string | yes | Exactly 43 characters: letters, digits, minus or underscore | `must be the 43-character token from the link` |
+
+A request never gets both messages at once: an empty text gets only the second one.
+
+**Success**: `200 OK`
+
+```json
+{
+  "status": "email_verified"
+}
+```
+
+- The value is fixed. No email, no user ID, no user status: whoever holds the link learns nothing about the customer.
+- A user in `pending_verification` becomes `active`. A suspended user stays suspended; only the email counts as verified.
+- **`POST`, not `GET`**: mail scanners open every link in an email, so a `GET` would use up the token before the customer clicks, and a token in the URL would end up in access logs. The link opens a page of the web app, and that page sends this `POST`.
+
+**Errors** (plus common)
+
+| Status | Type | When |
+|---|---|---|
+| `400` | `/problems/validation-error` | `token` is missing or has the wrong format: `errors` has one entry. Or the body is missing or isn't valid JSON: `errors` is empty |
+| `422` | `/problems/verification-link-invalid` | The format is right, but the token is unknown, expired or already used |
+
+The three `422` cases look the same, `detail` included, so that nobody can learn from the answer whether a token ever existed; only the service log has the reason.
+
+**Error example**: `422 Unprocessable Content`, `Content-Type: application/problem+json`
+
+```json
+{
+  "type": "/problems/verification-link-invalid",
+  "title": "Verification link is not valid",
+  "status": 422,
+  "detail": "The verification link is invalid, expired or already used.",
+  "instance": "/v1/auth/verify-email",
+  "trace_id": "53348dfaae154c17837dab8190ba774a"
 }
 ```
 
